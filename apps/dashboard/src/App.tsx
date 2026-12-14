@@ -51,6 +51,7 @@ type UserRecord = {
   is_active: boolean;
 };
 type EffectivePermission = { permission_code: string; allowed: boolean; reason: string; effective_scope: string | null };
+type TelegramLinkCode = { code: string; expires_at: string };
 
 const emptyEmployee = {
   employee_code: "", full_name: "", dob: "", gender: "", work_email: "",
@@ -100,6 +101,9 @@ export default function App() {
   const [leaveBalances, setLeaveBalances] = useState<LeaveBalance[]>([]);
   const [compensations, setCompensations] = useState<Compensation[]>([]);
   const [telegramLinked, setTelegramLinked] = useState<boolean | null>(null);
+  const [telegramLinkCode, setTelegramLinkCode] = useState<TelegramLinkCode | null>(null);
+  const [discordLinked, setDiscordLinked] = useState<boolean | null>(null);
+  const [discordLinkCode, setDiscordLinkCode] = useState<TelegramLinkCode | null>(null);
   const [scopeUserId, setScopeUserId] = useState("");
   const [scopeDepartmentIds, setScopeDepartmentIds] = useState<string[]>([]);
 
@@ -341,12 +345,15 @@ export default function App() {
       setDetailEmployee(detail);
       setDetailTab("info");
       setEmployeeHistory([]); setEmployeeContracts([]); setLeaveBalances([]);
-      setCompensations([]); setTelegramLinked(null);
+      setCompensations([]); setTelegramLinked(null); setTelegramLinkCode(null);
+      setDiscordLinked(null); setDiscordLinkCode(null);
     } catch (cause) { setError(message(cause)); }
   }
 
   async function selectEmployeeDetailTab(tabName: string) {
     setDetailTab(tabName);
+    setTelegramLinkCode(null);
+    setDiscordLinkCode(null);
     if (!detailEmployee) return;
     try {
       if (tabName === "history") {
@@ -358,9 +365,59 @@ export default function App() {
       } else if (tabName === "salary") {
         setCompensations(await api<Compensation[]>(`/employees/${detailEmployee.id}/compensation`));
       } else if (tabName === "telegram") {
-        const result = await api<{ linked: boolean }>(`/employees/${detailEmployee.id}/telegram-status`);
-        setTelegramLinked(result.linked);
+        const [telegramResult, discordResult] = await Promise.all([
+          api<{ linked: boolean }>(`/employees/${detailEmployee.id}/telegram-status`),
+          api<{ linked: boolean }>(`/employees/${detailEmployee.id}/discord-status`),
+        ]);
+        setTelegramLinked(telegramResult.linked);
+        setDiscordLinked(discordResult.linked);
       }
+    } catch (cause) { setError(message(cause)); }
+  }
+
+  async function createTelegramLinkCode() {
+    if (!detailEmployee) return;
+    setError(""); setNotice("");
+    try {
+      const result = await api<TelegramLinkCode>(`/employees/${detailEmployee.id}/telegram-link-code`, {
+        method: "POST",
+      });
+      setTelegramLinkCode(result);
+      setNotice("Mã chỉ hiển thị trong phiên này. Gửi mã cho nhân viên để họ nhập trong chat riêng với bot.");
+    } catch (cause) { setError(message(cause)); }
+  }
+
+  async function unlinkTelegram() {
+    if (!detailEmployee || !window.confirm(`Gỡ liên kết Telegram của ${detailEmployee.full_name}?`)) return;
+    setError(""); setNotice("");
+    try {
+      await api(`/employees/${detailEmployee.id}/telegram-link`, { method: "DELETE" });
+      setTelegramLinked(false);
+      setTelegramLinkCode(null);
+      setNotice("Đã gỡ liên kết Telegram.");
+    } catch (cause) { setError(message(cause)); }
+  }
+
+  async function createDiscordLinkCode() {
+    if (!detailEmployee) return;
+    setError(""); setNotice("");
+    try {
+      const result = await api<TelegramLinkCode>(`/employees/${detailEmployee.id}/discord-link-code`, {
+        method: "POST",
+      });
+      setDiscordLinkCode(result);
+      setNotice("Mã Discord chỉ hiển thị trong phiên này và hết hạn sau 10 phút.");
+    } catch (cause) { setError(message(cause)); }
+  }
+
+  async function unlinkDiscord() {
+    if (!detailEmployee || !window.confirm(`Gỡ liên kết Discord của ${detailEmployee.full_name}?`)) return;
+    setError(""); setNotice("");
+    try {
+      await api(`/employees/${detailEmployee.id}/discord-link`, { method: "DELETE" });
+      setDiscordLinked(false);
+      setDiscordLinkCode(null);
+      setNotice("Đã gỡ liên kết Discord.");
     } catch (cause) { setError(message(cause)); }
   }
 
@@ -411,7 +468,7 @@ export default function App() {
         <div className="stats-row"><article className="stat-card"><span>Tổng nhân viên</span><strong>{employeeTotal}</strong><small>Hồ sơ trong hệ thống</small></article><article className="stat-card"><span>Đang làm việc</span><strong>{employees.filter((e) => e.status === "active").length}</strong><small>Trong trang hiện tại</small></article><article className="stat-card"><span>Phòng ban</span><strong>{departments.length}</strong><small>Đơn vị đã thiết lập</small></article></div>
         <div className="panel"><div className="panel-head"><div><h2>Danh sách nhân viên</h2><p className="muted">Tìm kiếm và cập nhật hồ sơ nhân sự</p></div>{canWriteEmployees && <button className="primary" onClick={() => { setEditingId(null); setEmployeeForm(emptyEmployee); setShowEmployeeForm(true); }}>＋ Thêm nhân viên</button>}</div>
           <div className="filters"><input placeholder="Tìm theo tên, mã nhân viên…" value={search} onChange={(e) => { setSearch(e.target.value); setEmployeePage(1); }} /><select aria-label="Lọc phòng ban" value={departmentFilter} onChange={(e) => { setDepartmentFilter(e.target.value); setEmployeePage(1); }}><option value="">Tất cả phòng ban</option>{departments.map((department) => <option key={department.id} value={department.id}>{department.name}</option>)}</select><select aria-label="Lọc trạng thái" value={statusFilter} onChange={(e) => { setStatusFilter(e.target.value); setEmployeePage(1); }}><option value="">Mọi trạng thái</option><option value="active">Đang làm việc</option><option value="on_leave">Đang nghỉ</option><option value="terminated">Đã nghỉ việc</option></select><span>{employeeTotal} kết quả</span></div>
-          {detailEmployee && <div className="history-panel"><div className="panel-head"><div><h2>{detailEmployee.full_name}</h2><p className="muted">{detailEmployee.employee_code} · Chi tiết hồ sơ</p></div><button className="secondary" onClick={() => setDetailEmployee(null)}>Đóng</button></div><div className="detail-tabs">{[["info", "Thông tin"], ["contracts", "Hợp đồng"], ["leave", "Phép"], ["salary", "Lương"], ["telegram", "Telegram"], ["history", "Lịch sử"]].map(([key, label]) => <button key={key} className={detailTab === key ? "active" : ""} onClick={() => selectEmployeeDetailTab(key)}>{label}</button>)}</div>{detailTab === "info" && <div className="detail-fields">{[["Mã nhân viên", detailEmployee.employee_code], ["Họ và tên", detailEmployee.full_name], ["Ngày sinh", formatDate(detailEmployee.dob)], ["Giới tính", detailEmployee.gender], ["Email công việc", detailEmployee.work_email], ["Email cá nhân", detailEmployee.personal_email], ["Điện thoại", detailEmployee.phone], ["Phòng ban", departments.find((item) => item.id === detailEmployee.department_id)?.name], ["Chức danh", detailEmployee.position], ["Ngày vào làm", formatDate(detailEmployee.hire_date)], ["Ngày nghỉ", formatDate(detailEmployee.termination_date)], ["CCCD", detailEmployee.national_id], ["Địa chỉ", detailEmployee.address], ["Ghi chú", detailEmployee.notes]].map(([label, value]) => <div key={label}><small>{label}</small><strong>{value || "—"}</strong></div>)}</div>}{detailTab === "contracts" && <div className="table-wrap"><table><thead><tr><th>SỐ HỢP ĐỒNG</th><th>LOẠI</th><th>THỜI HẠN</th><th>CHỨC DANH</th><th>TRẠNG THÁI</th><th>TỆP</th></tr></thead><tbody>{employeeContracts.map((item) => <tr key={item.id}><td>{item.contract_no}</td><td>{item.contract_type}</td><td>{formatDate(item.start_date)} – {formatDate(item.end_date)}</td><td>{item.position ?? "—"}</td><td>{item.status}</td><td>{item.has_file ? "Có" : "Không"}</td></tr>)}{!employeeContracts.length && <tr><td colSpan={6} className="empty">Chưa có dữ liệu hợp đồng.</td></tr>}</tbody></table></div>}{detailTab === "leave" && <div className="table-wrap"><table><thead><tr><th>NĂM</th><th>ĐƯỢC HƯỞNG</th><th>ĐÃ DÙNG</th><th>CÒN LẠI</th></tr></thead><tbody>{leaveBalances.map((item) => <tr key={item.year}><td>{item.year}</td><td>{item.entitled_days}</td><td>{item.used_days}</td><td>{item.remaining_days}</td></tr>)}{!leaveBalances.length && <tr><td colSpan={4} className="empty">Chưa có dữ liệu phép.</td></tr>}</tbody></table></div>}{detailTab === "salary" && <div className="table-wrap"><table><thead><tr><th>HIỆU LỰC TỪ</th><th>LƯƠNG CƠ BẢN</th><th>PHỤ CẤP</th><th>TIỀN TỆ</th></tr></thead><tbody>{compensations.map((item) => <tr key={item.id}><td>{formatDate(item.effective_from)}</td><td>{formatMoney(item.base_salary, item.currency)}</td><td>{Object.entries(item.allowances).map(([name, amount]) => `${name}: ${formatMoney(amount, item.currency)}`).join(" · ") || "—"}</td><td>{item.currency}</td></tr>)}{!compensations.length && <tr><td colSpan={4} className="empty">Chưa có dữ liệu lương hoặc bạn chưa được cấp quyền.</td></tr>}</tbody></table></div>}{detailTab === "telegram" && <div className="detail-status">{telegramLinked === null ? "Đang tải…" : telegramLinked ? "Đã liên kết Telegram" : "Chưa liên kết Telegram"}</div>}{detailTab === "history" && <div className="table-wrap"><table><thead><tr><th>THỜI ĐIỂM</th><th>TRƯỜNG</th><th>GIÁ TRỊ CŨ</th><th>GIÁ TRỊ MỚI</th><th>NGƯỜI SỬA</th></tr></thead><tbody>{employeeHistory.map((item, index) => <tr key={`${item.changed_at}-${item.field_name}-${index}`}><td>{formatTimestamp(item.changed_at)}</td><td>{item.field_name}</td><td>{item.old_value ?? "—"}</td><td>{item.new_value ?? "—"}</td><td>{item.changed_by_username ?? item.changed_by}</td></tr>)}{!employeeHistory.length && <tr><td colSpan={5} className="empty">Chưa có thay đổi được ghi nhận.</td></tr>}</tbody></table></div>}</div>}
+          {detailEmployee && <div className="history-panel"><div className="panel-head"><div><h2>{detailEmployee.full_name}</h2><p className="muted">{detailEmployee.employee_code} · Chi tiết hồ sơ</p></div><button className="secondary" onClick={() => setDetailEmployee(null)}>Đóng</button></div><div className="detail-tabs">{[["info", "Thông tin"], ["contracts", "Hợp đồng"], ["leave", "Phép"], ["salary", "Lương"], ["telegram", "Kênh chat"], ["history", "Lịch sử"]].map(([key, label]) => <button key={key} className={detailTab === key ? "active" : ""} onClick={() => selectEmployeeDetailTab(key)}>{label}</button>)}</div>{detailTab === "info" && <div className="detail-fields">{[["Mã nhân viên", detailEmployee.employee_code], ["Họ và tên", detailEmployee.full_name], ["Ngày sinh", formatDate(detailEmployee.dob)], ["Giới tính", detailEmployee.gender], ["Email công việc", detailEmployee.work_email], ["Email cá nhân", detailEmployee.personal_email], ["Điện thoại", detailEmployee.phone], ["Phòng ban", departments.find((item) => item.id === detailEmployee.department_id)?.name], ["Chức danh", detailEmployee.position], ["Ngày vào làm", formatDate(detailEmployee.hire_date)], ["Ngày nghỉ", formatDate(detailEmployee.termination_date)], ["CCCD", detailEmployee.national_id], ["Địa chỉ", detailEmployee.address], ["Ghi chú", detailEmployee.notes]].map(([label, value]) => <div key={label}><small>{label}</small><strong>{value || "—"}</strong></div>)}</div>}{detailTab === "contracts" && <div className="table-wrap"><table><thead><tr><th>SỐ HỢP ĐỒNG</th><th>LOẠI</th><th>THỜI HẠN</th><th>CHỨC DANH</th><th>TRẠNG THÁI</th><th>TỆP</th></tr></thead><tbody>{employeeContracts.map((item) => <tr key={item.id}><td>{item.contract_no}</td><td>{item.contract_type}</td><td>{formatDate(item.start_date)} – {formatDate(item.end_date)}</td><td>{item.position ?? "—"}</td><td>{item.status}</td><td>{item.has_file ? "Có" : "Không"}</td></tr>)}{!employeeContracts.length && <tr><td colSpan={6} className="empty">Chưa có dữ liệu hợp đồng.</td></tr>}</tbody></table></div>}{detailTab === "leave" && <div className="table-wrap"><table><thead><tr><th>NĂM</th><th>ĐƯỢC HƯỞNG</th><th>ĐÃ DÙNG</th><th>CÒN LẠI</th></tr></thead><tbody>{leaveBalances.map((item) => <tr key={item.year}><td>{item.year}</td><td>{item.entitled_days}</td><td>{item.used_days}</td><td>{item.remaining_days}</td></tr>)}{!leaveBalances.length && <tr><td colSpan={4} className="empty">Chưa có dữ liệu phép.</td></tr>}</tbody></table></div>}{detailTab === "salary" && <div className="table-wrap"><table><thead><tr><th>HIỆU LỰC TỪ</th><th>LƯƠNG CƠ BẢN</th><th>PHỤ CẤP</th><th>TIỀN TỆ</th></tr></thead><tbody>{compensations.map((item) => <tr key={item.id}><td>{formatDate(item.effective_from)}</td><td>{formatMoney(item.base_salary, item.currency)}</td><td>{Object.entries(item.allowances).map(([name, amount]) => `${name}: ${formatMoney(amount, item.currency)}`).join(" · ") || "—"}</td><td>{item.currency}</td></tr>)}{!compensations.length && <tr><td colSpan={4} className="empty">Chưa có dữ liệu lương hoặc bạn chưa được cấp quyền.</td></tr>}</tbody></table></div>}{detailTab === "telegram" && <div className="detail-status"><h3>Telegram</h3><p>{telegramLinked === null ? "Đang tải…" : telegramLinked ? "Đã liên kết Telegram" : "Chưa liên kết Telegram"}</p>{user.role === "superadmin" && <div className="button-row"><button className="primary" onClick={createTelegramLinkCode}>Tạo mã Telegram</button>{telegramLinked && <button className="secondary" onClick={unlinkTelegram}>Gỡ liên kết</button>}</div>}{telegramLinkCode && <div className="link-code"><strong>{telegramLinkCode.code}</strong><span>Hết hạn: {formatTimestamp(telegramLinkCode.expires_at)}</span><p>Nhân viên gửi mã này trong chat riêng bằng lệnh <code>/link {telegramLinkCode.code}</code>.</p></div>}<h3 className="channel-heading">Discord</h3><p>{discordLinked === null ? "Đang tải…" : discordLinked ? "Đã liên kết Discord" : "Chưa liên kết Discord"}</p>{user.role === "superadmin" && <div className="button-row"><button className="primary" onClick={createDiscordLinkCode}>Tạo mã Discord</button>{discordLinked && <button className="secondary" onClick={unlinkDiscord}>Gỡ liên kết</button>}</div>}{discordLinkCode && <div className="link-code"><strong>{discordLinkCode.code}</strong><span>Hết hạn: {formatTimestamp(discordLinkCode.expires_at)}</span><p>Nhân viên gửi mã này trong Discord Direct Message bằng <code>/link {discordLinkCode.code}</code>.</p></div>}</div>}{detailTab === "history" && <div className="table-wrap"><table><thead><tr><th>THỜI ĐIỂM</th><th>TRƯỜNG</th><th>GIÁ TRỊ CŨ</th><th>GIÁ TRỊ MỚI</th><th>NGƯỜI SỬA</th></tr></thead><tbody>{employeeHistory.map((item, index) => <tr key={`${item.changed_at}-${item.field_name}-${index}`}><td>{formatTimestamp(item.changed_at)}</td><td>{item.field_name}</td><td>{item.old_value ?? "—"}</td><td>{item.new_value ?? "—"}</td><td>{item.changed_by_username ?? item.changed_by}</td></tr>)}{!employeeHistory.length && <tr><td colSpan={5} className="empty">Chưa có thay đổi được ghi nhận.</td></tr>}</tbody></table></div>}</div>}
           <div className="table-wrap"><table><thead><tr><th>NHÂN VIÊN</th><th>PHÒNG BAN</th><th>CHỨC DANH</th><th>NGÀY VÀO LÀM</th><th>TRẠNG THÁI</th><th></th></tr></thead><tbody>
             {employees.map((employee) => <tr key={employee.id}><td><div className="employee-cell"><span className="avatar pale">{employee.full_name.slice(0, 1).toUpperCase()}</span><div><strong>{employee.full_name}</strong><small>{employee.employee_code} · {employee.work_email ?? "Chưa có email"}</small></div></div></td><td>{departments.find((d) => d.id === employee.department_id)?.name ?? "—"}</td><td>{employee.position ?? "—"}</td><td>{formatDate(employee.hire_date)}</td><td><span className={`status ${employee.status}`}>{statusLabel(employee.status)}</span></td><td className="actions"><button onClick={() => openEmployeeDetails(employee)}>Chi tiết</button>{canWriteEmployees && <><button onClick={() => editEmployee(employee)}>Sửa</button>{employee.status !== "terminated" && <button className="danger-link" onClick={() => terminateEmployee(employee)}>Nghỉ việc</button>}</>}</td></tr>)}
             {!employees.length && <tr><td colSpan={6} className="empty">Chưa có hồ sơ phù hợp.</td></tr>}

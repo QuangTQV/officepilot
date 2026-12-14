@@ -1,6 +1,9 @@
+import hashlib
+import hmac
 import json
+import secrets
 import uuid
-from datetime import date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -18,6 +21,7 @@ from apps.core.app.models.hr import (
     EmployeeContract,
     EmployeeHistory,
     LeaveBalance,
+    TelegramLinkCode,
     User,
     UserScopeDepartment,
 )
@@ -34,10 +38,154 @@ from apps.core.app.schemas.employees import (
     EmployeeResponse,
     EmployeeUpdate,
 )
+from apps.core.app.schemas.telegram import TelegramLinkCodeResponse
 from apps.core.app.security.crypto import EncryptionError, decrypt_field, encrypt_field
 from apps.core.app.services.audit import append_audit
 
 router = APIRouter(prefix="/employees", tags=["employees"])
+TELEGRAM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+
+def _identity_code_hash(code: str) -> str:
+    key = get_settings().app_secret_key.get_secret_value()
+    if len(key.encode("utf-8")) < 32:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "APP_SECRET_KEY cần tối thiểu 32 byte để tạo mã liên kết",
+        )
+    return hmac.new(key.encode(), code.encode(), hashlib.sha256).hexdigest()
+
+
+@router.post(
+    "/{employee_id}/telegram-link-code",
+    response_model=TelegramLinkCodeResponse,
+)
+async def create_telegram_link_code(
+    employee_id: uuid.UUID,
+    session: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> TelegramLinkCodeResponse:
+    return await _create_employee_link_code(employee_id, "telegram", session, user)
+
+
+@router.post(
+    "/{employee_id}/discord-link-code",
+    response_model=TelegramLinkCodeResponse,
+)
+async def create_discord_link_code(
+    employee_id: uuid.UUID,
+    session: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> TelegramLinkCodeResponse:
+    return await _create_employee_link_code(employee_id, "discord", session, user)
+
+
+async def _create_employee_link_code(
+    employee_id: uuid.UUID,
+    platform: str,
+    session: AsyncSession,
+    user: User,
+) -> TelegramLinkCodeResponse:
+    await require_permission(session, user, "rbac.manage")
+    employee = await session.get(Employee, employee_id)
+    if employee is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Không tìm thấy hồ sơ nhân viên")
+    if employee.status == "terminated":
+        raise HTTPException(status.HTTP_409_CONFLICT, "Nhân viên đã nghỉ việc")
+    linked_user = await session.scalar(select(User).where(User.employee_id == employee.id))
+    if linked_user is None or not linked_user.is_active:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Nhân viên chưa có tài khoản hoạt động")
+
+    now = datetime.now(UTC)
+    code = "".join(secrets.choice(TELEGRAM_CODE_ALPHABET) for _ in range(8))
+    code_hash = _identity_code_hash(code)
+    active_codes = await session.scalars(
+        select(TelegramLinkCode).where(
+            TelegramLinkCode.employee_id == employee.id,
+            TelegramLinkCode.platform == platform,
+            TelegramLinkCode.used_at.is_(None),
+            TelegramLinkCode.expires_at > now,
+        )
+    )
+    for active_code in active_codes:
+        active_code.used_at = now
+    expires_at = now + timedelta(minutes=10)
+    session.add(
+        TelegramLinkCode(
+            employee_id=employee.id,
+            code_hash=code_hash,
+            created_by=user.id,
+            expires_at=expires_at,
+            platform=platform,
+        )
+    )
+    await append_audit(
+        session,
+        actor_user_id=user.id,
+        action=f"{platform}_link_code_created",
+        object_type="employee",
+        object_id=str(employee.id),
+        metadata={"platform": platform, "expires_at": expires_at.isoformat()},
+        ip_or_channel="dashboard",
+    )
+    await session.commit()
+    return TelegramLinkCodeResponse(code=code, expires_at=expires_at)
+
+
+@router.delete("/{employee_id}/telegram-link")
+async def unlink_employee_telegram(
+    employee_id: uuid.UUID,
+    session: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict[str, bool]:
+    return await _unlink_employee_identity(employee_id, "telegram", session, user)
+
+
+@router.delete("/{employee_id}/discord-link")
+async def unlink_employee_discord(
+    employee_id: uuid.UUID,
+    session: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict[str, bool]:
+    return await _unlink_employee_identity(employee_id, "discord", session, user)
+
+
+async def _unlink_employee_identity(
+    employee_id: uuid.UUID,
+    platform: str,
+    session: AsyncSession,
+    user: User,
+) -> dict[str, bool]:
+    await require_permission(session, user, "rbac.manage")
+    employee = await session.get(Employee, employee_id)
+    if employee is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Không tìm thấy hồ sơ nhân viên")
+    linked_user = await session.scalar(select(User).where(User.employee_id == employee.id))
+    identity_field = f"{platform}_user_id"
+    linked = bool(linked_user and getattr(linked_user, identity_field) is not None)
+    if linked_user is not None:
+        setattr(linked_user, identity_field, None)
+    now = datetime.now(UTC)
+    unused_codes = await session.scalars(
+        select(TelegramLinkCode).where(
+            TelegramLinkCode.employee_id == employee.id,
+            TelegramLinkCode.platform == platform,
+            TelegramLinkCode.used_at.is_(None),
+        )
+    )
+    for code in unused_codes:
+        code.used_at = now
+    await append_audit(
+        session,
+        actor_user_id=user.id,
+        action=f"{platform}_unlinked",
+        object_type="employee",
+        object_id=str(employee.id),
+        metadata={"platform": platform, "was_linked": linked},
+        ip_or_channel="dashboard",
+    )
+    await session.commit()
+    return {"linked": False}
 
 
 @router.get("", response_model=EmployeeListResponse)
@@ -288,6 +436,25 @@ async def get_employee_telegram_status(
     )
     await _audit_detail_read(
         session, user, employee, "employee_telegram_status_read", int(bool(linked))
+    )
+    await session.commit()
+    return EmployeeTelegramStatusResponse(linked=bool(linked))
+
+
+@router.get("/{employee_id}/discord-status", response_model=EmployeeTelegramStatusResponse)
+async def get_employee_discord_status(
+    employee_id: uuid.UUID,
+    session: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> EmployeeTelegramStatusResponse:
+    employee = await _employee_in_scope(session, user, employee_id, "hr.profile.read")
+    linked = await session.scalar(
+        select(User.id)
+        .where(User.employee_id == employee.id, User.discord_user_id.is_not(None))
+        .limit(1)
+    )
+    await _audit_detail_read(
+        session, user, employee, "employee_discord_status_read", int(bool(linked))
     )
     await session.commit()
     return EmployeeTelegramStatusResponse(linked=bool(linked))

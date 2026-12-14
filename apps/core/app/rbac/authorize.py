@@ -104,6 +104,8 @@ async def _scope_matches(
 ) -> bool:
     if scope in {"none", "all"}:
         return True
+    if scope == "document":
+        return True
     if scope == "self":
         return user.employee_id is not None and (
             resource is None or resource.employee_id == user.employee_id

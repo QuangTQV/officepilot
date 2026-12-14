@@ -1,6 +1,6 @@
 from functools import lru_cache
 
-from pydantic import SecretStr
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -14,6 +14,8 @@ class Settings(BaseSettings):
     sensitive_data_local_only: bool = True
     llm_timeout_s: int = 60
     dashboard_cookie_secure: bool = False
+    internal_token: SecretStr = SecretStr("")
+    max_concurrent_jobs: int = Field(default=3, ge=1, le=20)
 
 
 @lru_cache

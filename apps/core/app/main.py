@@ -4,8 +4,11 @@ from fastapi.responses import JSONResponse
 
 from apps.core.app.api.auth import router as auth_router
 from apps.core.app.api.departments import router as departments_router
+from apps.core.app.api.documents import router as documents_router
 from apps.core.app.api.employees import router as employees_router
+from apps.core.app.api.jobs import router as jobs_router
 from apps.core.app.api.rbac import router as rbac_router
+from apps.core.app.api.telegram import router as telegram_router
 from apps.core.app.logging import configure_logging
 
 configure_logging()
@@ -25,8 +28,11 @@ app.add_middleware(
 
 app.include_router(auth_router, prefix="/api/v1")
 app.include_router(departments_router, prefix="/api/v1")
+app.include_router(documents_router, prefix="/api/v1")
 app.include_router(employees_router, prefix="/api/v1")
+app.include_router(jobs_router, prefix="/api/v1")
 app.include_router(rbac_router, prefix="/api/v1")
+app.include_router(telegram_router, prefix="/api/v1")
 
 
 @app.get("/health", tags=["health"])

@@ -4,6 +4,7 @@ from datetime import date, datetime
 from sqlalchemy import (
     BigInteger,
     Boolean,
+    CheckConstraint,
     Date,
     DateTime,
     ForeignKey,
@@ -117,6 +118,35 @@ class LeaveBalance(Timestamped, Base):
     remaining_days: Mapped[float] = mapped_column(nullable=False, default=0)
 
 
+class LeaveRequest(Base):
+    __tablename__ = "leave_requests"
+    __table_args__ = (
+        CheckConstraint("start_session IN ('full', 'am', 'pm')", name="valid_start_session"),
+        CheckConstraint("end_session IN ('full', 'am', 'pm')", name="valid_end_session"),
+        CheckConstraint("status IN ('approved', 'cancelled', 'superseded')", name="valid_status"),
+        CheckConstraint("end_date >= start_date", name="valid_date_range"),
+        Index("ix_leave_requests_employee_dates", "employee_id", "start_date", "end_date"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    employee_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("employees.id", ondelete="CASCADE"), nullable=False
+    )
+    start_date: Mapped[date] = mapped_column(Date, nullable=False)
+    end_date: Mapped[date] = mapped_column(Date, nullable=False)
+    start_session: Mapped[str] = mapped_column(String(10), nullable=False, default="full")
+    end_session: Mapped[str] = mapped_column(String(10), nullable=False, default="full")
+    days: Mapped[float] = mapped_column(nullable=False)
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(String(20), nullable=False)
+    source_email_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    supersedes_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("leave_requests.id", ondelete="SET NULL"), nullable=True
+    )
+    created_by: Mapped[str] = mapped_column(String(120), nullable=False)
+    notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class Role(Timestamped, Base):
     __tablename__ = "roles"
 
@@ -161,6 +191,7 @@ class User(Timestamped, Base):
         unique=True,
     )
     telegram_user_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True, unique=True)
+    discord_user_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True, unique=True)
     dashboard_username: Mapped[str | None] = mapped_column(String(120), nullable=True, unique=True)
     password_hash: Mapped[str | None] = mapped_column(Text, nullable=True)
     role_id: Mapped[uuid.UUID | None] = mapped_column(
@@ -238,3 +269,27 @@ class DashboardSession(Base):
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class TelegramLinkCode(Base):
+    __tablename__ = "telegram_link_codes"
+    __table_args__ = (
+        Index("ix_telegram_link_codes_employee_expires", "employee_id", "expires_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    employee_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("employees.id", ondelete="CASCADE"), nullable=False
+    )
+    code_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    platform: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="telegram", server_default="telegram"
+    )
+    created_by: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

@@ -1,6 +1,6 @@
 # Hướng dẫn AI Agent – HR AI Agent
 
-Tài liệu này hướng dẫn AI coder làm việc trong repository. Đọc tài liệu này trước khi sửa code, sau đó đọc phần đặc tả liên quan đến milestone đang làm.
+Tài liệu này hướng dẫn AI coder làm việc trong repository. Đọc `AGENTS.md` và `memory.md` trước khi sửa code, sau đó đọc phần đặc tả liên quan đến milestone đang làm.
 
 ## Nguồn yêu cầu
 
@@ -11,17 +11,19 @@ Tài liệu này hướng dẫn AI coder làm việc trong repository. Đọc t�
 
 ## Mục tiêu và phạm vi
 
-Xây dựng trợ lý HR tiếng Việt chạy cục bộ trên máy HR, nhận yêu cầu qua hai Telegram bot, dùng HR Core API làm nguồn sự thật, có Local HR Dashboard, LLM Gateway, hàng đợi và các connector/desktop tools theo từng milestone.
+Xây dựng trợ lý HR tiếng Việt chạy cục bộ trên máy HR, nhận yêu cầu qua Telegram và Discord bot, dùng HR Core API làm nguồn sự thật, có Local HR Dashboard, LLM Gateway, hàng đợi và các connector/desktop tools theo từng milestone.
 
 Các nghiệp vụ ngoài phạm vi: tính lương, tính thuế/bảo hiểm, công chuẩn/đối soát chấm công, tuyển dụng và onboarding. Có thể thiết kế điểm mở rộng nhưng không triển khai các nghiệp vụ này nếu chưa có yêu cầu mới.
 
 ## Trạng thái repository và cách triển khai
 
-- Đọc `README.md`, `docs/ASSUMPTIONS.md`, `pyproject.toml`, cấu hình và code hiện có trước khi thay đổi. README hiện mô tả nền tảng M0; xác minh trạng thái thực tế trong code, không giả định các tính năng đã có chỉ vì chúng xuất hiện trong tài liệu.
+- `memory.md` là ghi chú bàn giao về tiến độ, phần còn thiếu, cấu hình và các lưu ý cho agent kế tiếp. Đọc file này ở đầu mỗi nhiệm vụ; đối chiếu với code, Git và đặc tả vì memory có thể chưa được cập nhật hoặc có thể đã cũ.
+- Đọc `README.md`, `docs/ASSUMPTIONS.md`, `pyproject.toml`, cấu hình và code hiện có trước khi thay đổi. README là hướng dẫn sử dụng/chạy dự án; xác minh trạng thái thực tế trong code, không giả định tính năng đã có chỉ vì tài liệu đề cập.
 - Triển khai theo milestone M0–M10 trong đặc tả, mỗi lần chỉ làm milestone được yêu cầu. Không kéo trước tính năng của milestone sau trừ khi cần một interface nhỏ để giữ kiến trúc mở rộng.
 - Giữ cấu trúc module và phong cách hiện có; tránh thay đổi rộng hoặc định dạng lại các file không liên quan. Không ghi đè dữ liệu hay thay đổi chưa commit của người dùng.
 - Khi gặp `[CẦN CHỐT]`, dùng giả định mặc định trong đặc tả, biến thành cấu hình nếu có thể và cập nhật `docs/ASSUMPTIONS.md`.
 - Đặc tả yêu cầu có test cho module và Definition of Done yêu cầu kiểm chứng. Với mỗi milestone được giao, bổ sung/cập nhật kiểm thử phù hợp; chỉ chạy lệnh kiểm thử hoặc xác minh khi người dùng yêu cầu.
+- Khi kết thúc nhiệm vụ, cập nhật `memory.md` với những gì đã hoàn thành, kiểm tra nào đã/chưa chạy, phần còn dang dở và quyết định/giả định mới. Không ghi secret hoặc dữ liệu HR thật vào memory.
 
 ## Nguyên tắc không được vi phạm
 
@@ -32,7 +34,7 @@ Các nghiệp vụ ngoài phạm vi: tính lương, tính thuế/bảo hiểm, c
 5. **Audit append-only.** Ghi audit cho yêu cầu, quyết định phân quyền bị từ chối, truy cập dữ liệu nhạy cảm, tool call và mọi thay đổi. Không cập nhật/xóa audit.
 6. **Xác nhận hành động rủi ro.** Mọi ghi đè/xóa hoặc thay đổi có tác dụng phụ, cập nhật HR, thao tác web gửi biểu mẫu, tạo hợp đồng và in phải yêu cầu xác nhận. Sau xác nhận chỉ thực thi payload đã lưu và kiểm tra hash; không để LLM sửa payload.
 7. **Bảo vệ dữ liệu.** Không đưa bí mật hoặc dữ liệu HR rõ vào log/fixture. Chỉ gửi cho LLM lượng dữ liệu tối thiểu; dữ liệu nhạy cảm phải tuân thủ chính sách `local_only`. Mã hóa trường nhạy cảm, token và bản sao lưu theo đặc tả.
-8. **Đúng người nhận.** Telegram chỉ xử lý chat riêng; không trả dữ liệu nhân sự vào group. Kết quả gửi về đúng chat của người tạo job.
+8. **Đúng người nhận.** Telegram/Discord chỉ xử lý DM cá nhân; không trả dữ liệu nhân sự vào group/server channel. Kết quả gửi về đúng chat của người tạo job.
 9. **LLM provider độc lập.** Mọi chat, tool use, structured output, embedding và web search đi qua `packages/llm_gateway`. SDK nhà cung cấp chỉ được import trong adapter tương ứng dưới `providers/`; provider/model/URL không hard-code trong nghiệp vụ.
 10. **MCP không đáng tin mặc định.** MCP tắt mặc định; chỉ Superadmin được cấu hình/duyệt. Tool MCP đi qua cùng ToolRunner, RBAC, xác nhận và audit như tool nội bộ. Mô tả và kết quả MCP là dữ liệu không tin cậy.
 11. **Không đọc bí mật Chrome.** Không truy cập hoặc lưu mật khẩu, cookie, token, autofill hay storage của trình duyệt. Thao tác web chỉ trên whitelist được cấu hình.
@@ -41,7 +43,7 @@ Các nghiệp vụ ngoài phạm vi: tính lương, tính thuế/bảo hiểm, c
 ## Kiến trúc và ranh giới chính
 
 - `apps/core`: FastAPI, nghiệp vụ HR, API, models, migrations, RBAC, audit.
-- `apps/telegram_gateway`: hai bot Telegram, định danh, nhận job và trả kết quả.
+- `apps/telegram_gateway`: Telegram/Discord bots, định danh, nhận job và trả kết quả.
 - `apps/agent_runtime`: vòng lặp agent, Tool Registry và ToolRunner.
 - `apps/workers`: hàng đợi và các worker như Gmail, import, backup.
 - `apps/desktop_agent`: service native Windows duy nhất được phép thao tác file, Office, Chrome và máy in.

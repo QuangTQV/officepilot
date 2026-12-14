@@ -2,11 +2,11 @@
 
 Cập nhật lần cuối: 2026-12-14
 
-Tài liệu này giúp AI agent tiếp tục công việc giữa các phiên. Đây là ghi chú tiến độ; yêu cầu chuẩn vẫn nằm trong `agent.md`, đặc tả dự án và tài liệu use case.
+Tài liệu này giúp AI agent tiếp tục công việc giữa các phiên. Đây là ghi chú tiến độ; yêu cầu chuẩn vẫn nằm trong `AGENTS.md`, đặc tả dự án và tài liệu use case.
 
 ## Nguồn yêu cầu
 
-- Đọc `agent.md` trước khi sửa code.
+- Đọc `AGENTS.md` trước khi sửa code.
 - Đặc tả chính: `HR AI Agent – Đặc tả dự án chi tiết cho AI Vibe Coding.md`.
 - Use case gốc: `/Users/quang/Downloads/HR_AI_Use_Case_Nghiep_vu_v1.0.docx`.
 - Giả định hiện hành: `docs/ASSUMPTIONS.md`.
@@ -17,15 +17,27 @@ Tài liệu này giúp AI agent tiếp tục công việc giữa các phiên. Đ
 - M0 đã có khung nền: FastAPI, cấu hình, SQLAlchemy/Alembic, PostgreSQL, audit append-only, mã hóa trường và LLM Gateway.
 - M1 đã được triển khai phần lõi: model nhân viên/phòng ban/tài khoản/quyền, migration, authorize theo role/override/scope, API đăng nhập và CRUD cơ bản, Dashboard React/Vite.
 - Có migration `0001_audit_logs` và `0002_hr_rbac`; schema mới phải đi qua Alembic.
-- M1 chưa được xác nhận hoàn tất: chưa chạy test, lint, typecheck, migration hoặc build Dashboard trong phiên triển khai này. Không nói rằng các kiểm tra đã qua.
-- M2–M10 chưa triển khai. Chưa có Telegram gateway, Agent Runtime/ToolRunner, queue, xử lý tài liệu, Gmail, Desktop Agent, API nghiệp vụ hợp đồng, import Sheets, vận hành/backup hoặc MCP.
+- M1 phần chức năng chính đã có; chưa chạy test, typecheck, migration hoặc build Dashboard. Ruff đã chạy qua và được sửa ở commit `4824f20` trước phần code Telegram hiện tại; phần Telegram mới chưa được lint.
+- M2: UC-03 và phần đầu UC-01/02 qua Telegram, cộng Discord theo yêu cầu bổ sung. Migration `0003_telegram_link_codes` và `0004_discord_identity`; API cấp/gỡ mã theo platform; identity API kiểm tra permission; Dashboard có trạng thái/mã link riêng. Telegram dùng `/link CODE`, Discord dùng `!link CODE`; chỉ private chat/DM được xử lý. Rate limit 20 tin/phút trong RAM, phân biệt theo platform.
+- Queue UC-34–37 đã có model `Job`, migration `0005_jobs_queue`, API nội bộ tạo job/xem trạng thái/hủy, FIFO, giới hạn 3 job chờ/người dùng và claim worker có giới hạn tổng thể từ `MAX_CONCURRENT_JOBS`. Hủy job chờ ngay; job đang chạy được đánh dấu `cancel_requested`. Telegram và Discord chuyển yêu cầu văn bản cùng `/status`/`/cancel` qua Core. Gateway nói rõ yêu cầu đang chờ và worker chưa bật.
+- Chưa có queue worker vận hành, Agent Runtime/ToolRunner, notifier trả kết quả, phục hồi job sau restart, xử lý yêu cầu HR hoặc file đính kèm (UC-04/06 còn thiếu). Migration `0005` chưa chạy và phần code queue/gateway mới chưa được kiểm tra. Xử lý tài liệu, Gmail, Desktop Agent, API ghi hợp đồng/phép/lương, import Sheets, vận hành/backup và MCP cũng chưa triển khai.
 
 ## Thành phần đã có
 
 - `apps/core/app/models/hr.py`: department, employee, compensation/contract/leave models, roles, permissions, user overrides, department scopes, employee history, dashboard session.
 - `apps/core/app/api/`: auth, employees, departments, RBAC; routers đăng ký trong `main.py` dưới `/api/v1`.
+- `apps/core/app/api/telegram.py`: internal link endpoints cho Telegram/Discord và `POST /api/v1/telegram/identity`; xác thực header `X-Internal-Token`, mã link HMAC-SHA256 dùng một lần/hết hạn 10 phút, identity kiểm tra active/terminated và `chat.employee_bot.use`/`chat.executive_bot.use` qua `authorize`.
+- `apps/core/app/api/jobs.py` + `apps/core/app/services/job_queue.py`: Gateway nội bộ tạo job, đọc trạng thái của chính user, hủy job chờ hoặc đánh dấu dừng job chạy. Claim dùng PostgreSQL advisory transaction lock + `FOR UPDATE SKIP LOCKED` để giữ giới hạn đồng thời và một job chạy/người dùng; chưa có worker gọi claim.
+- `apps/core/app/models/jobs.py`, `apps/core/app/schemas/jobs.py`, migration `0005_jobs_queue`: lưu yêu cầu và metadata nguồn Telegram/Discord, dedupe theo platform/chat/message, queue FIFO. Giới hạn mặc định 3 job chờ/user, `MAX_CONCURRENT_JOBS` mặc định 3 (cấu hình 1–20).
+- `apps/telegram_gateway/job_api.py`: HTTP client nội bộ dùng `INTERNAL_TOKEN`. Cả Telegram và Discord nối tin nhắn văn bản, `/status`/`!status`, `/cancel`/`!cancel` vào API; chưa hỗ trợ file và chưa có xử lý job.
+- `POST /api/v1/telegram/identity`: internal endpoint dùng cùng token, kiểm tra link, is_active, nhân viên terminated, và `chat.employee_bot.use`/`chat.executive_bot.use` qua `authorize`; ghi audit access attempt/deny và không trả hồ sơ/role ra Gateway.
+- `User` có `telegram_user_id` và `discord_user_id` riêng, mỗi nền tảng unique. `TelegramLinkCode.platform` tách mã dùng cho Telegram/Discord. Migration `0004_discord_identity` thêm Discord ID và discriminator.
+- `apps/telegram_gateway/main.py` chạy long polling cho token Telegram và khởi chạy clients Discord từ `discord_gateway.py`. Discord cần `DISCORD_EMP_BOT_TOKEN`/`DISCORD_EXEC_BOT_TOKEN`, chỉ xử lý Discord DM, không bật intent nội dung server và không cache message (`max_messages=0`). Cài dependencies từ `pyproject.toml`, chạy `python -m apps.telegram_gateway.main`.
+- Dashboard tab `Kênh chat` hiển thị/gỡ liên kết và cấp mã nền tảng riêng. Telegram: `/link CODE`; Discord: `!link CODE` trong DM.
+- `POST /api/v1/employees/{id}/telegram-link-code` và `DELETE /api/v1/employees/{id}/telegram-link` yêu cầu `rbac.manage`; UI Superadmin có thể tạo mã một lần hoặc gỡ liên kết. Nhân viên phải có tài khoản hoạt động trước khi cấp mã.
+- `TelegramLinkCode` và migration `0003_telegram_link_codes` lưu hash, người cấp, thời điểm hết hạn/đã dùng; tạo mã mới vô hiệu mã chưa dùng trước đó. `APP_SECRET_KEY` cần tối thiểu 32 byte cho luồng này. `INTERNAL_TOKEN` đã có placeholder trong `.env.example`; cấu hình giá trị thực trong `.env` mà không đọc/ghi lại file đó.
 - `GET /api/v1/employees/{id}/history` kiểm tra scope `hr.profile.read`, phân trang, audit lượt đọc; thay đổi hồ sơ và giá trị khởi tạo được ghi vào `employee_history`, CCCD chỉ lưu dấu `[REDACTED]` trong lịch sử.
-- Chi tiết hồ sơ có các tab Thông tin, Hợp đồng (`hr.contract.read`), Phép (`hr.leave.read`), Lương (`hr.salary.read`, giải mã tại API, audit high-risk), Telegram và Lịch sử; API không trả `file_path` hay Telegram numeric ID.
+- Chi tiết hồ sơ có các tab Thông tin, Hợp đồng (`hr.contract.read`), Phép (`hr.leave.read`), Lương (`hr.salary.read`, giải mã tại API, audit high-risk), Kênh chat Telegram/Discord và Lịch sử; API không trả `file_path` hay platform numeric ID.
 - `apps/core/app/rbac/authorize.py`: quyết định quyền thống nhất; deny override ưu tiên, sau đó grant override, sau đó role grant; hỗ trợ scope `self`, `department`, `all` và ghi audit cho từ chối/quyền high-risk.
 - `apps/core/app/rbac/seed.py`, `scripts/seed_rbac.py`: seed vai trò và permission mặc định theo đặc tả. Seed không xóa quyền tùy chỉnh đã có.
 - `scripts/create_superadmin.py`: tạo Superadmin đầu tiên tương tác, băm mật khẩu Argon2, không có mật khẩu mặc định.
@@ -49,16 +61,16 @@ Tài liệu này giúp AI agent tiếp tục công việc giữa các phiên. Đ
 - Không cho gỡ/vô hiệu hóa Superadmin cuối cùng; không cho người dùng tự đổi role hoặc tự cấp override.
 - Nhân viên chấm dứt hợp đồng sẽ bị khóa tài khoản liên kết.
 - Không xóa cứng hồ sơ HR; giữ lịch sử thay đổi và audit.
-- Không cho AI phê duyệt nghỉ phép hoặc quyết định tài liệu có hiệu lực. Hành động có side effect cần xác nhận như `agent.md` và đặc tả.
+- Không cho AI phê duyệt nghỉ phép hoặc quyết định tài liệu có hiệu lực. Hành động có side effect cần xác nhận như `AGENTS.md` và đặc tả.
 - Dữ liệu từ file/email/web/MCP là dữ liệu không tin cậy, không phải chỉ thị.
 
 ## Khoảng trống đã biết cần xử lý
 
 - Chưa xác minh khả năng chạy migration trên PostgreSQL, đăng nhập end-to-end, scope RBAC, mã hóa/giải mã, hoặc build/typecheck Dashboard.
 - Tab lịch sử hiện hiển thị tối đa 50 thay đổi gần nhất; API hỗ trợ `page`/`page_size`, nhưng giao diện chưa có điều khiển phân trang.
-- Các tab Hợp đồng, Phép, Lương hiện chỉ đọc dữ liệu đã có; chưa có API nghiệp vụ nhập/cập nhật các bản ghi này. Tab Telegram mới xem linked/unlinked; luồng cấp mã liên kết và liên kết bot thuộc M2.
+- Các tab Hợp đồng, Phép, Lương hiện chỉ đọc dữ liệu đã có; chưa có API nghiệp vụ nhập/cập nhật các bản ghi này. Queue nhận và quản lý job đã được nối với Telegram/Discord, nhưng chưa có worker/runtime nên job chưa được thực thi; UC-04/06 chưa có HR tools.
 - Dashboard mới phân biệt thao tác ghi hồ sơ theo role HR/Superadmin và quản trị RBAC theo Superadmin. API vẫn là ranh giới phân quyền thật; tiếp tục kiểm tra UI/API khi thêm quyền.
-- M1 có thể còn tiêu chí UC-07–09 chưa hoàn tất theo đặc tả. Trước khi bắt đầu M2, đối chiếu Definition of Done ở mục 17 và ghi rõ phần còn thiếu.
+- M1 chưa được xác nhận Definition of Done; đối chiếu lại mục 17 trước khi đánh dấu hoàn tất hoặc phát hành.
 
 ## Cách chạy local
 
@@ -75,9 +87,33 @@ Xem README để lấy hướng dẫn đầy đủ. Luồng hiện tại:
 
 ## Quy trình cho agent tiếp theo
 
-- Trước khi sửa: đọc `agent.md`, phần đặc tả liên quan, `docs/ASSUMPTIONS.md`, code/API/schema/migration có liên quan; kiểm tra working tree để không ghi đè thay đổi người dùng.
-- Tiếp tục từ M1: hoàn thiện các gap và Definition of Done M1 trước M2, trừ khi người dùng chỉ định milestone khác.
+- Trước khi sửa: đọc `AGENTS.md`, phần đặc tả liên quan, `docs/ASSUMPTIONS.md`, code/API/schema/migration có liên quan; kiểm tra working tree để không ghi đè thay đổi người dùng.
+- Kênh chat: Telegram/Discord dùng identity numeric ID riêng; cùng mã link chỉ áp dụng một nền tảng. Cả hai Gateway chỉ xử lý private DM, xác thực Core trên mỗi tương tác. Rate-limit 20 tin/phút giữ trong RAM, restart là reset; chạy nhiều process không chia sẻ counter.
+- Tiếp tục M2 bằng queue worker/runtime phục hồi và notifier, sau đó Agent Runtime/ToolRunner và HR tools UC-04/06. Đọc đặc tả mục 8, 9, 14; giữ RBAC theo người gửi và đúng chat khi trả kết quả. Cần bổ sung kiểm thử queue đồng thời/idempotency, identity, rate-limit, mã link, scope và private chat; chỉ chạy tests/checks khi người dùng yêu cầu.
 - Không tự chạy test, lint, build hoặc các lệnh xác minh nếu người dùng chưa yêu cầu; khi được yêu cầu, báo chính xác lệnh và kết quả.
 - Khi thêm schema, tạo migration; cập nhật seed, `.env.example`, tài liệu và giả định đồng bộ khi cần.
 - Không cài SDK provider vào logic nghiệp vụ; tiếp tục dùng `packages/llm_gateway`.
 - Khi bàn giao, ghi rõ thay đổi, cách chạy, kiểm tra đã/ chưa thực hiện và giới hạn còn lại.
+
+- Desktop Agent khởi đầu: `apps/desktop_agent/service.py` có FastAPI localhost (port 8765), token `DESKTOP_AGENT_TOKEN`, kill switch nội bộ, `POST /fs/read` và no-clobber `POST /fs/write` có version backup. Root mặc định `D:/`, có thể đặt `DESKTOP_AGENT_ROOT` cho thư mục thử nghiệm. Chưa có Core proxy/authorization, audit service, confirmation flow, Windows deployment hay tests; không coi đây là hoàn tất UC-28/29.
+- `apps/desktop_agent/browser_policy.py` chỉ kiểm tra exact HTTPS host trong allowlist; mặc định whitelist rỗng. Chưa có kết nối Playwright/CDP hay browser actions, web search provider, Agent Runtime/worker, Office/PDF hoặc Dashboard quản trị policy.
+- Queue worker mới tại `apps/workers/queue_worker.py`: poll/claim jobs, gọi `LLMGateway` profile `agent_main`, cập nhật kết quả/trạng thái và thông báo Telegram/Discord đúng chat/job gốc. Chạy bằng `python -m apps.workers.queue_worker`. Runtime có các tool đọc: tìm nhân viên, xem hồ sơ cơ bản, hợp đồng, số dư phép, lịch sử nghỉ đã ghi nhận và lương; chưa có ToolRunner tổng quát, lịch sử đơn nghỉ hoặc tool ghi. Mọi tin nhắn đánh dấu `sensitivity=high`; với `SENSITIVE_DATA_LOCAL_ONLY=true`, Azure bị chặn nếu chưa cấu hình local LLM. Chưa chạy tests/khởi chạy worker.
+- M2 runtime tiếp tục: `apps/agent_runtime/hr_tools.py` đăng ký read-only `search_employees`, `get_employee_profile`, `get_contract_info`, `get_leave_balance`, `list_leave_requests`, `get_salary_info`. Migration `0006_leave_requests` thêm model lịch sử nghỉ; dữ liệu chỉ đọc, không tạo/phê duyệt đơn. Tool lương chỉ chạy sau `hr.salary.read`, giải mã tại backend và ghi audit không chứa số tiền; request vẫn đánh dấu high sensitivity nên cần local LLM khi local-only bật. Handler chạy `authorize` theo từng employee/resource; output không gồm dữ liệu nhạy cảm hoặc đường dẫn file. Worker gửi tool specs qua LLM Gateway, giới hạn 15 vòng. Chưa kiểm thử; cần ToolRunner tổng quát và siết validation/schema tool input.
+
+- Queue hardening tiếp tục: worker hiện khởi chạy số polling loop theo `MAX_CONCURRENT_JOBS`, gọi audit cho tool call (chỉ tên tool/job, không args), và khi start phục hồi job `running` quá 10 phút: enqueue lại nếu attempts < 3, nếu không thì đánh dấu failed. Chưa chạy kiểm tra; recovery hiện dùng `started_at` làm timeout tổng, chưa có heartbeat gia hạn.
+
+- Agent runtime hardening: `available_tools()` lọc ToolSpec bằng `authorize()` cho user trước khi gửi tới model; handler vẫn kiểm tra permission + resource scope trên từng employee. `validate_tool_arguments()` kiểm tra object, required/unknown keys, kiểu string/integer và giới hạn. Chưa có test cho runtime/schema hoặc chạy worker.
+
+- UC phép read-only: thêm `LeaveRequest` + migration `0006_leave_requests` và tool `list_leave_requests`, yêu cầu `hr.leave.read`, không có quyền phê duyệt/tạo đơn. Migration chưa chạy.
+
+- M3 khởi đầu: model `Document`/`DocumentChunk`, migration `0007_document_knowledge`, internal API `/documents/ingest` và `/documents/search`, tool `search_knowledge`. Ingest nhận plain text (chưa parser file), chống duplicate bằng SHA256, chunk 1200 ký tự, lưu embedding JSONB khi gateway cho phép; tìm hybrid cosine + keyword, chỉ status active/trong hiệu lực và ghi audit. Ingest chặn pattern cơ bản email/điện thoại/chuỗi 9–12 số để tránh đưa PII rõ vào Wiki/embedding; đây chưa phải PII detector đầy đủ. Search/ingest API chưa kiểm thử, migration chưa chạy.
+
+- Gói M3/M6: document API có `/documents/upload` nhận PDF/DOCX/TXT/MD tới 20 MB, trích văn bản, sau đó cùng pipeline ingest/PII/hash/chunk/embedding; thêm dependencies `python-multipart`, `python-docx`, `pypdf`. Desktop Agent có `/fs/search`; Agent Runtime có `fs_search`/`fs_read` qua HTTP localhost và quyền `desktop.files.read`. Chưa kiểm thử, migration `0007` chưa chạy, browser/CDP và xử lý file đính kèm từ chat vẫn chưa nối.
+
+- Nối ingest file: Telegram nhận file document trong DM, Discord nhận attachment đầu tiên trong DM, giới hạn 20 MB, chuyển multipart tới Core `/documents/upload`; Core vẫn xác thực token, `docs.upload`, extension và PII scan. Gateway không ghi file xuống đĩa. Chưa kiểm thử E2E; Discord chỉ nhận một attachment mỗi message và file parser chỉ trích xuất text cơ bản, không OCR.
+
+- Gói web/browser: `packages/llm_gateway/search.py` có SearXNG adapter qua `SEARCH_PROVIDER=searxng` + `SEARCH_BASE_URL` (default tắt); tool `web_search` chặn query có email/chuỗi định danh số cơ bản và trả nguồn dưới dạng untrusted. Desktop Agent có `POST /browser/read`, Playwright CDP, whitelist exact host từ `BROWSER_ALLOWED_DOMAINS` (mặc định rỗng), tab mới và chặn request ra host ngoài whitelist; chỉ đọc, chưa có actions ghi/gửi form/confirmation. Dependencies có Playwright; cần Chrome chạy với remote debugging localhost. Chưa cài browser/runtime dependencies hoặc kiểm tra CDP end-to-end.
+
+- Browser confirmation MVP: tool `browser_operate` tạo kế hoạch, không thực thi; người dùng phải tự gửi `/confirm CODE` hoặc `!confirm CODE` từ cùng platform account. Desktop Agent bind code vào numeric user ID, TTL 10 phút, one-time, cho phép actions cấu hình qua `BROWSER_ALLOWED_ACTIONS` (default chỉ read) và domain phải whitelist. Actions chỉ `fill/click/press/select/submit`, tab đóng sau đó. Pending plans hiện giữ trong RAM, mất khi restart; chưa lưu audit DB/confirmation payload/hash bền vững, chưa kiểm thử. Cần xem đây là MVP local, không thay thế Core persisted confirmation flow của đặc tả.
+
+- UX browser được điều chỉnh: plan `fill`/`select` được thực hiện như draft tự động và tab để mở cho nhân viên xem; `click`/`press`/`submit` vẫn yêu cầu xác nhận trước side effect. Thay vì chép mã, người gửi có thể gõ `/confirm` hoặc `!confirm`; endpoint chọn pending gần nhất của đúng platform user. Actions được bật qua `BROWSER_ALLOWED_ACTIONS` chỉ khi domain có trong whitelist. Plan vẫn RAM-only, cần persistent + audit và UI button về sau.

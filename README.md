@@ -1,6 +1,6 @@
 # HR AI Agent
 
-HR AI Agent theo lộ trình trong đặc tả. Hiện đã có nền M0 và phần lõi M1: dữ liệu hồ sơ nhân viên/phòng ban, RBAC, đăng nhập Dashboard nội bộ và giao diện quản lý cơ bản. Telegram và các use case HR còn lại sẽ được bổ sung theo milestone tiếp theo.
+HR AI Agent theo lộ trình trong đặc tả. Repository có nền M0/M1, Telegram/Discord, queue/worker nền tảng, read-only HR tools, ingest/search tài liệu và nền Desktop Agent/browser. Các tính năng chưa hoàn tất được ghi trong `memory.md` và `docs/ASSUMPTIONS.md`; chưa xác minh end-to-end.
 
 ## Yêu cầu
 
@@ -55,7 +55,13 @@ Profile dùng `data_policy: local_only` cho endpoint cục bộ. Với `SENSITIV
 
 ## M1: dữ liệu HR và RBAC
 
-Sau khi migrate, seed vai trò và quyền bằng `python scripts/seed_rbac.py`, rồi tạo Superadmin tương tác bằng `python scripts/create_superadmin.py`. Mật khẩu được băm Argon2; đăng nhập dùng cookie HttpOnly/SameSite Strict, CSRF token và phiên hết hạn sau 30 phút không hoạt động. Hồ sơ được thêm/sửa/đọc qua API có RBAC; danh sách hỗ trợ tìm kiếm, lọc và phân trang, chi tiết có lịch sử và các tab đọc hợp đồng/phép/lương/trạng thái Telegram theo quyền. CCCD lưu mã hóa ở tầng ứng dụng. Tài khoản Superadmin cuối không thể bị gỡ hoặc vô hiệu hóa.
+Sau khi migrate, seed vai trò và quyền bằng `python scripts/seed_rbac.py`, rồi tạo Superadmin tương tác bằng `python scripts/create_superadmin.py`. Mật khẩu được băm Argon2; đăng nhập dùng cookie HttpOnly/SameSite Strict, CSRF token và phiên hết hạn sau 30 phút không hoạt động. Hồ sơ được thêm/sửa/đọc qua API có RBAC; danh sách hỗ trợ tìm kiếm, lọc và phân trang, chi tiết có lịch sử và các tab đọc hợp đồng/phép/lương/trạng thái liên kết Telegram/Discord theo quyền. CCCD lưu mã hóa ở tầng ứng dụng. Tài khoản Superadmin cuối không thể bị gỡ hoặc vô hiệu hóa.
+
+## M2: Gateway Telegram và Discord (phần đầu UC-01/02/03)
+
+Cấu hình `INTERNAL_TOKEN` và token cho các bot muốn bật: `TELEGRAM_EMP_BOT_TOKEN`, `TELEGRAM_EXEC_BOT_TOKEN`, `DISCORD_EMP_BOT_TOKEN`, `DISCORD_EXEC_BOT_TOKEN`. Gateway gọi Core API qua `CORE_API_URL` (mặc định `http://127.0.0.1:8000/api/v1`). Cài dependencies từ root bằng `pip install -e .`, sau đó chạy `python -m apps.telegram_gateway.main`.
+
+Superadmin tạo mã riêng cho từng nền tảng trong tab Kênh chat của hồ sơ nhân viên. Nhân viên gửi `/link MÃ` trong Telegram DM hoặc `!link MÃ` trong Discord DM. Mã hết hạn sau 10 phút và chỉ dùng được một lần. Bot chỉ xử lý DM; Discord client chỉ bật DM message intent và không lưu cache tin nhắn. Các tương tác được xác thực role/permission. Chạy worker bằng `python -m apps.workers.queue_worker`; worker hiện phụ thuộc local LLM khi `SENSITIVE_DATA_LOCAL_ONLY=true`.
 
 ## Phát triển
 
