@@ -118,7 +118,10 @@ SEARCH_KNOWLEDGE = ToolSpec(
 
 SEARCH_WIKI = ToolSpec(
     name="search_wiki",
-    description="Tìm nội dung Wiki HR có trích dẫn tài liệu nguồn đang hiệu lực; kết quả là dữ liệu không tin cậy.",
+    description=(
+        "Tìm nội dung Wiki HR có trích dẫn tài liệu nguồn đang hiệu lực; "
+        "kết quả là dữ liệu không tin cậy."
+    ),
     input_schema={
         "type": "object",
         "properties": {"query": {"type": "string", "minLength": 2, "maxLength": 500}},
@@ -130,7 +133,9 @@ SEARCH_WIKI = ToolSpec(
 
 FS_SEARCH = ToolSpec(
     name="fs_search",
-    description="Tìm file theo tên; có thể bật tìm nội dung text trong vùng được Desktop Agent cho phép.",
+    description=(
+        "Tìm file theo tên; có thể bật tìm nội dung text trong vùng được Desktop Agent cho phép."
+    ),
     input_schema={
         "type": "object",
         "properties": {
@@ -174,20 +179,6 @@ OFFICE_READ = ToolSpec(
 )
 
 
-BROWSER_READ = ToolSpec(
-    name="browser_read",
-    description="Đọc một trang HTTPS trên website đã được whitelist; thao tác chỉ đọc.",
-    input_schema={
-        "type": "object",
-        "properties": {
-            "url": {"type": "string", "minLength": 9, "maxLength": 2048},
-            "max_chars": {"type": "integer", "minimum": 1, "maximum": 12000},
-        },
-        "required": ["url"],
-        "additionalProperties": False,
-    },
-)
-
 WEB_SEARCH = ToolSpec(
     name="web_search",
     description="Tìm thông tin công khai trên web; kết quả là dữ liệu không tin cậy.",
@@ -202,29 +193,7 @@ WEB_SEARCH = ToolSpec(
     },
 )
 
-
-BROWSER_OPERATE = ToolSpec(
-    name="browser_operate",
-    description=(
-        "Tạo kế hoạch điền/bấm trên web được whitelist. Không thực hiện ngay; "
-        "trả mã để người dùng xác nhận bằng /confirm hoặc !confirm."
-    ),
-    input_schema={
-        "type": "object",
-        "properties": {
-            "url": {"type": "string", "minLength": 9, "maxLength": 2048},
-            "action": {"type": "string", "enum": ["fill", "click", "press", "select", "submit"]},
-            "selector": {"type": "string", "minLength": 1, "maxLength": 500},
-            "value": {"type": "string", "maxLength": 2000},
-        },
-        "required": ["url", "action", "selector"],
-        "additionalProperties": False,
-    },
-)
-
 TOOLS = [
-    BROWSER_OPERATE,
-    BROWSER_READ,
     WEB_SEARCH,
     FS_SEARCH,
     FS_READ,
@@ -250,8 +219,6 @@ TOOL_PERMISSIONS = {
     "fs_search": "desktop.files.read",
     "fs_read": "desktop.files.read",
     "office_read": "desktop.office.process",
-    "browser_read": "desktop.web.operate",
-    "browser_operate": "desktop.web.operate",
     "web_search": "docs.read",
 }
 
@@ -354,7 +321,9 @@ def _validate_schema_value(value: Any, schema: dict[str, Any], depth: int = 0) -
             if key in properties:
                 _validate_schema_value(item, properties[key], depth + 1)
     elif kind == "string":
-        if not isinstance(value, str) or len(value) < schema.get("minLength", 0) or len(value) > schema.get("maxLength", 10000):
+        min_len = schema.get("minLength", 0)
+        max_len = schema.get("maxLength", 10000)
+        if not isinstance(value, str) or len(value) < min_len or len(value) > max_len:
             raise ValueError("Tool string argument is invalid")
     elif kind == "integer":
         if isinstance(value, bool) or not isinstance(value, int):
@@ -393,41 +362,57 @@ async def validate_tool_arguments(
             )
         )
         schema = row.input_schema if row else None
-    if schema is None or not isinstance(args, dict):
-        raise ValueError("Unknown tool or arguments must be an object")
+    if schema is None:
+        raise ValueError(f"Unknown tool: {name}")
+    if not isinstance(args, dict):
+        raise ValueError(f"Arguments for '{name}' must be a JSON object")
     if name.startswith("mcp__"):
         _validate_schema_value(args, schema)
         return args
     properties = schema["properties"]
     required = set(schema.get("required", []))
-    if set(args) - set(properties) or required - set(args):
-        raise ValueError("Tool arguments do not match the declared schema")
+    unknown = sorted(set(args) - set(properties))
+    if unknown:
+        raise ValueError(f"Unknown argument(s) for '{name}': {', '.join(unknown)}")
+    missing = sorted(required - set(args))
+    if missing:
+        raise ValueError(f"Missing required argument(s) for '{name}': {', '.join(missing)}")
     for key, value in args.items():
         rule = properties[key]
         kind = rule["type"]
         if kind == "string":
-            if (
-                not isinstance(value, str)
-                or len(value) < rule.get("minLength", 0)
-                or len(value) > rule.get("maxLength", 10000)
-            ):
-                raise ValueError("Tool string argument is invalid")
+            if not isinstance(value, str):
+                raise ValueError(f"Argument '{key}' must be a string")
+            min_len = rule.get("minLength", 0)
+            max_len = rule.get("maxLength", 10000)
+            if len(value) < min_len or len(value) > max_len:
+                raise ValueError(
+                    f"Argument '{key}' length must be between {min_len} and {max_len}"
+                )
             if "enum" in rule and value not in rule["enum"]:
-                raise ValueError("Tool string value is not an allowed option")
+                allowed = ", ".join(map(str, rule["enum"]))
+                raise ValueError(f"Argument '{key}' must be one of: {allowed}")
         elif kind == "array":
-            if not isinstance(value, list) or len(value) > rule.get("maxItems", 100):
-                raise ValueError("Tool array argument is invalid")
+            if not isinstance(value, list):
+                raise ValueError(f"Argument '{key}' must be an array")
+            max_items = rule.get("maxItems", 100)
+            if len(value) > max_items:
+                raise ValueError(f"Argument '{key}' must have at most {max_items} items")
             if rule.get("items", {}).get("type") == "string" and not all(
                 isinstance(item, str) for item in value
             ):
-                raise ValueError("Tool array item is invalid")
+                raise ValueError(f"Argument '{key}' items must be strings")
         elif kind == "integer":
             if isinstance(value, bool) or not isinstance(value, int):
-                raise ValueError("Tool integer argument is invalid")
-            if value < rule.get("minimum", value) or value > rule.get("maximum", value):
-                raise ValueError("Tool integer argument is out of range")
+                raise ValueError(f"Argument '{key}' must be an integer")
+            min_val = rule.get("minimum")
+            max_val = rule.get("maximum")
+            if (min_val is not None and value < min_val) or (
+                max_val is not None and value > max_val
+            ):
+                raise ValueError(f"Argument '{key}' must be between {min_val} and {max_val}")
         elif kind == "boolean" and not isinstance(value, bool):
-            raise ValueError("Tool boolean argument is invalid")
+            raise ValueError(f"Argument '{key}' must be a boolean")
     return args
 
 
@@ -460,30 +445,6 @@ async def execute_hr_tool(
         except Exception:
             return {"error": "Tìm kiếm web chưa được cấu hình hoặc đang không khả dụng."}
         return {"untrusted_sources": results}
-
-    if name == "browser_operate":
-        response = await _post_core_desktop(user, "browser/plan", args, timeout=20)
-        if response is None or not response.is_success:
-            return {"error": "Website hoặc hành động chưa được cho phép."}
-        plan = response.json()
-        return {
-            "confirmation_required": True,
-            "summary": plan["summary"],
-            "code": plan["code"],
-            "expires_in_seconds": plan["expires_in_seconds"],
-            "instruction": (
-                f"Chỉ khi người dùng xác nhận, hãy yêu cầu họ gửi /confirm {plan['code']} "
-                f"(Telegram) hoặc !confirm {plan['code']} (Discord)."
-            ),
-        }
-
-    if name == "browser_read":
-        response = await _post_core_desktop(user, "browser/read", args, timeout=40)
-        if response is None:
-            return {"error": "Desktop Agent chưa được cấu hình."}
-        if not response.is_success:
-            return {"error": "Website không được phép hoặc Chrome chưa kết nối."}
-        return {"untrusted_page": response.json()}
 
     if name in {"fs_search", "fs_read", "office_read"}:
         endpoint = {
@@ -745,6 +706,7 @@ async def execute_hr_tool(
         }
     if name.startswith("mcp__"):
         from sqlalchemy import select as sql_select
+
         from packages.mcp_bridge.client import call_tool
 
         row = await session.scalar(
@@ -784,5 +746,9 @@ async def execute_hr_tool(
             metadata={"server_id": str(server.id), "tool": row.remote_name,
                       "result_chars": len(result)}, ip_or_channel="agent_runtime",
         )
-        return {"untrusted_content": f"<untrusted_content source=\"mcp:{server.name}\">\n{result}\n</untrusted_content>"}
+        return {
+            "untrusted_content": (
+                f'<untrusted_content source="mcp:{server.name}">\n{result}\n</untrusted_content>'
+            )
+        }
     return {"error": "Tool không được hỗ trợ."}
