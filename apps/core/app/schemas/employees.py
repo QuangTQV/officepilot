@@ -1,0 +1,109 @@
+import re
+import uuid
+from datetime import date, datetime
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+
+class EmployeeCreate(BaseModel):
+    employee_code: str = Field(min_length=1, max_length=40)
+    full_name: str = Field(min_length=1, max_length=240)
+    dob: date | None = None
+    gender: str | None = Field(default=None, max_length=40)
+    work_email: str | None = Field(default=None, max_length=320)
+    personal_email: str | None = Field(default=None, max_length=320)
+    phone: str | None = Field(default=None, max_length=40)
+    department_id: uuid.UUID | None = None
+    position: str | None = Field(default=None, max_length=200)
+    manager_id: uuid.UUID | None = None
+    hire_date: date | None = None
+    termination_date: date | None = None
+    status: str = "active"
+    national_id: str | None = Field(default=None, max_length=80)
+    address: str | None = None
+    notes: str | None = None
+
+    @model_validator(mode="after")
+    def validate_employee(self) -> "EmployeeCreate":
+        _validate_email(self.work_email)
+        _validate_email(self.personal_email)
+        _validate_status(self.status, self.termination_date)
+        return self
+
+
+class EmployeeUpdate(BaseModel):
+    full_name: str | None = Field(default=None, min_length=1, max_length=240)
+    dob: date | None = None
+    gender: str | None = Field(default=None, max_length=40)
+    work_email: str | None = Field(default=None, max_length=320)
+    personal_email: str | None = Field(default=None, max_length=320)
+    phone: str | None = Field(default=None, max_length=40)
+    department_id: uuid.UUID | None = None
+    position: str | None = Field(default=None, max_length=200)
+    manager_id: uuid.UUID | None = None
+    hire_date: date | None = None
+    termination_date: date | None = None
+    status: str | None = None
+    national_id: str | None = Field(default=None, max_length=80)
+    address: str | None = None
+    notes: str | None = None
+
+    @model_validator(mode="after")
+    def validate_employee(self) -> "EmployeeUpdate":
+        _validate_email(self.work_email)
+        _validate_email(self.personal_email)
+        if self.status is not None:
+            _validate_status(self.status, self.termination_date)
+        return self
+
+
+class EmployeeResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    employee_code: str
+    full_name: str
+    dob: date | None
+    gender: str | None
+    work_email: str | None
+    personal_email: str | None
+    phone: str | None
+    department_id: uuid.UUID | None
+    position: str | None
+    manager_id: uuid.UUID | None
+    hire_date: date | None
+    termination_date: date | None
+    status: str
+    national_id: str | None = None
+    address: str | None
+    notes: str | None
+
+
+class EmployeeListResponse(BaseModel):
+    items: list[EmployeeResponse]
+    total: int
+    page: int
+    page_size: int
+
+
+class EmployeeHistoryResponse(BaseModel):
+    field_name: str
+    old_value: str | None
+    new_value: str | None
+    changed_by: uuid.UUID
+    changed_by_username: str | None
+    changed_at: datetime
+
+
+def _validate_email(value: str | None) -> None:
+    if value is not None and not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", value):
+        raise ValueError("Email không đúng định dạng")
+
+
+def _validate_status(status: str, termination_date: date | None) -> None:
+    if status not in {"active", "terminated", "on_leave"}:
+        raise ValueError("Trạng thái nhân viên không hợp lệ")
+    if status == "terminated" and termination_date is None:
+        raise ValueError("Nhân viên đã nghỉ việc cần có ngày nghỉ")
+    if status != "terminated" and termination_date is not None:
+        raise ValueError("Chỉ nhân viên đã nghỉ việc mới có ngày nghỉ")

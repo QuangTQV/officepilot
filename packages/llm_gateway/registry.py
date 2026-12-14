@@ -1,0 +1,162 @@
+import os
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote
+
+import yaml
+from dotenv import load_dotenv
+
+from packages.llm_gateway.base import LLMProvider
+from packages.llm_gateway.embeddings.azure_openai import AzureOpenAIEmbeddingProvider
+from packages.llm_gateway.providers.anthropic import AnthropicProvider
+from packages.llm_gateway.providers.fake import FakeProvider
+from packages.llm_gateway.providers.openai_compat import OpenAICompatProvider
+from packages.llm_gateway.types import ChatRequest, ChatResponse, ProviderUnavailable
+
+
+class LLMGateway:
+    def __init__(
+        self, config_file: str = "config/llm.yaml", *, sensitive_data_local_only: bool = True
+    ) -> None:
+        load_dotenv(override=False)
+        self.config_file = Path(config_file)
+        self.sensitive_data_local_only = sensitive_data_local_only
+        self._mtime: int | None = None
+        self._profiles: dict[str, dict[str, Any]] = {}
+
+    def _embedding_provider(self, config: dict[str, Any]) -> AzureOpenAIEmbeddingProvider:
+        provider = config.get("provider")
+        if provider != "azure_openai":
+            raise ProviderUnavailable(f"Unsupported embedding provider: {provider}")
+        endpoint = os.getenv(config.get("endpoint_env", "AZURE_OPENAI_ENDPOINT"), "")
+        api_key = os.getenv(config.get("api_key_env", "AZURE_OPENAI_API_KEY"), "")
+        deployment = os.getenv(
+            config.get("deployment_env", "AZURE_EMBEDDING_DEPLOYMENT"), ""
+        ) or config.get("deployment", "")
+        if not endpoint or not api_key or not deployment:
+            raise ProviderUnavailable("Azure OpenAI embedding settings are incomplete")
+        return AzureOpenAIEmbeddingProvider(
+            endpoint=endpoint,
+            deployment=deployment,
+            api_key=api_key,
+            dimensions=int(config.get("dimensions", 1536)),
+            batch_size=int(config.get("batch_size", 64)),
+            timeout_s=int(config.get("timeout_s", 60)),
+        )
+
+    def _load(self) -> dict[str, dict[str, Any]]:
+        try:
+            mtime = self.config_file.stat().st_mtime_ns
+        except OSError as exc:
+            raise ProviderUnavailable(
+                f"LLM config file is not readable: {self.config_file}"
+            ) from exc
+        if self._mtime != mtime:
+            raw = yaml.safe_load(self.config_file.read_text(encoding="utf-8")) or {}
+            profiles = raw.get("profiles", {})
+            if not isinstance(profiles, dict):
+                raise ValueError("LLM config 'profiles' must be a mapping")
+            self._profiles = profiles
+            self._mtime = mtime
+        return self._profiles
+
+    @staticmethod
+    def _is_local(config: dict[str, Any]) -> bool:
+        return config.get("data_policy") == "local_only"
+
+    def _provider(self, config: dict[str, Any]) -> LLMProvider:
+        provider = config.get("provider")
+        model_env = config.get("model_env")
+        model = (os.getenv(model_env, "") if model_env else "") or config.get(
+            "model"
+        ) or os.getenv("LLM_MODEL", "")
+        if provider == "fake":
+            return FakeProvider(model=model or "fake")
+        if provider == "openai_compat":
+            key_env = config.get("api_key_env")
+            if config.get("azure_deployment", False):
+                endpoint = os.getenv(config.get("endpoint_env", "AZURE_OPENAI_ENDPOINT"), "")
+                if not endpoint:
+                    raise ProviderUnavailable("Azure OpenAI endpoint is not configured")
+                base_url = (
+                    f"{endpoint.rstrip('/')}/openai/deployments/{quote(model, safe='')}"
+                )
+                query_params = {
+                    "api-version": os.getenv(
+                        config.get("api_version_env", "AZURE_OPENAI_API_VERSION"),
+                        config.get("api_version", "2025-04-01-preview"),
+                    )
+                }
+            else:
+                base_url = config["base_url"]
+                query_params = config.get("query_params", {})
+            return OpenAICompatProvider(
+                base_url=base_url,
+                model=model,
+                api_key=os.getenv(key_env) if key_env else config.get("api_key"),
+                context_tokens=int(config.get("context_tokens", 32768)),
+                api_key_header=config.get("api_key_header", "Authorization"),
+                api_key_prefix=config.get("api_key_prefix", "Bearer "),
+                query_params=query_params,
+                max_tokens_param=config.get("max_tokens_param", "max_tokens"),
+            )
+        if provider == "anthropic":
+            key = os.getenv(config.get("api_key_env", "ANTHROPIC_API_KEY"), "")
+            if not key:
+                raise ProviderUnavailable("Anthropic API key is not configured")
+            return AnthropicProvider(
+                model=model,
+                api_key=key,
+                base_url=config.get("base_url", "https://api.anthropic.com"),
+            )
+        raise ValueError(f"Unsupported LLM provider: {provider}")
+
+    async def chat(self, profile: str, request: ChatRequest) -> ChatResponse:
+        profiles = self._load()
+        if profile not in profiles:
+            raise ProviderUnavailable(f"LLM profile is not configured: {profile}")
+        config = profiles[profile]
+        if (
+            request.sensitivity == "high"
+            and self.sensitive_data_local_only
+            and not self._is_local(config)
+        ):
+            candidates = [item for item in profiles.values() if self._is_local(item)]
+            if not candidates:
+                raise ProviderUnavailable(
+                    "Dữ liệu nhạy cảm bị chặn: chưa cấu hình LLM chạy cục bộ."
+                )
+            config = candidates[0]
+        request.timeout_s = min(request.timeout_s, int(config.get("timeout_s", request.timeout_s)))
+        try:
+            return await self._provider(config).chat(request)
+        except (ProviderUnavailable, TimeoutError):
+            for fallback_name in config.get("fallback", []):
+                fallback = profiles.get(fallback_name)
+                if not fallback or (self._is_local(config) and not self._is_local(fallback)):
+                    continue
+                if (
+                    request.sensitivity == "high"
+                    and self.sensitive_data_local_only
+                    and not self._is_local(fallback)
+                ):
+                    continue
+                return await self._provider(fallback).chat(request)
+            raise
+
+    async def embed(
+        self, texts: list[str], *, sensitivity: str = "normal"
+    ) -> list[list[float]]:
+        profiles = self._load()
+        config = profiles.get("embedding")
+        if config is None:
+            raise ProviderUnavailable("LLM embedding profile is not configured")
+        if (
+            sensitivity == "high"
+            and self.sensitive_data_local_only
+            and not self._is_local(config)
+        ):
+            raise ProviderUnavailable(
+                "Dữ liệu nhạy cảm bị chặn: embedding hiện chỉ được cấu hình qua Azure OpenAI."
+            )
+        return await self._embedding_provider(config).embed(texts)
