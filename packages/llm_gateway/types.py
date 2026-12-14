@@ -19,6 +19,8 @@ class Block:
     tool_use_id: str | None = None
     name: str | None = None
     input: dict[str, Any] | None = None
+    raw_arguments: str | None = None
+    is_error: bool = False
 
 
 @dataclass(slots=True)

@@ -178,7 +178,10 @@ def build_bot(token: str, bot_name: str) -> tuple[Bot, Dispatcher]:
                         + str(result.get("untrusted_result", "MCP server đã hoàn tất."))[:3500]
                     )
                 else:
-                    await message.answer("Không thể thực hiện: yêu cầu đã hết hạn, bị thu hồi hoặc dữ liệu không còn hợp lệ.")
+                    await message.answer(
+                        "Không thể thực hiện: yêu cầu đã hết hạn, bị thu hồi hoặc dữ liệu "
+                        "không còn hợp lệ."
+                    )
                 return
             response = await confirm_browser_action("telegram", message.from_user.id, parts[1])
         else:
@@ -283,8 +286,8 @@ def build_bot(token: str, bot_name: str) -> tuple[Bot, Dispatcher]:
 
 async def main() -> None:
     logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
-    from apps.workers.heartbeats import heartbeat_loop
     from apps.telegram_gateway.discord_gateway import build_discord_client
+    from apps.workers.heartbeats import heartbeat_loop
 
     bot_configs = [
         ("TELEGRAM_EMP_BOT_TOKEN", "employee"),

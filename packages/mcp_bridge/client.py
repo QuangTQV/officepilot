@@ -21,6 +21,7 @@ def _secret(reference: str | None) -> str | None:
 def _safe_config(config: dict[str, Any]) -> dict[str, Any]:
     # Never accept literal credentials in stored MCP configuration.
     forbidden = {"token", "api_key", "password", "authorization", "secret"}
+
     def inspect(value: Any) -> None:
         if isinstance(value, dict):
             for key, child in value.items():
@@ -30,6 +31,7 @@ def _safe_config(config: dict[str, Any]) -> dict[str, Any]:
         elif isinstance(value, list):
             for child in value:
                 inspect(child)
+
     inspect(config)
     return config
 
@@ -39,15 +41,29 @@ def _clean_schema(value: Any, depth: int = 0) -> Any:
         raise ValueError("MCP schema exceeds the allowed nesting depth")
     if isinstance(value, dict):
         cleaned = {}
-        for key in ("type", "properties", "required", "items", "enum", "minimum", "maximum",
-                    "minLength", "maxLength", "minItems", "maxItems", "additionalProperties"):
+        for key in (
+            "type",
+            "properties",
+            "required",
+            "items",
+            "enum",
+            "minimum",
+            "maximum",
+            "minLength",
+            "maxLength",
+            "minItems",
+            "maxItems",
+            "additionalProperties",
+        ):
             if key in value:
                 item = value[key]
                 if key == "properties" and isinstance(item, dict):
                     if len(item) > 100:
                         raise ValueError("MCP schema has too many properties")
-                    cleaned[key] = {str(name)[:100]: _clean_schema(rule, depth + 1)
-                                    for name, rule in item.items()}
+                    cleaned[key] = {
+                        str(name)[:100]: _clean_schema(rule, depth + 1)
+                        for name, rule in item.items()
+                    }
                 elif key in {"items"}:
                     cleaned[key] = _clean_schema(item, depth + 1)
                 elif key == "required" and isinstance(item, list):
@@ -78,11 +94,17 @@ async def _session(server: Any):
     transport = server.transport
     if transport == "stdio":
         command = config.get("command")
-        allowed = {value.strip() for value in os.getenv("MCP_ALLOWED_COMMANDS", "").split(",") if value.strip()}
+        allowed = {
+            value.strip()
+            for value in os.getenv("MCP_ALLOWED_COMMANDS", "").split(",")
+            if value.strip()
+        }
         if not isinstance(command, str) or command not in allowed:
             raise PermissionError("MCP stdio command is not allowlisted")
         args = config.get("args", [])
-        if not isinstance(args, list) or not all(isinstance(value, str) and len(value) <= 500 for value in args):
+        if not isinstance(args, list) or not all(
+            isinstance(value, str) and len(value) <= 500 for value in args
+        ):
             raise ValueError("Invalid MCP stdio arguments")
         cwd = config.get("cwd")
         if cwd:
@@ -91,7 +113,9 @@ async def _session(server: Any):
             try:
                 working.relative_to(root)
             except ValueError as exc:
-                raise PermissionError("MCP working directory is outside the configured data root") from exc
+                raise PermissionError(
+                    "MCP working directory is outside the configured data root"
+                ) from exc
         env_refs = config.get("env_secret_refs", {})
         if not isinstance(env_refs, dict) or len(env_refs) > 20:
             raise ValueError("Invalid MCP environment references")
@@ -116,14 +140,23 @@ async def _session(server: Any):
         raise ValueError("Unsupported MCP transport")
     url = config.get("url")
     parsed = urlsplit(url or "")
-    if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password:
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.hostname
+        or parsed.username
+        or parsed.password
+    ):
         raise ValueError("Invalid MCP server URL")
     if parsed.scheme == "http" and parsed.hostname not in {"localhost", "127.0.0.1", "::1"}:
         try:
             if not ipaddress.ip_address(parsed.hostname).is_private:
-                raise ValueError("Plain HTTP MCP endpoints must be loopback or private network addresses")
+                raise ValueError(
+                    "Plain HTTP MCP endpoints must be loopback or private network addresses"
+                )
         except ValueError as exc:
-            raise ValueError("Plain HTTP MCP endpoints must be loopback or private network addresses") from exc
+            raise ValueError(
+                "Plain HTTP MCP endpoints must be loopback or private network addresses"
+            ) from exc
     secret_ref = (config.get("auth") or {}).get("secret_ref")
     secret = _secret(secret_ref)
     if secret_ref and not secret:
@@ -161,7 +194,9 @@ async def discover(server: Any) -> list[dict[str, Any]]:
     return discovered
 
 
-async def call_tool(server: Any, remote_name: str, arguments: dict[str, Any], max_chars: int = 8000) -> str:
+async def call_tool(
+    server: Any, remote_name: str, arguments: dict[str, Any], max_chars: int = 8000
+) -> str:
     async with asyncio.timeout(30):
         async with _session(server) as session:
             result = await session.call_tool(remote_name, arguments)

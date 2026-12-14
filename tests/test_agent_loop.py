@@ -1,0 +1,474 @@
+import asyncio
+import json
+from collections.abc import Awaitable, Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from apps.agent_runtime import hr_tools
+from apps.agent_runtime.loop import (
+    AgentConfig,
+    AgentEvent,
+    SessionStore,
+    TextDeltaEvent,
+    ToolEndEvent,
+    ToolStartEvent,
+    TurnEndEvent,
+    TurnStartEvent,
+    run_agent_turn,
+)
+from packages.llm_gateway import Block, ChatRequest, ChatResponse, LLMGateway, Message, ToolSpec
+from packages.llm_gateway.providers.fake import FakeProvider
+from packages.llm_gateway.types import Capabilities, HealthStatus, Usage
+
+
+def _make_gateway(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: Any) -> LLMGateway:
+    cfg = tmp_path / "llm.yaml"
+    cfg.write_text(
+        "profiles:\n  agent_main:\n    provider: fake\n    data_policy: local_only\n",
+        encoding="utf-8",
+    )
+    gateway = LLMGateway(str(cfg), sensitive_data_local_only=True)
+    monkeypatch.setattr(gateway, "_provider", lambda _cfg: provider)
+    return gateway
+
+
+@pytest.mark.asyncio
+async def test_hr_tools_keeps_browser_tools_and_names_invalid_fields() -> None:
+    names = {t.name for t in hr_tools.TOOLS}
+    assert "browser_read" in names
+    assert "browser_operate" in names
+    assert hr_tools.TOOL_PERMISSIONS["browser_read"] == "desktop.web.operate"
+    assert hr_tools.TOOL_PERMISSIONS["browser_operate"] == "desktop.web.operate"
+    assert hasattr(hr_tools, "BROWSER_READ")
+    assert hasattr(hr_tools, "BROWSER_OPERATE")
+
+    with pytest.raises(ValueError, match="year"):
+        await hr_tools.validate_tool_arguments("get_leave_balance", {"employee_code": "NV01"})
+    with pytest.raises(ValueError, match="extra_field"):
+        await hr_tools.validate_tool_arguments(
+            "get_leave_balance", {"employee_code": "NV01", "year": 2026, "extra_field": 1}
+        )
+    with pytest.raises(ValueError, match="year"):
+        await hr_tools.validate_tool_arguments(
+            "get_leave_balance", {"employee_code": "NV01", "year": 1990}
+        )
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_utf8_json_validation_recovery_and_events(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    provider = FakeProvider(
+        [
+            ChatResponse(
+                [
+                    Block(
+                        "tool_use",
+                        tool_use_id="c1",
+                        name="get_leave_balance",
+                        input={"employee_code": "NV01"},
+                    )
+                ],
+                "tool_use",
+                Usage(10, 5),
+            ),
+            ChatResponse(
+                [
+                    Block(
+                        "tool_use",
+                        tool_use_id="c2",
+                        name="get_leave_balance",
+                        input={"employee_code": "NV01", "year": 2026},
+                    )
+                ],
+                "tool_use",
+                Usage(20, 8),
+            ),
+            ChatResponse(
+                [Block("text", text="Nhân viên Nguyễn Văn Ánh còn 12 ngày phép.")],
+                "end_turn",
+                Usage(30, 12),
+            ),
+        ]
+    )
+    gateway = _make_gateway(tmp_path, monkeypatch, provider)
+    events: list[AgentEvent] = []
+
+    async def validate(name: str, args: dict[str, Any]) -> dict[str, Any]:
+        return await hr_tools.validate_tool_arguments(name, args)
+
+    async def execute(_name: str, args: dict[str, Any]) -> dict[str, Any]:
+        return {"employee": "Nguyễn Văn Ánh", "year": args["year"], "remaining_days": 12}
+
+    async def on_event(ev: AgentEvent) -> None:
+        events.append(ev)
+
+    result = await run_agent_turn(
+        gateway,
+        [hr_tools.GET_LEAVE_BALANCE],
+        "Kiểm tra phép của NV01",
+        execute,
+        validate,
+        on_event=on_event,
+    )
+    assert result.stopped_reason == "end_turn"
+    assert result.turns == 3
+    assert result.text == "Nhân viên Nguyễn Văn Ánh còn 12 ngày phép."
+    assert result.usage == Usage(60, 25)
+
+    turn1_tool_result = result.messages[2].content[0]
+    assert turn1_tool_result.is_error is True
+    assert turn1_tool_result.text is not None
+    assert "year" in json.loads(turn1_tool_result.text)["error"]
+
+    turn2_tool_result = result.messages[4].content[0]
+    assert turn2_tool_result.is_error is False
+    assert turn2_tool_result.text is not None
+    assert "Nguyễn Văn Ánh" in turn2_tool_result.text
+    assert json.loads(turn2_tool_result.text) == {
+        "employee": "Nguyễn Văn Ánh",
+        "year": 2026,
+        "remaining_days": 12,
+    }
+
+    assert isinstance(events[0], TurnStartEvent)
+    assert any(isinstance(e, ToolStartEvent) and e.tool_call_id == "c1" for e in events)
+    assert any(
+        isinstance(e, ToolEndEvent) and e.tool_call_id == "c1" and e.is_error for e in events
+    )
+    assert any(isinstance(e, TextDeltaEvent) and "Nguyễn Văn Ánh" in e.delta for e in events)
+    assert isinstance(events[-1], TurnEndEvent)
+    assert events[-1].stop_reason == "end_turn"
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_runs_parallel_tools_concurrently_and_preserves_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    provider = FakeProvider(
+        [
+            ChatResponse(
+                [
+                    Block("tool_use", tool_use_id="t1", name="slow_tool", input={"id": 1}),
+                    Block("tool_use", tool_use_id="t2", name="fast_tool", input={"id": 2}),
+                ],
+                "tool_use",
+            ),
+            ChatResponse([Block("text", text="Hoàn tất")], "end_turn"),
+        ]
+    )
+    gateway = _make_gateway(tmp_path, monkeypatch, provider)
+    both_entered = asyncio.Event()
+    active = 0
+
+    async def validate(_name: str, args: dict[str, Any]) -> dict[str, Any]:
+        return args
+
+    async def execute(name: str, args: dict[str, Any]) -> dict[str, Any]:
+        nonlocal active
+        active += 1
+        if active == 2:
+            both_entered.set()
+        await asyncio.wait_for(both_entered.wait(), timeout=1.0)
+        if name == "slow_tool":
+            await asyncio.sleep(0.02)
+        return {"tool": name, "id": args["id"]}
+
+    result = await run_agent_turn(
+        gateway,
+        [ToolSpec("slow_tool", "s", {}), ToolSpec("fast_tool", "f", {})],
+        "Chạy song song",
+        execute,
+        validate,
+        config=AgentConfig(parallel_tools=True),
+    )
+    assert result.stopped_reason == "end_turn"
+    tool_results = result.messages[2].content
+    assert [b.tool_use_id for b in tool_results] == ["t1", "t2"]
+    assert json.loads(tool_results[0].text or "{}") == {"tool": "slow_tool", "id": 1}
+    assert json.loads(tool_results[1].text or "{}") == {"tool": "fast_tool", "id": 2}
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_handles_timeout_and_cancellation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class SlowStreamingProvider:
+        async def chat(self, req: ChatRequest) -> ChatResponse:
+            raise AssertionError("chat_stream should be called")
+
+        async def chat_stream(
+            self,
+            req: ChatRequest,
+            *,
+            on_text_delta: Callable[[str], Awaitable[None]] | None = None,
+        ) -> ChatResponse:
+            await asyncio.sleep(0.2)
+            return ChatResponse([Block("text", text="late")], "end_turn")
+
+        async def health(self) -> HealthStatus:
+            return HealthStatus(True)
+
+        def capabilities(self) -> Capabilities:
+            return Capabilities()
+
+    gateway = _make_gateway(tmp_path, monkeypatch, SlowStreamingProvider())
+
+    async def noop_val(_n: str, args: dict[str, Any]) -> dict[str, Any]:
+        return args
+
+    async def noop_exec(_n: str, _args: dict[str, Any]) -> dict[str, Any]:
+        return {}
+
+    timed_out = await run_agent_turn(
+        gateway,
+        [],
+        "Chậm",
+        noop_exec,
+        noop_val,
+        config=AgentConfig(turn_timeout_s=0),
+    )
+    assert timed_out.stopped_reason == "timeout"
+
+    provider = FakeProvider(
+        [
+            ChatResponse(
+                [Block("tool_use", tool_use_id="c1", name="t", input={})],
+                "tool_use",
+                Usage(3, 2),
+            ),
+            ChatResponse([Block("text", text="should not run")], "end_turn"),
+        ]
+    )
+    gateway2 = _make_gateway(tmp_path, monkeypatch, provider)
+    checks = 0
+
+    async def is_cancelled() -> bool:
+        nonlocal checks
+        checks += 1
+        return checks >= 2
+
+    cancelled = await run_agent_turn(
+        gateway2,
+        [ToolSpec("t", "t", {})],
+        "Dừng giữa chừng",
+        noop_exec,
+        noop_val,
+        is_cancelled=is_cancelled,
+    )
+    assert cancelled.stopped_reason == "cancelled"
+    assert cancelled.turns == 1
+    assert cancelled.usage == Usage(3, 2)
+
+    provider_max = FakeProvider(
+        [
+            ChatResponse([Block("tool_use", tool_use_id="m1", name="t", input={})], "tool_use"),
+            ChatResponse([Block("tool_use", tool_use_id="m2", name="t", input={})], "tool_use"),
+        ]
+    )
+    gateway3 = _make_gateway(tmp_path, monkeypatch, provider_max)
+    maxed = await run_agent_turn(
+        gateway3,
+        [ToolSpec("t", "t", {})],
+        "Quá lượt",
+        noop_exec,
+        noop_val,
+        config=AgentConfig(max_turns=2),
+    )
+    assert maxed.stopped_reason == "max_turns"
+    assert maxed.turns == 2
+
+
+def test_session_store_ttl_and_pruning_avoids_orphan_tool_results(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = 100.0
+    monkeypatch.setattr("apps.agent_runtime.loop.time.monotonic", lambda: now)
+
+    store = SessionStore(max_messages=4, max_chars=200, ttl_seconds=60.0)
+    msgs = [
+        Message("user", [Block("text", text="u1")]),
+        Message("assistant", [Block("tool_use", tool_use_id="c1", name="t", input={"a": 1})]),
+        Message("user", [Block("tool_result", tool_use_id="c1", text="r1")]),
+        Message("assistant", [Block("text", text="a1")]),
+        Message("user", [Block("text", text="u2")]),
+        Message("assistant", [Block("text", text="a2")]),
+    ]
+    store.save(("telegram", "1", "u"), msgs)
+    kept = store.get(("telegram", "1", "u"))
+    assert [m.content[0].text for m in kept] == ["u2", "a2"]
+    assert all(b.type != "tool_result" for b in kept[0].content)
+
+    store_chars = SessionStore(max_messages=20, max_chars=20, ttl_seconds=60.0)
+    store_chars.save(
+        "k",
+        [
+            Message("user", [Block("text", text="1234567890")]),
+            Message("assistant", [Block("text", text="1234567890")]),
+            Message("user", [Block("text", text="ok")]),
+            Message("assistant", [Block("text", text="yes")]),
+        ],
+    )
+    assert [m.content[0].text for m in store_chars.get("k")] == ["ok", "yes"]
+
+    now = 161.0
+    assert store.get(("telegram", "1", "u")) == []
+
+
+class _FakeJob:
+    def __init__(
+        self,
+        job_id: str,
+        user_id: str,
+        *,
+        platform: str = "discord",
+        chat_id: int = 100,
+        request_text: str = "Xin nghỉ phép",
+    ) -> None:
+        self.id = job_id
+        self.user_id = user_id
+        self.platform = platform
+        self.chat_id = chat_id
+        self.message_id = 1
+        self.bot = "employee"
+        self.request_text = request_text
+        self.status = "running"
+        self.cancel_requested = False
+        self.result: dict[str, Any] | None = None
+        self.error: str | None = None
+        self.finished_at: Any = None
+
+
+class _FakeUser:
+    def __init__(self, user_id: str) -> None:
+        self.id = user_id
+
+
+class _FakeSession:
+    def __init__(self, jobs: dict[Any, _FakeJob], users: dict[Any, _FakeUser]) -> None:
+        self.jobs = jobs
+        self.users = users
+        self.committed = False
+
+    async def __aenter__(self) -> "_FakeSession":
+        return self
+
+    async def __aexit__(self, *_exc: object) -> None:
+        return None
+
+    async def get(self, model: Any, key: Any) -> Any:
+        name = getattr(model, "__name__", "")
+        if name == "Job":
+            return self.jobs.get(key)
+        if name == "User":
+            return self.users.get(key)
+        return None
+
+    async def commit(self) -> None:
+        self.committed = True
+
+
+@pytest.mark.asyncio
+async def test_queue_worker_sessions_isolated_parallel_db_and_cancel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from apps.workers import queue_worker
+
+    queue_worker.SESSIONS = SessionStore()
+    jobs = {
+        "j1": _FakeJob("j1", "u1", request_text="Lượt một"),
+        "j2": _FakeJob("j2", "u1", request_text="Lượt hai"),
+        "j3": _FakeJob("j3", "u2", request_text="Người khác"),
+        "j4": _FakeJob("j4", "u1", request_text="Hủy giữa chừng"),
+    }
+    users = {"u1": _FakeUser("u1"), "u2": _FakeUser("u2")}
+    created_sessions: list[_FakeSession] = []
+    tool_session_ids: list[int] = []
+    seen_platforms: list[str | None] = []
+    notified: list[tuple[str, str]] = []
+
+    def fake_session_local() -> _FakeSession:
+        sess = _FakeSession(jobs, users)
+        created_sessions.append(sess)
+        return sess
+
+    async def fake_available_tools(_s: Any, _u: Any) -> list[ToolSpec]:
+        return [ToolSpec("lookup", "lookup", {"type": "object", "properties": {}})]
+
+    async def fake_validate(_n: str, args: dict[str, Any], _s: Any = None) -> dict[str, Any]:
+        return args
+
+    async def fake_execute(
+        sess: Any,
+        _u: Any,
+        name: str,
+        args: dict[str, Any],
+        *,
+        platform: str | None = None,
+        platform_user_id: int | None = None,
+    ) -> dict[str, Any]:
+        tool_session_ids.append(id(sess))
+        seen_platforms.append(platform)
+        if jobs["j4"].status == "running" and args.get("cancel_now"):
+            jobs["j4"].cancel_requested = True
+        return {"ok": True, "tool": name}
+
+    async def fake_audit(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    async def fake_notify(job: Any, text: str) -> None:
+        notified.append((job.id, text))
+
+    monkeypatch.setattr(queue_worker, "SessionLocal", fake_session_local)
+    monkeypatch.setattr(queue_worker, "available_tools", fake_available_tools)
+    monkeypatch.setattr(queue_worker, "validate_tool_arguments", fake_validate)
+    monkeypatch.setattr(queue_worker, "execute_hr_tool", fake_execute)
+    monkeypatch.setattr(queue_worker, "append_audit", fake_audit)
+    monkeypatch.setattr(queue_worker, "_notify", fake_notify)
+
+    provider = FakeProvider(
+        [
+            ChatResponse(
+                [
+                    Block("tool_use", tool_use_id="a", name="lookup", input={}),
+                    Block("tool_use", tool_use_id="b", name="lookup", input={}),
+                ],
+                "tool_use",
+            ),
+            ChatResponse([Block("text", text="Trả lời 1")], "end_turn"),
+            ChatResponse([Block("text", text="Trả lời 2")], "end_turn"),
+            ChatResponse([Block("text", text="Trả lời u2")], "end_turn"),
+            ChatResponse(
+                [Block("tool_use", tool_use_id="c", name="lookup", input={"cancel_now": True})],
+                "tool_use",
+            ),
+            ChatResponse([Block("text", text="Should never run")], "end_turn"),
+        ]
+    )
+    gateway = _make_gateway(tmp_path, monkeypatch, provider)
+
+    await queue_worker._process("j1", gateway)
+    assert len(tool_session_ids) == 2
+    assert len(set(tool_session_ids)) == 2
+    assert seen_platforms == ["discord", "discord"]
+    assert jobs["j1"].status == "succeeded"
+
+    await queue_worker._process("j2", gateway)
+    j2_user_texts = [m.content[0].text for m in provider.requests[2].messages if m.role == "user"]
+    assert "Lượt một" in j2_user_texts and "Lượt hai" in j2_user_texts
+
+    await queue_worker._process("j3", gateway)
+    j3_user_texts = [m.content[0].text for m in provider.requests[3].messages if m.role == "user"]
+    assert j3_user_texts == ["Người khác"]
+
+    saved_before_j4 = queue_worker.SESSIONS.get(("discord", "100", "u1"))
+    await queue_worker._process("j4", gateway)
+    assert jobs["j4"].status == "cancelled"
+    assert jobs["j4"].result == {"text": "Yêu cầu đã được dừng."}
+    assert notified[-1] == ("j4", "Yêu cầu đã được dừng.")
+    assert len(provider.requests) == 5
+    assert [m.content[0].text for m in queue_worker.SESSIONS.get(("discord", "100", "u1"))] == [
+        m.content[0].text for m in saved_before_j4
+    ]

@@ -17,7 +17,9 @@ depends_on = None
 def upgrade() -> None:
     op.execute("CREATE EXTENSION IF NOT EXISTS vector")
     op.alter_column(
-        "document_chunks", "embedding", type_=Vector(1536),
+        "document_chunks",
+        "embedding",
+        type_=Vector(1536),
         postgresql_using="embedding::text::vector(1536)",
     )
     op.create_index(
@@ -33,6 +35,8 @@ def upgrade() -> None:
 def downgrade() -> None:
     op.drop_index("ix_document_chunks_embedding_hnsw", table_name="document_chunks")
     op.alter_column(
-        "document_chunks", "embedding", type_=sa.dialects.postgresql.JSONB(),
+        "document_chunks",
+        "embedding",
+        type_=sa.dialects.postgresql.JSONB(),
         postgresql_using="to_json(embedding::real[])::jsonb",
     )

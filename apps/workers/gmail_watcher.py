@@ -1,4 +1,5 @@
 """Read Gmail messages and apply configured leave policy with HR verification fallback."""
+
 from __future__ import annotations
 
 import asyncio
@@ -14,15 +15,15 @@ from typing import Any
 
 import httpx
 from dotenv import load_dotenv
-from sqlalchemy import and_, or_, select
+from sqlalchemy import or_, select
 
 from apps.core.app.config import get_settings
 from apps.core.app.db import SessionLocal
 from apps.core.app.models.email import EmailMessage, VerificationItem
 from apps.core.app.models.hr import Employee, LeaveBalance, LeaveRequest, User
 from apps.core.app.security.crypto import encrypt_field
-from apps.core.app.services.leave_calendar import count_workdays
 from apps.core.app.services.audit import append_audit
+from apps.core.app.services.leave_calendar import count_workdays
 from apps.workers.heartbeats import heartbeat_loop
 
 load_dotenv(override=False)
@@ -31,7 +32,9 @@ GMAIL_API = "https://gmail.googleapis.com/gmail/v1"
 LEAVE_TERMS = ("xin nghỉ", "nghỉ phép", "nghỉ bệnh", "nghỉ việc", "nghỉ từ ngày")
 CHANGE_TERMS = ("đổi ngày", "điều chỉnh", "thay đổi", "dời ngày", "reschedule", "change my leave")
 CANCEL_TERMS = ("hủy nghỉ", "huỷ nghỉ", "hủy đơn", "huỷ đơn", "cancel leave", "cancel my leave")
-EMPLOYEE_CODE_PATTERN = re.compile(r"(?im)^\s*(?:mã nhân viên|employee(?:_code)?)\s*[:：]\s*([A-Z0-9_-]{2,40})\s*$")
+EMPLOYEE_CODE_PATTERN = re.compile(
+    r"(?im)^\s*(?:mã nhân viên|employee(?:_code)?)\s*[:：]\s*([A-Z0-9_-]{2,40})\s*$"
+)
 DATE_PATTERN = re.compile(r"\b(\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}/\d{4})\b")
 
 
@@ -60,7 +63,10 @@ async def _access_token(http: httpx.AsyncClient) -> str:
     if not token_path.is_file() or not client_path.is_file():
         raise RuntimeError("Google OAuth client/token file is not configured")
     token_data = json.loads(token_path.read_text(encoding="utf-8"))
-    if token_data.get("access_token") and float(token_data.get("expiry_timestamp", 0)) > datetime.now(UTC).timestamp() + 60:
+    if (
+        token_data.get("access_token")
+        and float(token_data.get("expiry_timestamp", 0)) > datetime.now(UTC).timestamp() + 60
+    ):
         return str(token_data["access_token"])
     client_data = json.loads(client_path.read_text(encoding="utf-8"))
     client = client_data.get("installed") or client_data.get("web") or client_data
@@ -87,7 +93,11 @@ def _parse_request(body: str):
     parsed = []
     for value in dates:
         try:
-            parsed.append(date.fromisoformat(value) if "-" in value else datetime.strptime(value, "%d/%m/%Y").date())
+            parsed.append(
+                date.fromisoformat(value)
+                if "-" in value
+                else datetime.strptime(value, "%d/%m/%Y").date()
+            )
         except ValueError:
             return None
     start, end = parsed
@@ -155,9 +165,7 @@ async def _auto_approve(
         return False
     sender_email = parseaddr(sender)[1].casefold()
     registered_emails = {
-        value.casefold()
-        for value in (employee.work_email, employee.personal_email)
-        if value
+        value.casefold() for value in (employee.work_email, employee.personal_email) if value
     }
     if not sender_email or sender_email not in registered_emails:
         return False
@@ -167,19 +175,21 @@ async def _auto_approve(
     if not dmarc_pass and not sender_auth_pass:
         return False
     balance = await session.scalar(
-        select(LeaveBalance).where(
-            LeaveBalance.employee_id == employee.id, LeaveBalance.year == start.year
-        ).with_for_update()
+        select(LeaveBalance)
+        .where(LeaveBalance.employee_id == employee.id, LeaveBalance.year == start.year)
+        .with_for_update()
     )
     if balance is None or balance.remaining_days < days:
         return False
     overlap = await session.scalar(
-        select(LeaveRequest.id).where(
+        select(LeaveRequest.id)
+        .where(
             LeaveRequest.employee_id == employee.id,
             LeaveRequest.status == "approved",
             LeaveRequest.start_date <= end,
             LeaveRequest.end_date >= start,
-        ).limit(1)
+        )
+        .limit(1)
     )
     if overlap:
         return False
@@ -204,8 +214,12 @@ async def _auto_approve(
         action="leave_auto_approved",
         object_type="leave_request",
         object_id=str(request.id),
-        metadata={"employee_id": str(employee.id), "days": days, "policy_max_days": max_days,
-                  "source_email_id": str(email_id)},
+        metadata={
+            "employee_id": str(employee.id),
+            "days": days,
+            "policy_max_days": max_days,
+            "source_email_id": str(email_id),
+        },
         ip_or_channel="gmail_auto_approval",
     )
     return True
@@ -217,26 +231,32 @@ async def notify_pending_leave_requests() -> int:
     now = datetime.now(UTC)
     delivered = 0
     async with SessionLocal() as session:
-        rows = (await session.execute(
-            select(LeaveRequest, Employee, User.telegram_user_id, User.is_active)
-            .join(Employee, Employee.id == LeaveRequest.employee_id)
-            .outerjoin(User, User.employee_id == Employee.id)
-            .where(
-                LeaveRequest.status.in_(("approved", "cancelled")),
-                LeaveRequest.notification_status == "pending",
-                LeaveRequest.notification_attempts < 3,
-                or_(
-                    LeaveRequest.notification_next_attempt_at.is_(None),
-                    LeaveRequest.notification_next_attempt_at <= now,
-                ),
+        rows = (
+            await session.execute(
+                select(LeaveRequest, Employee, User.telegram_user_id, User.is_active)
+                .join(Employee, Employee.id == LeaveRequest.employee_id)
+                .outerjoin(User, User.employee_id == Employee.id)
+                .where(
+                    LeaveRequest.status.in_(("approved", "cancelled")),
+                    LeaveRequest.notification_status == "pending",
+                    LeaveRequest.notification_attempts < 3,
+                    or_(
+                        LeaveRequest.notification_next_attempt_at.is_(None),
+                        LeaveRequest.notification_next_attempt_at <= now,
+                    ),
+                )
+                .order_by(LeaveRequest.start_date, LeaveRequest.id)
+                .limit(100)
+                .with_for_update(skip_locked=True, of=LeaveRequest)
             )
-            .order_by(LeaveRequest.start_date, LeaveRequest.id)
-            .limit(100)
-            .with_for_update(skip_locked=True, of=LeaveRequest)
-        )).all()
+        ).all()
         for request, employee, telegram_user_id, user_is_active in rows:
-            if (employee.status != "active" or telegram_user_id is None
-                    or not user_is_active or not token):
+            if (
+                employee.status != "active"
+                or telegram_user_id is None
+                or not user_is_active
+                or not token
+            ):
                 request.notification_status = "manual"
                 await append_audit(
                     session,
@@ -252,7 +272,8 @@ async def notify_pending_leave_requests() -> int:
             if request.status == "cancelled":
                 text = (
                     f"Đơn nghỉ từ {request.start_date:%d/%m/%Y} đến "
-                    f"{request.end_date:%d/%m/%Y} đã được hủy ({request.days:g} ngày phép đã hoàn). "
+                    f"{request.end_date:%d/%m/%Y} đã được hủy "
+                    f"({request.days:g} ngày phép đã hoàn). "
                     f"Mã: LV-{request.id.hex[:8].upper()}. Nếu thông tin chưa đúng, hãy liên hệ HR."
                 )
             else:
@@ -280,8 +301,10 @@ async def notify_pending_leave_requests() -> int:
                     action="leave_notification_sent",
                     object_type="leave_request",
                     object_id=str(request.id),
-                    metadata={"employee_id": str(employee.id),
-                              "attempt": request.notification_attempts},
+                    metadata={
+                        "employee_id": str(employee.id),
+                        "attempt": request.notification_attempts,
+                    },
                     ip_or_channel="gmail_notification_worker",
                 )
             except (httpx.HTTPError, ValueError, RuntimeError):
@@ -296,8 +319,10 @@ async def notify_pending_leave_requests() -> int:
                     action="leave_notification_failed",
                     object_type="leave_request",
                     object_id=str(request.id),
-                    metadata={"attempt": request.notification_attempts,
-                              "final": request.notification_status == "failed"},
+                    metadata={
+                        "attempt": request.notification_attempts,
+                        "final": request.notification_status == "failed",
+                    },
                     ip_or_channel="gmail_notification_worker",
                 )
             await session.commit()
@@ -392,7 +417,11 @@ async def poll_once() -> int:
                     else:
                         if intent_reason is None:
                             approved = await _auto_approve(
-                                session, body, row.id, subject, from_address,
+                                session,
+                                body,
+                                row.id,
+                                subject,
+                                from_address,
                                 header_map.get("authentication-results", ""),
                             )
                     if duplicate_id is None and approved:

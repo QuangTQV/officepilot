@@ -349,9 +349,9 @@ worker claim job (status=running)
 ```python
 @dataclass
 class Tool:
-    name: str                 # snake_case, duy nhất
-    description: str          # viết cho LLM, tiếng Anh hoặc Việt đều được, nêu rõ khi nào dùng
-    input_schema: dict        # JSON Schema
+    name: str  # snake_case, duy nhất
+    description: str  # viết cho LLM, tiếng Anh hoặc Việt đều được, nêu rõ khi nào dùng
+    input_schema: dict  # JSON Schema
     required_permission: str  # code trong bảng permissions
     risk_level: Literal["low", "medium", "high"]
     requires_confirmation: bool
@@ -459,21 +459,24 @@ packages/llm_gateway/
 class ToolSpec:
     name: str
     description: str
-    input_schema: dict            # JSON Schema đơn giản, phẳng
+    input_schema: dict  # JSON Schema đơn giản, phẳng
+
 
 @dataclass
 class Block:
-    type: str                     # text | image | tool_use | tool_result
+    type: str  # text | image | tool_use | tool_result
     text: str | None = None
-    data: bytes | None = None     # ảnh
+    data: bytes | None = None  # ảnh
     tool_use_id: str | None = None
     name: str | None = None
     input: dict | None = None
 
+
 @dataclass
 class Message:
-    role: str                     # system | user | assistant
+    role: str  # system | user | assistant
     content: list[Block]
+
 
 @dataclass
 class ChatRequest:
@@ -483,15 +486,17 @@ class ChatRequest:
     temperature: float = 0.0
     max_tokens: int = 2048
     timeout_s: int = 60
-    sensitivity: str = 'normal'   # normal | high (xem chính sách dữ liệu)
+    sensitivity: str = "normal"  # normal | high (xem chính sách dữ liệu)
     job_id: str | None = None
+
 
 @dataclass
 class ChatResponse:
     content: list[Block]
-    stop_reason: str              # end_turn | tool_use | max_tokens
+    stop_reason: str  # end_turn | tool_use | max_tokens
     usage: Usage
     model: str
+
 
 @dataclass
 class Capabilities:
@@ -501,14 +506,17 @@ class Capabilities:
     vision: bool
     max_context_tokens: int
 
+
 class LLMProvider(Protocol):
     def capabilities(self) -> Capabilities: ...
     async def chat(self, req: ChatRequest) -> ChatResponse: ...
     async def health(self) -> HealthStatus: ...
 
+
 class EmbeddingProvider(Protocol):
     model_id: str
     dim: int
+
     async def embed(self, texts: list[str]) -> list[list[float]]: ...
 ```
 

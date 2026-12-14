@@ -24,20 +24,32 @@ def upgrade() -> None:
         sa.Column("content_md", sa.Text(), nullable=False),
         sa.Column("status", sa.String(20), nullable=False),
         sa.Column("source_document_ids", jsonb, nullable=False),
-        sa.Column("last_updated_by", uuid, sa.ForeignKey("users.id", ondelete="RESTRICT"), nullable=False),
-        sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
-        sa.Column("updated_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        sa.Column(
+            "last_updated_by", uuid, sa.ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+        ),
+        sa.Column(
+            "created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
+        sa.Column(
+            "updated_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
         sa.UniqueConstraint("slug", name="uq_wiki_pages_slug"),
     )
     op.create_table(
         "wiki_page_versions",
         sa.Column("id", uuid, primary_key=True),
-        sa.Column("page_id", uuid, sa.ForeignKey("wiki_pages.id", ondelete="RESTRICT"), nullable=False),
+        sa.Column(
+            "page_id", uuid, sa.ForeignKey("wiki_pages.id", ondelete="RESTRICT"), nullable=False
+        ),
         sa.Column("version", sa.Integer(), nullable=False),
         sa.Column("content_md", sa.Text(), nullable=False),
         sa.Column("source_document_ids", jsonb, nullable=False),
-        sa.Column("changed_by", uuid, sa.ForeignKey("users.id", ondelete="RESTRICT"), nullable=False),
-        sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        sa.Column(
+            "changed_by", uuid, sa.ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+        ),
+        sa.Column(
+            "created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
         sa.UniqueConstraint("page_id", "version", name="uq_wiki_page_version"),
     )
     op.create_index("ix_wiki_pages_status_slug", "wiki_pages", ["status", "slug"])

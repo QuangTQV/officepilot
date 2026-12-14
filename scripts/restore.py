@@ -15,7 +15,11 @@ from sqlalchemy.engine import make_url
 
 def _key() -> bytes:
     value = os.getenv("BACKUP_ENCRYPTION_KEY", "").strip()
-    raw = bytes.fromhex(value) if len(value) == 64 else base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+    raw = (
+        bytes.fromhex(value)
+        if len(value) == 64
+        else base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+    )
     if len(raw) != 32:
         raise ValueError("BACKUP_ENCRYPTION_KEY must decode to 32 bytes")
     return raw
@@ -46,8 +50,16 @@ def _restore(database_url: str, backup: Path, data_root: Path) -> None:
         env["PGPASSWORD"] = url.password
     emptiness = subprocess.run(
         _postgres_command(url.database or "", url)
-        + ["--command", "SELECT count(*) FROM pg_tables WHERE schemaname NOT IN ('pg_catalog','information_schema')"],
-        env=env, capture_output=True, text=True, timeout=30, check=True,
+        + [
+            "--command",
+            "SELECT count(*) FROM pg_tables "
+            "WHERE schemaname NOT IN ('pg_catalog','information_schema')",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
     )
     if int(emptiness.stdout.strip() or "0") != 0:
         raise ValueError("Restore target is not empty; choose a new empty database")

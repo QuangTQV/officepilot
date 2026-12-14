@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-import hmac
 import hashlib
+import hmac
 import os
 import re
 import shutil
@@ -204,7 +204,11 @@ async def search_files(
             name_match = all(term in filename.casefold() for term in terms)
             content_match = False
             snippet = ""
-            if payload.content and path.suffix.casefold() in ALLOWED_SUFFIXES and stat.st_size <= 2_000_000:
+            if (
+                payload.content
+                and path.suffix.casefold() in ALLOWED_SUFFIXES
+                and stat.st_size <= 2_000_000
+            ):
                 scanned += 1
                 if scanned > payload.max_files_to_scan:
                     return {"ok": True, "results": results, "truncated": True}
@@ -290,13 +294,16 @@ async def read_office(
             for index, page in enumerate(pages):
                 page_text = page.extract_text() or ""
                 if not page_text.strip() and ocr_pages < 20:
-                    from pdf2image import convert_from_path
                     import pytesseract
+                    from pdf2image import convert_from_path
 
                     _configure_tesseract(pytesseract)
                     rendered = convert_from_path(
-                        str(path), first_page=index + 1, last_page=index + 1,
-                        dpi=150, poppler_path=os.getenv("POPPLER_PATH") or None,
+                        str(path),
+                        first_page=index + 1,
+                        last_page=index + 1,
+                        dpi=150,
+                        poppler_path=os.getenv("POPPLER_PATH") or None,
                     )
                     if rendered:
                         page_text = pytesseract.image_to_string(
@@ -310,15 +317,13 @@ async def read_office(
         elif extension in {".png", ".jpg", ".jpeg"}:
             from io import BytesIO
 
-            from PIL import Image
             import pytesseract
+            from PIL import Image
 
             _configure_tesseract(pytesseract)
             Image.MAX_IMAGE_PIXELS = 40_000_000
             image = Image.open(BytesIO(path.read_bytes()))
-            content = pytesseract.image_to_string(
-                image, lang=os.getenv("OCR_LANGUAGES", "vie+eng")
-            )
+            content = pytesseract.image_to_string(image, lang=os.getenv("OCR_LANGUAGES", "vie+eng"))
             metadata = {"image_ocr": True}
         else:
             raise HTTPException(415, "Chỉ hỗ trợ DOCX, XLSX, PDF, PNG, JPG và JPEG")
@@ -382,7 +387,7 @@ async def fill_docx_template(
 
             cursor = 0
             for match in matches:
-                append_segment(combined[cursor:match.start()], cursor)
+                append_segment(combined[cursor : match.start()], cursor)
                 key = match.group(1)
                 if key in payload.replacements:
                     new_runs[owners[match.start()]] += payload.replacements[key]
@@ -434,8 +439,18 @@ async def fill_docx_template(
     temporary = tempfile.TemporaryDirectory(prefix="contract-pdf-", dir=output_dir)
     try:
         converted = subprocess.run(
-            [str(office), "--headless", "--convert-to", "pdf", "--outdir", temporary, str(destination)],
-            capture_output=True, timeout=120, check=False,
+            [
+                str(office),
+                "--headless",
+                "--convert-to",
+                "pdf",
+                "--outdir",
+                temporary,
+                str(destination),
+            ],
+            capture_output=True,
+            timeout=120,
+            check=False,
         )
         pdf_temporary = Path(temporary) / pdf_destination.name
         if converted.returncode != 0 or not pdf_temporary.is_file():
@@ -447,8 +462,12 @@ async def fill_docx_template(
         raise HTTPException(504, "Hết thời gian chờ xuất PDF") from exc
     finally:
         temporary.cleanup()
-    return {"ok": True, "path": str(destination), "pdf_path": str(pdf_destination),
-            "bytes": destination.stat().st_size}
+    return {
+        "ok": True,
+        "path": str(destination),
+        "pdf_path": str(pdf_destination),
+        "bytes": destination.stat().st_size,
+    }
 
 
 @app.post("/office/pdf/transform")
@@ -471,7 +490,7 @@ async def transform_pdf(
     output_name = Path(payload.output_name).name
     if output_name != payload.output_name or not output_name.casefold().endswith(".pdf"):
         raise HTTPException(422, "Tên kết quả phải là tên PDF không chứa đường dẫn")
-    if any(char in output_name for char in '<>:\"/\\|?*') or output_name.startswith("."):
+    if any(char in output_name for char in '<>:"/\\|?*') or output_name.startswith("."):
         raise HTTPException(422, "Tên tệp kết quả không hợp lệ")
     workspace = ROOT / "HR_AI" / "workspace"
     workspace.mkdir(parents=True, exist_ok=True)
@@ -525,8 +544,12 @@ async def transform_pdf(
     except Exception as exc:
         destination.unlink(missing_ok=True)
         raise HTTPException(422, "Không thể xử lý tệp PDF") from exc
-    return {"ok": True, "path": str(destination), "pages": len(writer.pages),
-            "bytes": destination.stat().st_size}
+    return {
+        "ok": True,
+        "path": str(destination),
+        "pages": len(writer.pages),
+        "bytes": destination.stat().st_size,
+    }
 
 
 def _printable_path(raw: str) -> Path:
@@ -555,7 +578,12 @@ async def inspect_print_file(
 ) -> dict[str, object]:
     _auth(x_internal_token)
     path = _printable_path(payload.path)
-    return {"ok": True, "sha256": _sha256(path), "name": path.name, "size_bytes": path.stat().st_size}
+    return {
+        "ok": True,
+        "sha256": _sha256(path),
+        "name": path.name,
+        "size_bytes": path.stat().st_size,
+    }
 
 
 @app.get("/print/printers")
@@ -603,8 +631,18 @@ async def send_to_printer(
         pdf_path = Path(temporary.name) / path.with_suffix(".pdf").name
         try:
             conversion = subprocess.run(
-                [str(office), "--headless", "--convert-to", "pdf", "--outdir", temporary.name, str(path)],
-                capture_output=True, timeout=90, check=False,
+                [
+                    str(office),
+                    "--headless",
+                    "--convert-to",
+                    "pdf",
+                    "--outdir",
+                    temporary.name,
+                    str(path),
+                ],
+                capture_output=True,
+                timeout=90,
+                check=False,
             )
         except subprocess.TimeoutExpired as exc:
             temporary.cleanup()
@@ -619,8 +657,17 @@ async def send_to_printer(
         if sumatra is None or not sumatra.is_file():
             raise HTTPException(503, "Cần cấu hình SumatraPDF để gửi lệnh in")
         result = subprocess.run(
-            [str(sumatra), "-print-to", payload.printer_name, "-print-settings", f"{payload.copies}x", str(printable)],
-            capture_output=True, timeout=60, check=False,
+            [
+                str(sumatra),
+                "-print-to",
+                payload.printer_name,
+                "-print-settings",
+                f"{payload.copies}x",
+                str(printable),
+            ],
+            capture_output=True,
+            timeout=60,
+            check=False,
         )
     except subprocess.TimeoutExpired as exc:
         raise HTTPException(504, "Hết thời gian chờ máy in") from exc
@@ -629,7 +676,11 @@ async def send_to_printer(
             temporary.cleanup()
     if result.returncode != 0:
         raise HTTPException(502, "Không gửi được lệnh in")
-    return {"ok": True, "status": "sent", "message": "Đã gửi lệnh in; chưa xác nhận giấy đã được in."}
+    return {
+        "ok": True,
+        "status": "sent",
+        "message": "Đã gửi lệnh in; chưa xác nhận giấy đã được in.",
+    }
 
 
 @app.post("/fs/write")

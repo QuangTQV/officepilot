@@ -26,15 +26,26 @@ def upgrade() -> None:
         sa.Column("file_path", sa.Text(), nullable=False),
         sa.Column("placeholders", jsonb, nullable=False),
         sa.Column("is_active", sa.Boolean(), nullable=False),
-        sa.Column("created_by", uuid, sa.ForeignKey("users.id", ondelete="RESTRICT"), nullable=False),
-        sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        sa.Column(
+            "created_by", uuid, sa.ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+        ),
+        sa.Column(
+            "created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
         sa.UniqueConstraint("name", "version", name="uq_contract_template_version"),
     )
     op.create_table(
         "contract_generation_drafts",
         sa.Column("id", uuid, primary_key=True),
-        sa.Column("employee_id", uuid, sa.ForeignKey("employees.id", ondelete="RESTRICT"), nullable=False),
-        sa.Column("template_id", uuid, sa.ForeignKey("contract_templates.id", ondelete="RESTRICT"), nullable=False),
+        sa.Column(
+            "employee_id", uuid, sa.ForeignKey("employees.id", ondelete="RESTRICT"), nullable=False
+        ),
+        sa.Column(
+            "template_id",
+            uuid,
+            sa.ForeignKey("contract_templates.id", ondelete="RESTRICT"),
+            nullable=False,
+        ),
         sa.Column("contract_no", sa.String(80), nullable=False),
         sa.Column("start_date", sa.Date(), nullable=False),
         sa.Column("end_date", sa.Date()),
@@ -42,8 +53,12 @@ def upgrade() -> None:
         sa.Column("payload_hash", sa.String(64), nullable=False),
         sa.Column("status", sa.String(20), nullable=False),
         sa.Column("expires_at", sa.DateTime(timezone=True), nullable=False),
-        sa.Column("created_by", uuid, sa.ForeignKey("users.id", ondelete="RESTRICT"), nullable=False),
-        sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        sa.Column(
+            "created_by", uuid, sa.ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+        ),
+        sa.Column(
+            "created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
     )
     op.create_table(
         "print_jobs",
@@ -54,10 +69,14 @@ def upgrade() -> None:
         sa.Column("copies", sa.Integer(), nullable=False),
         sa.Column("status", sa.String(20), nullable=False),
         sa.Column("file_hash", sa.String(64), nullable=False),
-        sa.Column("requested_by", uuid, sa.ForeignKey("users.id", ondelete="RESTRICT"), nullable=False),
+        sa.Column(
+            "requested_by", uuid, sa.ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+        ),
         sa.Column("confirmation_hash", sa.String(64), nullable=False),
         sa.Column("sent_at", sa.DateTime(timezone=True)),
-        sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        sa.Column(
+            "created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
     )
     op.create_table(
         "incidents",
@@ -69,8 +88,15 @@ def upgrade() -> None:
         sa.Column("details", sa.Text()),
         sa.Column("status", sa.String(20), nullable=False),
         sa.Column("occurrence_count", sa.Integer(), nullable=False),
-        sa.Column("first_seen_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
-        sa.Column("last_seen_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        sa.Column(
+            "first_seen_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.func.now(),
+            nullable=False,
+        ),
+        sa.Column(
+            "last_seen_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
         sa.Column("acknowledged_by", uuid, sa.ForeignKey("users.id", ondelete="SET NULL")),
         sa.Column("resolved_at", sa.DateTime(timezone=True)),
     )
@@ -79,7 +105,9 @@ def upgrade() -> None:
         sa.Column("component", sa.String(100), primary_key=True),
         sa.Column("status", sa.String(20), nullable=False),
         sa.Column("details", jsonb, nullable=False),
-        sa.Column("last_seen_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        sa.Column(
+            "last_seen_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
     )
     op.create_table(
         "backup_runs",
@@ -89,7 +117,9 @@ def upgrade() -> None:
         sa.Column("drive_file_id", sa.String(300)),
         sa.Column("checksum", sa.String(64)),
         sa.Column("error_code", sa.String(100)),
-        sa.Column("started_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        sa.Column(
+            "started_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
         sa.Column("finished_at", sa.DateTime(timezone=True)),
     )
     op.create_table(
@@ -100,8 +130,12 @@ def upgrade() -> None:
         sa.Column("status", sa.String(20), nullable=False),
         sa.Column("preview", jsonb, nullable=False),
         sa.Column("errors", jsonb, nullable=False),
-        sa.Column("created_by", uuid, sa.ForeignKey("users.id", ondelete="RESTRICT"), nullable=False),
-        sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        sa.Column(
+            "created_by", uuid, sa.ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+        ),
+        sa.Column(
+            "created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
     )
     op.create_table(
         "mcp_servers",
@@ -113,13 +147,19 @@ def upgrade() -> None:
         sa.Column("data_policy", sa.String(20), nullable=False),
         sa.Column("status", sa.String(30), nullable=False),
         sa.Column("last_seen_at", sa.DateTime(timezone=True)),
-        sa.Column("created_by", uuid, sa.ForeignKey("users.id", ondelete="RESTRICT"), nullable=False),
-        sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        sa.Column(
+            "created_by", uuid, sa.ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+        ),
+        sa.Column(
+            "created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
     )
     op.create_table(
         "mcp_tools",
         sa.Column("id", uuid, primary_key=True),
-        sa.Column("server_id", uuid, sa.ForeignKey("mcp_servers.id", ondelete="CASCADE"), nullable=False),
+        sa.Column(
+            "server_id", uuid, sa.ForeignKey("mcp_servers.id", ondelete="CASCADE"), nullable=False
+        ),
         sa.Column("remote_name", sa.String(200), nullable=False),
         sa.Column("local_name", sa.String(64), nullable=False, unique=True),
         sa.Column("description", sa.Text(), nullable=False),
@@ -139,24 +179,40 @@ def upgrade() -> None:
         sa.Column("key", sa.String(160), primary_key=True),
         sa.Column("value", jsonb, nullable=False),
         sa.Column("updated_by", uuid, sa.ForeignKey("users.id", ondelete="SET NULL")),
-        sa.Column("updated_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        sa.Column(
+            "updated_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
     )
     op.add_column("employee_contracts", sa.Column("contract_type_label", sa.String(100)))
     op.add_column("employee_contracts", sa.Column("pdf_path", sa.Text()))
     op.add_column("employee_contracts", sa.Column("created_by", uuid, nullable=True))
     op.create_foreign_key(
-        "fk_employee_contracts_created_by_users", "employee_contracts", "users",
-        ["created_by"], ["id"], ondelete="SET NULL"
+        "fk_employee_contracts_created_by_users",
+        "employee_contracts",
+        "users",
+        ["created_by"],
+        ["id"],
+        ondelete="SET NULL",
     )
 
 
 def downgrade() -> None:
-    op.drop_constraint("fk_employee_contracts_created_by_users", "employee_contracts", type_="foreignkey")
+    op.drop_constraint(
+        "fk_employee_contracts_created_by_users", "employee_contracts", type_="foreignkey"
+    )
     op.drop_column("employee_contracts", "created_by")
     op.drop_column("employee_contracts", "pdf_path")
     op.drop_column("employee_contracts", "contract_type_label")
     for table in (
-        "system_settings", "mcp_tools", "mcp_servers", "import_batches", "backup_runs",
-        "component_heartbeats", "incidents", "print_jobs", "contract_generation_drafts", "contract_templates",
+        "system_settings",
+        "mcp_tools",
+        "mcp_servers",
+        "import_batches",
+        "backup_runs",
+        "component_heartbeats",
+        "incidents",
+        "print_jobs",
+        "contract_generation_drafts",
+        "contract_templates",
     ):
         op.drop_table(table)

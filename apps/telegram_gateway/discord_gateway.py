@@ -112,7 +112,10 @@ def build_discord_client(bot_name: str) -> discord.Client:
                             + str(result.get("untrusted_result", "MCP server đã hoàn tất."))[:1800]
                         )
                     else:
-                        await message.channel.send("Không thể thực hiện: yêu cầu đã hết hạn, bị thu hồi hoặc dữ liệu không còn hợp lệ.")
+                        await message.channel.send(
+                            "Không thể thực hiện: yêu cầu đã hết hạn, bị thu hồi hoặc dữ liệu "
+                            "không còn hợp lệ."
+                        )
                     return
                 response = await confirm_browser_action("discord", message.author.id, parts[1])
             else:
