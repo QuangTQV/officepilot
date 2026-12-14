@@ -68,7 +68,8 @@ async def _process(job_id: Any, llm: LLMGateway) -> None:
         request_text = job.request_text
         job_uuid = job.id
         user_id = job.user_id
-        session_key = (job.platform, str(job.chat_id), str(job.user_id))
+        job_platform = job.platform
+        session_key = (job_platform, str(job.chat_id), str(job.user_id))
     response_text = ""
     failed = False
     cancelled = False
@@ -99,7 +100,14 @@ async def _process(job_id: Any, llm: LLMGateway) -> None:
                         metadata={"tool": tool_name},
                         ip_or_channel="agent_runtime",
                     )
-                    result = await execute_hr_tool(call_session, call_user, tool_name, args)
+                    result = await execute_hr_tool(
+                        call_session,
+                        call_user,
+                        tool_name,
+                        args,
+                        platform=job_platform,
+                        platform_user_id=getattr(call_user, f"{job_platform}_user_id", None),
+                    )
                     await call_session.commit()
                     return result
 

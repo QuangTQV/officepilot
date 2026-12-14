@@ -28,6 +28,7 @@ from apps.core.app.schemas.documents import (
 )
 from apps.core.app.security.internal import internal_token_matches
 from apps.core.app.services.audit import append_audit
+from apps.core.app.services.document_conflicts import compare_documents
 from packages.llm_gateway import LLMGateway
 
 router = APIRouter(prefix="/documents", tags=["documents"])
@@ -92,6 +93,16 @@ async def ingest_document(
     if existing:
         return {"id": str(existing.id), "duplicate": True, "chunks": 0}
 
+    parts = _chunks(payload.content)
+    gateway = LLMGateway(
+        get_settings().llm_config_file,
+        sensitive_data_local_only=get_settings().sensitive_data_local_only,
+    )
+    query_vector = None
+    try:
+        query_vector = (await gateway.embed([payload.content[:1200]], sensitivity="normal"))[0]
+    except Exception:
+        query_vector = None
     normalized_title = payload.title.strip().casefold()
     conflict_candidate = await session.scalar(
         select(Document)
@@ -109,12 +120,54 @@ async def ingest_document(
         .with_for_update()
     )
 
-    parts = _chunks(payload.content)
+    candidates: list[Document] = []
+    if conflict_candidate is not None:
+        candidates.append(conflict_candidate)
+    if query_vector is not None:
+        semantic_rows = list((await session.execute(
+            select(DocumentChunk.document_id, DocumentChunk.embedding.cosine_distance(query_vector))
+            .join(Document, Document.id == DocumentChunk.document_id)
+            .where(Document.status == "active", Document.access_level.in_(["public", "internal"]),
+                   DocumentChunk.embedding.is_not(None))
+            .order_by(DocumentChunk.embedding.cosine_distance(query_vector)).limit(40)
+        )).all())
+        known_ids = {item.id for item in candidates}
+        for document_id, distance in semantic_rows:
+            if distance is None or float(distance) > 0.28 or document_id in known_ids:
+                continue
+            candidate = await session.get(Document, document_id)
+            if candidate is not None:
+                candidates.append(candidate)
+                known_ids.add(candidate.id)
+            if len(candidates) >= 4:
+                break
+    analyzed: list[tuple[Document, dict[str, object]]] = []
+    for candidate in candidates:
+        try:
+            differences = await compare_documents(
+                gateway,
+                title_a=candidate.title, version_a=candidate.version,
+                source_a=candidate.source_name, content_a=candidate.content_text,
+                title_b=payload.title, version_b=payload.version,
+                source_b=payload.source_name, content_b=payload.content,
+            )
+            if differences:
+                analyzed.append((candidate, {
+                    "match_basis": "metadata_and_semantic" if candidate is conflict_candidate else "semantic_similarity",
+                    "differences": differences,
+                }))
+        except Exception as exc:
+            if candidate is conflict_candidate:
+                analyzed.append((candidate, {
+                    "match_basis": "metadata_match",
+                    "comparison_pending": True,
+                    "comparison_error": type(exc).__name__,
+                }))
     document = Document(
         title=payload.title.strip(),
         document_no=payload.document_no,
         version=payload.version,
-        status="disputed" if conflict_candidate else "pending",
+        status="disputed" if analyzed else "pending",
         access_level=payload.access_level,
         effective_from=payload.effective_from,
         effective_to=payload.effective_to,
@@ -125,45 +178,32 @@ async def ingest_document(
     )
     session.add(document)
     await session.flush()
-    conflict = None
-    if conflict_candidate:
+    conflicts = []
+    for candidate, differences in analyzed:
         conflict = DocumentConflict(
-            document_a_id=conflict_candidate.id,
+            document_a_id=candidate.id,
             document_b_id=document.id,
             status="open",
             differences={
-                "match_basis": "document_no" if payload.document_no else "exact_title",
+                **differences,
                 "document_no": payload.document_no,
-                "previous_version": conflict_candidate.version,
+                "previous_version": candidate.version,
                 "new_version": payload.version,
-                "previous_effective_from": (
-                    conflict_candidate.effective_from.isoformat()
-                    if conflict_candidate.effective_from
-                    else None
-                ),
-                "new_effective_from": (
-                    payload.effective_from.isoformat() if payload.effective_from else None
-                ),
-                "comparison_required": True,
+                "previous_effective_from": candidate.effective_from.isoformat() if candidate.effective_from else None,
+                "new_effective_from": payload.effective_from.isoformat() if payload.effective_from else None,
             },
         )
         session.add(conflict)
         await session.flush()
+        conflicts.append(conflict)
         await append_audit(
-            session,
-            actor_user_id=user.id,
-            action="document_conflict_detected",
-            object_type="document_conflict",
-            object_id=str(conflict.id),
-            metadata={"document_a_id": str(conflict_candidate.id),
-                      "document_b_id": str(document.id),
-                      "match_basis": conflict.differences["match_basis"]},
+            session, actor_user_id=user.id, action="document_conflict_detected",
+            object_type="document_conflict", object_id=str(conflict.id),
+            metadata={"document_a_id": str(candidate.id), "document_b_id": str(document.id),
+                      "match_basis": differences["match_basis"],
+                      "difference_count": len(differences.get("differences", []))},
             ip_or_channel=f"{payload.platform}_gateway",
         )
-    gateway = LLMGateway(
-        get_settings().llm_config_file,
-        sensitive_data_local_only=get_settings().sensitive_data_local_only,
-    )
     embeddings: list[list[float] | None] = [None] * len(parts)
     try:
         vectors = await gateway.embed(parts, sensitivity="normal")
@@ -198,7 +238,8 @@ async def ingest_document(
         "duplicate": False,
         "chunks": len(parts),
         "embedded": all(v is not None for v in embeddings),
-        "conflict_id": str(conflict.id) if conflict else None,
+        "conflict_id": str(conflicts[0].id) if conflicts else None,
+        "conflict_ids": [str(item.id) for item in conflicts],
         "status": document.status,
     }
 

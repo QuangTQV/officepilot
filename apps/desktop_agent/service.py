@@ -45,6 +45,12 @@ paused = False
 heartbeat_task = None
 
 
+def _configure_tesseract(pytesseract) -> None:
+    command = os.getenv("TESSERACT_CMD", "").strip()
+    if command:
+        pytesseract.pytesseract.tesseract_cmd = command
+
+
 @app.on_event("startup")
 async def start_heartbeat() -> None:
     global heartbeat_task
@@ -88,6 +94,14 @@ class DocxFillRequest(BaseModel):
     template_path: str = Field(min_length=1, max_length=1000)
     output_name: str = Field(min_length=1, max_length=120)
     replacements: dict[str, str] = Field(min_length=1, max_length=100)
+
+
+class PDFTransformRequest(BaseModel):
+    operation: str
+    input_paths: list[str] = Field(min_length=1, max_length=10)
+    output_name: str = Field(min_length=1, max_length=120)
+    pages: list[int] = Field(default_factory=list, max_length=200)
+    rotation: int | None = None
 
 
 class PrintInspectRequest(BaseModel):
@@ -279,6 +293,7 @@ async def read_office(
                     from pdf2image import convert_from_path
                     import pytesseract
 
+                    _configure_tesseract(pytesseract)
                     rendered = convert_from_path(
                         str(path), first_page=index + 1, last_page=index + 1,
                         dpi=150, poppler_path=os.getenv("POPPLER_PATH") or None,
@@ -298,6 +313,8 @@ async def read_office(
             from PIL import Image
             import pytesseract
 
+            _configure_tesseract(pytesseract)
+            Image.MAX_IMAGE_PIXELS = 40_000_000
             image = Image.open(BytesIO(path.read_bytes()))
             content = pytesseract.image_to_string(
                 image, lang=os.getenv("OCR_LANGUAGES", "vie+eng")
@@ -431,6 +448,84 @@ async def fill_docx_template(
     finally:
         temporary.cleanup()
     return {"ok": True, "path": str(destination), "pdf_path": str(pdf_destination),
+            "bytes": destination.stat().st_size}
+
+
+@app.post("/office/pdf/transform")
+async def transform_pdf(
+    payload: PDFTransformRequest, x_internal_token: str | None = Header(default=None)
+) -> dict[str, object]:
+    _auth(x_internal_token)
+    if payload.operation not in {"merge", "rotate", "extract_pages"}:
+        raise HTTPException(422, "Thao tác PDF không được hỗ trợ")
+    if payload.operation == "rotate" and payload.rotation not in {90, 180, 270}:
+        raise HTTPException(422, "Góc xoay phải là 90, 180 hoặc 270 độ")
+    if payload.operation != "rotate" and payload.rotation is not None:
+        raise HTTPException(422, "Góc xoay chỉ dùng với rotate")
+    if payload.operation == "extract_pages" and not payload.pages:
+        raise HTTPException(422, "Cần chọn trang cần trích xuất")
+    if payload.operation != "extract_pages" and payload.pages:
+        raise HTTPException(422, "Danh sách trang chỉ dùng với extract_pages")
+    if len(set(payload.input_paths)) != len(payload.input_paths):
+        raise HTTPException(422, "Tệp PDF đầu vào bị lặp")
+    output_name = Path(payload.output_name).name
+    if output_name != payload.output_name or not output_name.casefold().endswith(".pdf"):
+        raise HTTPException(422, "Tên kết quả phải là tên PDF không chứa đường dẫn")
+    if any(char in output_name for char in '<>:\"/\\|?*') or output_name.startswith("."):
+        raise HTTPException(422, "Tên tệp kết quả không hợp lệ")
+    workspace = ROOT / "HR_AI" / "workspace"
+    workspace.mkdir(parents=True, exist_ok=True)
+    inputs = []
+    total_bytes = 0
+    for raw in payload.input_paths:
+        path = _path(raw)
+        if path.suffix.casefold() != ".pdf" or workspace.resolve() not in path.parents:
+            raise HTTPException(403, "PDF đầu vào phải nằm trong HR_AI/workspace")
+        if not path.is_file():
+            raise HTTPException(404, "Không tìm thấy tệp PDF đầu vào")
+        total_bytes += path.stat().st_size
+        if total_bytes > 100_000_000:
+            raise HTTPException(413, "Tổng dung lượng PDF vượt 100 MB")
+        inputs.append(path)
+    if payload.operation == "rotate" and len(inputs) != 1:
+        raise HTTPException(422, "Rotate chỉ nhận một tệp PDF")
+    if payload.operation == "extract_pages" and len(inputs) != 1:
+        raise HTTPException(422, "Extract pages chỉ nhận một tệp PDF")
+    destination = workspace / output_name
+    if destination.exists():
+        raise HTTPException(409, "Tệp kết quả đã tồn tại; hãy dùng tên khác")
+    try:
+        from pypdf import PdfReader, PdfWriter
+
+        readers = [PdfReader(path, strict=False) for path in inputs]
+        page_total = sum(len(reader.pages) for reader in readers)
+        if page_total > 2000:
+            raise HTTPException(413, "Tổng số trang PDF vượt 2.000")
+        writer = PdfWriter()
+        if payload.operation == "merge":
+            for reader in readers:
+                for page in reader.pages:
+                    writer.add_page(page)
+        elif payload.operation == "rotate":
+            for page in readers[0].pages:
+                page.rotate(payload.rotation)
+                writer.add_page(page)
+        else:
+            count = len(readers[0].pages)
+            if any(page < 1 or page > count for page in payload.pages):
+                raise HTTPException(422, "Số trang nằm ngoài phạm vi PDF")
+            if len(set(payload.pages)) != len(payload.pages):
+                raise HTTPException(422, "Danh sách trang có số bị lặp")
+            for page_number in payload.pages:
+                writer.add_page(readers[0].pages[page_number - 1])
+        with destination.open("xb") as output:
+            writer.write(output)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        destination.unlink(missing_ok=True)
+        raise HTTPException(422, "Không thể xử lý tệp PDF") from exc
+    return {"ok": True, "path": str(destination), "pages": len(writer.pages),
             "bytes": destination.stat().st_size}
 
 

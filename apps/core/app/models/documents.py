@@ -109,6 +109,7 @@ class WikiPage(Base):
     content_md: Mapped[str] = mapped_column(Text, nullable=False)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="active")
     source_document_ids: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
+    embedding: Mapped[list[float] | None] = mapped_column(Vector(1536), nullable=True)
     last_updated_by: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
     )

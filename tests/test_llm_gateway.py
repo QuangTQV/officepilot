@@ -36,3 +36,46 @@ async def test_sensitive_request_routes_to_local_profile(tmp_path) -> None:
     gateway = LLMGateway(str(config), sensitive_data_local_only=True)
     result = await gateway.chat("cloud", ChatRequest(messages=[], sensitivity="high"))
     assert result.model == "local"
+
+
+def test_azure_v1_responses_endpoint_is_normalized_for_chat_and_embeddings(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    endpoint = "https://resource.example/openai/v1/responses"
+    monkeypatch.setenv("AZURE_OPENAI_ENDPOINT", endpoint)
+    monkeypatch.setenv("AZURE_OPENAI_API_KEY", "test-key")
+    monkeypatch.setenv("AZURE_OPENAI_DEPLOYMENT", "hr-chat")
+    monkeypatch.setenv("AZURE_EMBEDDING_DEPLOYMENT", "hr-embedding")
+    gateway = LLMGateway(str(tmp_path / "llm.yaml"))
+
+    chat = gateway._provider({
+        "provider": "openai_compat", "azure_deployment": True,
+        "endpoint_env": "AZURE_OPENAI_ENDPOINT", "api_key_env": "AZURE_OPENAI_API_KEY",
+        "model_env": "AZURE_OPENAI_DEPLOYMENT", "api_version_env": "AZURE_OPENAI_API_VERSION",
+    })
+    assert chat._url("chat/completions") == "https://resource.example/openai/v1/chat/completions"
+
+    embedding = gateway._embedding_provider({
+        "provider": "azure_openai", "endpoint_env": "AZURE_OPENAI_ENDPOINT",
+        "api_key_env": "AZURE_OPENAI_API_KEY", "deployment_env": "AZURE_EMBEDDING_DEPLOYMENT",
+    })
+    assert embedding.endpoint == "https://resource.example/openai/v1"
+
+
+def test_azure_resource_root_keeps_legacy_deployment_route(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    monkeypatch.setenv("AZURE_OPENAI_ENDPOINT", "https://resource.example")
+    monkeypatch.setenv("AZURE_OPENAI_API_KEY", "test-key")
+    monkeypatch.setenv("AZURE_OPENAI_DEPLOYMENT", "hr-chat")
+    gateway = LLMGateway(str(tmp_path / "llm.yaml"))
+    provider = gateway._provider({
+        "provider": "openai_compat", "azure_deployment": True,
+        "endpoint_env": "AZURE_OPENAI_ENDPOINT", "api_key_env": "AZURE_OPENAI_API_KEY",
+        "model_env": "AZURE_OPENAI_DEPLOYMENT", "api_version_env": "AZURE_OPENAI_API_VERSION",
+        "api_version": "2025-04-01-preview",
+    })
+    assert provider._url("chat/completions") == (
+        "https://resource.example/openai/deployments/hr-chat/chat/completions"
+        "?api-version=2025-04-01-preview"
+    )

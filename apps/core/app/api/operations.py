@@ -76,7 +76,8 @@ async def heartbeat(
         else:
             should_alert = incident.status == "resolved"
             incident.status = "open"
-            incident.occurrence_count += 1
+            if should_alert:
+                incident.occurrence_count += 1
             incident.last_seen_at = datetime.now(UTC)
             incident.resolved_at = None
     if should_alert and incident is not None:

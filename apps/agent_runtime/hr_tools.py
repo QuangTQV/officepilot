@@ -7,7 +7,7 @@ from decimal import Decimal
 from typing import Any
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from apps.core.app.config import get_settings
@@ -306,8 +306,10 @@ async def available_tools(session: AsyncSession, user: User) -> list[ToolSpec]:
                     MCPTool.enabled.is_(True),
                     MCPServer.enabled.is_(True),
                     MCPTool.approved_hash == MCPTool.definition_hash,
-                    MCPTool.read_only.is_(True),
-                    MCPTool.requires_confirmation.is_(False),
+                    or_(
+                        MCPTool.requires_confirmation.is_(True),
+                        and_(MCPTool.read_only.is_(True), MCPTool.requires_confirmation.is_(False)),
+                    ),
                 )
             )
         ).all()
@@ -395,8 +397,10 @@ async def validate_tool_arguments(
                 MCPTool.local_name == name,
                 MCPTool.enabled.is_(True),
                 MCPTool.approved_hash == MCPTool.definition_hash,
-                MCPTool.read_only.is_(True),
-                MCPTool.requires_confirmation.is_(False),
+                or_(
+                    MCPTool.requires_confirmation.is_(True),
+                    and_(MCPTool.read_only.is_(True), MCPTool.requires_confirmation.is_(False)),
+                ),
             )
         )
         schema = row.input_schema if row else None
@@ -468,7 +472,8 @@ async def _allowed_employee(
 
 
 async def execute_hr_tool(
-    session: AsyncSession, user: User, name: str, args: dict[str, Any]
+    session: AsyncSession, user: User, name: str, args: dict[str, Any],
+    *, platform: str | None = None, platform_user_id: int | None = None,
 ) -> dict[str, Any]:
     if name == "web_search":
         query = args["query"].strip()
@@ -776,8 +781,10 @@ async def execute_hr_tool(
                 MCPTool.local_name == name,
                 MCPTool.enabled.is_(True),
                 MCPTool.approved_hash == MCPTool.definition_hash,
-                MCPTool.read_only.is_(True),
-                MCPTool.requires_confirmation.is_(False),
+                or_(
+                    MCPTool.requires_confirmation.is_(True),
+                    and_(MCPTool.read_only.is_(True), MCPTool.requires_confirmation.is_(False)),
+                ),
             )
         )
         if row is None:
@@ -792,6 +799,29 @@ async def execute_hr_tool(
         )
         if not decision.allowed:
             return {"error": "Bạn chưa được cấp quyền sử dụng MCP tool này."}
+        if not row.read_only and not row.requires_confirmation:
+            return {"error": "MCP tool có tác dụng phụ nhưng chưa yêu cầu xác nhận."}
+        if row.requires_confirmation:
+            if platform is None or platform_user_id is None:
+                return {"error": "Không thể xác nhận MCP nếu thiếu định danh cuộc trò chuyện."}
+            from apps.core.app.services.mcp_confirmations import prepare_mcp_confirmation
+
+            try:
+                code = await prepare_mcp_confirmation(
+                    session, user, row, platform, platform_user_id, args
+                )
+            except ValueError:
+                return {"error": "Không tạo được yêu cầu xác nhận MCP."}
+            return {
+                "confirmation_required": True,
+                "tool": row.local_name,
+                "code": code,
+                "expires_in_seconds": 600,
+                "message": (
+                    f"Thao tác MCP có tác dụng phụ. Gửi /confirm {code} hoặc !confirm {code} "
+                    "trong DM này để thực hiện đúng yêu cầu đã lưu."
+                ),
+            }
         try:
             result = await call_tool(server, row.remote_name, args, max_chars=8000)
         except Exception as exc:

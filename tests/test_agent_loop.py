@@ -388,6 +388,7 @@ async def test_queue_worker_sessions_isolated_parallel_db_and_cancel(
     users = {"u1": _FakeUser("u1"), "u2": _FakeUser("u2")}
     created_sessions: list[_FakeSession] = []
     tool_session_ids: list[int] = []
+    seen_platforms: list[str | None] = []
     notified: list[tuple[str, str]] = []
 
     def fake_session_local() -> _FakeSession:
@@ -401,8 +402,17 @@ async def test_queue_worker_sessions_isolated_parallel_db_and_cancel(
     async def fake_validate(_n: str, args: dict[str, Any], _s: Any = None) -> dict[str, Any]:
         return args
 
-    async def fake_execute(sess: Any, _u: Any, name: str, args: dict[str, Any]) -> dict[str, Any]:
+    async def fake_execute(
+        sess: Any,
+        _u: Any,
+        name: str,
+        args: dict[str, Any],
+        *,
+        platform: str | None = None,
+        platform_user_id: int | None = None,
+    ) -> dict[str, Any]:
         tool_session_ids.append(id(sess))
+        seen_platforms.append(platform)
         if jobs["j4"].status == "running" and args.get("cancel_now"):
             jobs["j4"].cancel_requested = True
         return {"ok": True, "tool": name}
@@ -444,6 +454,7 @@ async def test_queue_worker_sessions_isolated_parallel_db_and_cancel(
     await queue_worker._process("j1", gateway)
     assert len(tool_session_ids) == 2
     assert len(set(tool_session_ids)) == 2
+    assert seen_platforms == ["discord", "discord"]
     assert jobs["j1"].status == "succeeded"
 
     await queue_worker._process("j2", gateway)

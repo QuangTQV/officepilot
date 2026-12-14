@@ -58,9 +58,11 @@ type VerificationDetail = { id: string; status: string; reason_code: string; sub
 type VerificationLeaveDraft = { employee_code: string; start_date: string; end_date: string; start_session?: string; end_session?: string; previous_start_date: string; previous_end_date: string; previous_start_session?: string; previous_end_session?: string };
 type DocumentRecord = { id: string; title: string; document_no: string | null; version: string | null; status: string; source_name: string; effective_from: string | null; effective_to: string | null; created_at: string };
 type DocumentConflictRecord = { id: string; status: string; created_at: string; differences: Record<string, unknown>; document_a: { id: string; title: string; document_no: string | null; version: string | null; status: string }; document_b: { id: string; title: string; document_no: string | null; version: string | null; status: string } };
+type ConflictPoint = { topic: string; claim_a: string; claim_b: string; relation: string; severity: string; evidence_a: string; evidence_b: string; citation_a: string; citation_b: string };
 type DocumentConflictDetail = { id: string; status: string; differences: Record<string, unknown>; document_a: { id: string; title: string; document_no: string | null; version: string | null; effective_from: string | null; content: string }; document_b: { id: string; title: string; document_no: string | null; version: string | null; effective_from: string | null; content: string } };
 
 type ImportPreview = { row: string; message: string };
+type ImportMappingRecord = { id: string; name: string; mapping: Record<string, string> };
 
 function encodeBase64(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer);
@@ -144,9 +146,14 @@ export default function App() {
   const [docxOutputName, setDocxOutputName] = useState("");
   const [docxReplacements, setDocxReplacements] = useState("{\n  \"full_name\": \"\"\n}");
   const [createdDocxPath, setCreatedDocxPath] = useState("");
+  const [pdfTransformJson, setPdfTransformJson] = useState('{\n  "operation": "merge",\n  "input_paths": ["D:/HR_AI/workspace/a.pdf", "D:/HR_AI/workspace/b.pdf"],\n  "output_name": "merged.pdf",\n  "pages": [],\n  "rotation": null\n}');
+  const [pdfTransformPath, setPdfTransformPath] = useState("");
   const [importFile, setImportFile] = useState<File | null>(null);
   const [importContentB64, setImportContentB64] = useState("");
   const [sheetSource, setSheetSource] = useState({ spreadsheet_id: "", range: "" });
+  const [importMappingName, setImportMappingName] = useState("");
+  const [importMappingText, setImportMappingText] = useState("{}");
+  const [savedImportMappings, setSavedImportMappings] = useState<ImportMappingRecord[]>([]);
   const [importPreview, setImportPreview] = useState<{ batch_id: string; valid_rows: number; total_rows: number; errors: ImportPreview[]; preview: { employee_code: string; full_name: string }[]; confirmation_hash: string | null; duplicate?: boolean } | null>(null);
   const [components, setComponents] = useState<ComponentState[]>([]);
   const [incidents, setIncidents] = useState<IncidentRecord[]>([]);
@@ -237,6 +244,12 @@ export default function App() {
     if (!user || tab !== "verification") return;
     api<VerificationRecord[]>("/verification-items")
       .then(setVerificationItems)
+      .catch((cause: unknown) => setError(message(cause)));
+  }, [api, tab, user]);
+
+  useEffect(() => {
+    if (!user || tab !== "imports") return;
+    api<ImportMappingRecord[]>("/imports/mappings").then(setSavedImportMappings)
       .catch((cause: unknown) => setError(message(cause)));
   }, [api, tab, user]);
 
@@ -333,6 +346,32 @@ export default function App() {
       });
       setCreatedDocxPath(result.path);
       setNotice("Đã tạo bản DOCX mới từ mẫu.");
+    } catch (cause) { setError(message(cause)); }
+  }
+
+  async function transformPdf(event: FormEvent) {
+    event.preventDefault();
+    setError(""); setPdfTransformPath("");
+    let operation: { operation: string; input_paths: string[]; output_name: string; pages?: number[]; rotation?: number | null };
+    try {
+      const value: unknown = JSON.parse(pdfTransformJson);
+      if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Nhập JSON object mô tả thao tác PDF.");
+      operation = value as typeof operation;
+      if (!Array.isArray(operation.input_paths) || !operation.output_name || !["merge", "rotate", "extract_pages"].includes(operation.operation)) {
+        throw new Error("Cần operation hợp lệ, input_paths và output_name.");
+      }
+    } catch (cause) { setError(message(cause)); return; }
+    try {
+      const prepared = await api<{ confirmation_id: string; confirmation_hash: string; operation: string; input_count: number; output_name: string }>("/desktop/office/pdf/prepare", {
+        method: "POST", body: JSON.stringify(operation),
+      });
+      const confirmed = window.confirm(`Thực hiện ${prepared.operation} với ${prepared.input_count} PDF, tạo “${prepared.output_name}” trong workspace? Payload đã lưu và sẽ hết hạn sau 10 phút.`);
+      if (!confirmed) { setNotice("Thao tác PDF đã chuẩn bị; chưa thực hiện. Xác nhận sẽ hết hạn sau 10 phút."); return; }
+      const result = await api<{ path: string }>("/desktop/office/pdf/confirm", {
+        method: "POST", body: JSON.stringify({ confirmation_id: prepared.confirmation_id, confirmation_hash: prepared.confirmation_hash }),
+      });
+      setPdfTransformPath(result.path);
+      setNotice("Đã xử lý PDF.");
     } catch (cause) { setError(message(cause)); }
   }
 
@@ -619,6 +658,7 @@ export default function App() {
     try {
       const form = new FormData();
       form.set("file", importFile);
+      form.set("mapping_json", importMappingText);
       const response = await fetch("/api/v1/imports/inspect", {
         method: "POST", body: form, credentials: "same-origin",
         headers: csrf ? { "X-CSRF-Token": csrf } : {},
@@ -634,12 +674,25 @@ export default function App() {
   async function inspectGoogleSheet(event: FormEvent) {
     event.preventDefault();
     try {
+      const mapping = JSON.parse(importMappingText) as Record<string, string>;
       const data = await api<{ content_b64?: string; batch_id: string; duplicate?: boolean; valid_rows: number; total_rows: number; errors: ImportPreview[]; preview: { employee_code: string; full_name: string }[]; confirmation_hash: string | null }>("/imports/google-sheets/inspect", {
-        method: "POST", body: JSON.stringify(sheetSource),
+        method: "POST", body: JSON.stringify({ ...sheetSource, column_mapping: mapping }),
       });
       setImportContentB64(data.content_b64 ?? "");
       setImportPreview(data);
       setNotice(data.duplicate ? "Phạm vi Google Sheet này đã được import trước đó." : "Đã đọc Google Sheet. Hãy rà bản xem trước và xác nhận.");
+    } catch (cause) { setError(message(cause)); }
+  }
+
+  async function saveImportMapping() {
+    try {
+      const mapping = JSON.parse(importMappingText) as Record<string, string>;
+      const saved = await api<ImportMappingRecord>("/imports/mappings", {
+        method: "PUT", body: JSON.stringify({ name: importMappingName, mapping }),
+      });
+      setSavedImportMappings((items) => [...items.filter((item) => item.id !== saved.id), saved]
+        .sort((a, b) => a.name.localeCompare(b.name)));
+      setNotice("Đã lưu mapping cột.");
     } catch (cause) { setError(message(cause)); }
   }
 
@@ -842,7 +895,7 @@ export default function App() {
         </div>
         {documentPreview && <div className="history-panel"><div className="panel-head"><h3>{documentPreview.title}</h3><button className="secondary" onClick={() => setDocumentPreview(null)}>Đóng</button></div><pre className="document-preview">{documentPreview.content}</pre></div>}
         <h2>Xung đột phiên bản tài liệu</h2><p className="muted">Tự động phát hiện cùng số hiệu hoặc tiêu đề chính xác. Hệ thống không tự chọn tài liệu hiệu lực; người có quyền phải xem nội dung và quyết định.</p>
-        {documentConflictDetail && <div className="history-panel"><div className="panel-head"><h3>So sánh nội dung tài liệu</h3><button className="secondary" onClick={() => setDocumentConflictDetail(null)}>Đóng</button></div><div className="conflict-columns"><article><h4>{documentConflictDetail.document_a.title} · {documentConflictDetail.document_a.version ?? "chưa có phiên bản"}</h4><p className="muted">Hiệu lực từ {formatDate(documentConflictDetail.document_a.effective_from)}</p><pre className="document-preview">{documentConflictDetail.document_a.content}</pre></article><article><h4>{documentConflictDetail.document_b.title} · {documentConflictDetail.document_b.version ?? "chưa có phiên bản"}</h4><p className="muted">Hiệu lực từ {formatDate(documentConflictDetail.document_b.effective_from)}</p><pre className="document-preview">{documentConflictDetail.document_b.content}</pre></article></div><div className="button-row"><button className="primary" onClick={() => { if (window.confirm("Xác nhận áp dụng tài liệu A và đưa tài liệu B thành superseded?")) void decideDocumentConflict(documentConflictDetail.id, "apply_a"); }}>Áp dụng tài liệu A</button><button className="primary" onClick={() => { if (window.confirm("Xác nhận áp dụng tài liệu B và đưa tài liệu A thành superseded?")) void decideDocumentConflict(documentConflictDetail.id, "apply_b"); }}>Áp dụng tài liệu B</button><button className="danger-link" onClick={() => { if (window.confirm("Xác nhận từ chối tài liệu B mới?")) void decideDocumentConflict(documentConflictDetail.id, "reject_b"); }}>Từ chối tài liệu B</button></div></div>}
+        {documentConflictDetail && <div className="history-panel"><div className="panel-head"><h3>So sánh nội dung tài liệu</h3><button className="secondary" onClick={() => setDocumentConflictDetail(null)}>Đóng</button></div><p className="muted">Các điểm dưới đây là phát hiện có bằng chứng của AI để HR đối chiếu; AI không chọn tài liệu có hiệu lực.</p>{Array.isArray(documentConflictDetail.differences.differences) && (documentConflictDetail.differences.differences as ConflictPoint[]).map((point, index) => <article className="history-panel" key={`${point.topic}-${index}`}><h4>{point.topic} · {point.severity} · {point.relation}</h4><div className="conflict-columns"><div><strong>A: {point.claim_a}</strong><p>“{point.evidence_a}”</p><small>{point.citation_a}</small></div><div><strong>B: {point.claim_b}</strong><p>“{point.evidence_b}”</p><small>{point.citation_b}</small></div></div></article>)}{documentConflictDetail.differences.comparison_pending === true && <p className="muted">Phân tích tự động chưa hoàn tất. Hãy so sánh nguyên văn hai tài liệu bên dưới.</p>}<div className="conflict-columns"><article><h4>{documentConflictDetail.document_a.title} · {documentConflictDetail.document_a.version ?? "chưa có phiên bản"}</h4><p className="muted">Hiệu lực từ {formatDate(documentConflictDetail.document_a.effective_from)}</p><pre className="document-preview">{documentConflictDetail.document_a.content}</pre></article><article><h4>{documentConflictDetail.document_b.title} · {documentConflictDetail.document_b.version ?? "chưa có phiên bản"}</h4><p className="muted">Hiệu lực từ {formatDate(documentConflictDetail.document_b.effective_from)}</p><pre className="document-preview">{documentConflictDetail.document_b.content}</pre></article></div><div className="button-row"><button className="primary" onClick={() => { if (window.confirm("Xác nhận áp dụng tài liệu A và đưa tài liệu B thành superseded?")) void decideDocumentConflict(documentConflictDetail.id, "apply_a"); }}>Áp dụng tài liệu A</button><button className="primary" onClick={() => { if (window.confirm("Xác nhận áp dụng tài liệu B và đưa tài liệu A thành superseded?")) void decideDocumentConflict(documentConflictDetail.id, "apply_b"); }}>Áp dụng tài liệu B</button><button className="danger-link" onClick={() => { if (window.confirm("Xác nhận từ chối tài liệu B mới?")) void decideDocumentConflict(documentConflictDetail.id, "reject_b"); }}>Từ chối tài liệu B</button></div></div>}
         <div className="table-wrap"><table><thead><tr><th>SỐ HIỆU / TIÊU ĐỀ</th><th>TÀI LIỆU ĐANG HIỆU LỰC</th><th>TÀI LIỆU MỚI</th><th>PHÁT HIỆN</th><th></th></tr></thead><tbody>{documentConflicts.map((conflict) => <tr key={conflict.id}><td>{conflict.document_a.document_no ?? conflict.document_a.title}</td><td>{conflict.document_a.version ?? "—"} · {conflict.document_a.status}</td><td>{conflict.document_b.version ?? "—"} · {conflict.document_b.status}</td><td>{formatDate(conflict.created_at)}</td><td><button onClick={() => api<DocumentConflictDetail>(`/documents/conflicts/${conflict.id}`).then(setDocumentConflictDetail).catch((cause: unknown) => setError(message(cause)))}>So sánh</button></td></tr>)}{!documentConflicts.length && <tr><td colSpan={5} className="empty">Không có xung đột chờ quyết định.</td></tr>}</tbody></table></div>
         <h2>Tài liệu chờ duyệt</h2>
         <div className="table-wrap"><table><thead><tr><th>TÀI LIỆU</th><th>NGUỒN</th><th>NGÀY TẢI</th><th>HIỆU LỰC</th><th>THAO TÁC</th></tr></thead>
@@ -865,9 +918,10 @@ export default function App() {
       </section>}
       {tab === "imports" && <section className="panel">
         <div className="panel-head"><div><h2>Nhập dữ liệu nhân viên</h2><p className="muted">CSV hoặc Google Sheets, tối đa 10 MB và 10.000 dòng. Chỉ tạo hồ sơ mới; không ghi đè dữ liệu hiện có.</p></div></div>
+        <div className="form-grid"><label>Mapping đã lưu<select value={importMappingName} onChange={(event) => { const item = savedImportMappings.find((row) => row.name === event.target.value); setImportMappingName(event.target.value); if (item) setImportMappingText(JSON.stringify(item.mapping, null, 2)); }}><option value="">Không dùng mapping đã lưu</option>{savedImportMappings.map((item) => <option key={item.id} value={item.name}>{item.name}</option>)}</select></label><label>Tên mapping mới<input value={importMappingName} onChange={(event) => setImportMappingName(event.target.value)} placeholder="Nguồn HR 2026" /></label><label className="wide-field">JSON cột nguồn → trường đích<textarea rows={5} value={importMappingText} onChange={(event) => setImportMappingText(event.target.value)} placeholder={'{\n  "Mã NV": "employee_code",\n  "Họ và tên": "full_name"\n}'} /></label><button type="button" className="secondary" disabled={!importMappingName.trim()} onClick={() => void saveImportMapping()}>Lưu mapping</button></div>
         <form className="inline-form" onSubmit={inspectImport}><input type="file" accept=".csv,text/csv" onChange={(event) => { setImportFile(event.target.files?.[0] ?? null); setImportPreview(null); setImportContentB64(""); }} required /><button className="primary" disabled={!importFile}>Kiểm tra CSV</button></form>
         <form className="form-grid" onSubmit={inspectGoogleSheet}><label>ID Google Spreadsheet<input value={sheetSource.spreadsheet_id} onChange={(event) => { setSheetSource({ ...sheetSource, spreadsheet_id: event.target.value }); setImportPreview(null); setImportContentB64(""); }} pattern="[A-Za-z0-9_-]{20,100}" required /></label><label>Phạm vi ô<input value={sheetSource.range} onChange={(event) => { setSheetSource({ ...sheetSource, range: event.target.value }); setImportPreview(null); setImportContentB64(""); }} placeholder="NhanSu!A1:O10000" required /></label><button className="secondary">Đọc Sheet & xem trước</button></form>
-        <p className="muted">Cột bắt buộc: <code>employee_code</code>, <code>full_name</code>. OAuth Google cần quyền đọc Spreadsheet; dòng tiêu đề phải dùng tên trường được hỗ trợ.</p>
+        <p className="muted">Không dùng mapping thì header phải trùng tên trường đích. Khi dùng mapping, cần ánh xạ ít nhất <code>employee_code</code> và <code>full_name</code>; mỗi trường đích chỉ được dùng một lần.</p>
         {importPreview && !importPreview.duplicate && <div className="history-panel"><h3>{importPreview.valid_rows} dòng hợp lệ / {importPreview.total_rows} dòng</h3><div className="table-wrap"><table><thead><tr><th>MÃ NHÂN VIÊN</th><th>HỌ TÊN</th></tr></thead><tbody>{importPreview.preview.map((row, index) => <tr key={`${row.employee_code}-${index}`}><td>{row.employee_code}</td><td>{row.full_name}</td></tr>)}</tbody></table></div>{importPreview.errors.length > 0 && <><h3>Dòng cần sửa</h3><ul>{importPreview.errors.map((item, index) => <li key={`${item.row}-${index}`}>Dòng {item.row}: {item.message}</li>)}</ul></>}{importPreview.valid_rows > 0 && importPreview.errors.length === 0 && <button className="primary" onClick={commitImport}>Xác nhận import {importPreview.valid_rows} hồ sơ</button>}</div>}
       </section>}
       {tab === "operations" && <section className="panel">
@@ -887,7 +941,7 @@ export default function App() {
         {verificationDetail && <div className="history-panel"><div className="panel-head"><div><h3>{verificationDetail.subject}</h3><p className="muted">{verificationDetail.from_address} · {formatDate(verificationDetail.received_at)}</p></div><button className="secondary" onClick={() => setVerificationDetail(null)}>Đóng</button></div><pre className="document-preview">{verificationDetail.body_text}</pre><div className="form-grid"><label>Mã nhân viên<input value={verificationLeave.employee_code} onChange={(e) => setVerificationLeave({ ...verificationLeave, employee_code: e.target.value })} placeholder="VD: NV001" /></label><label>{verificationDetail.reason_code === "LEAVE_CHANGE_REQUIRES_HR" ? "Kỳ nghỉ mới – từ ngày" : "Từ ngày"}<input type="date" value={verificationLeave.start_date} onChange={(e) => setVerificationLeave({ ...verificationLeave, start_date: e.target.value })} /></label><label>{verificationDetail.reason_code === "LEAVE_CHANGE_REQUIRES_HR" ? "Kỳ nghỉ mới – đến ngày" : "Đến ngày"}<input type="date" value={verificationLeave.end_date} onChange={(e) => setVerificationLeave({ ...verificationLeave, end_date: e.target.value })} /></label><label>{verificationDetail.reason_code === "LEAVE_CHANGE_REQUIRES_HR" ? "Kỳ nghỉ mới – buổi bắt đầu" : "Buổi bắt đầu"}<select value={verificationLeave.start_session ?? "full"} onChange={(e) => setVerificationLeave({ ...verificationLeave, start_session: e.target.value })}><option value="full">Cả ngày</option><option value="am">Buổi sáng</option><option value="pm">Buổi chiều</option></select></label><label>{verificationDetail.reason_code === "LEAVE_CHANGE_REQUIRES_HR" ? "Kỳ nghỉ mới – buổi kết thúc" : "Buổi kết thúc"}<select value={verificationLeave.end_session ?? "full"} onChange={(e) => setVerificationLeave({ ...verificationLeave, end_session: e.target.value })}><option value="full">Cả ngày</option><option value="am">Buổi sáng</option><option value="pm">Buổi chiều</option></select></label>{verificationDetail.reason_code === "LEAVE_CHANGE_REQUIRES_HR" && <><label>Kỳ nghỉ cũ – từ ngày<input type="date" value={verificationLeave.previous_start_date} onChange={(e) => setVerificationLeave({ ...verificationLeave, previous_start_date: e.target.value })} /></label><label>Kỳ nghỉ cũ – đến ngày<input type="date" value={verificationLeave.previous_end_date} onChange={(e) => setVerificationLeave({ ...verificationLeave, previous_end_date: e.target.value })} /></label><label>Kỳ nghỉ cũ – buổi bắt đầu<select value={verificationLeave.previous_start_session ?? "full"} onChange={(e) => setVerificationLeave({ ...verificationLeave, previous_start_session: e.target.value })}><option value="full">Cả ngày</option><option value="am">Buổi sáng</option><option value="pm">Buổi chiều</option></select></label><label>Kỳ nghỉ cũ – buổi kết thúc<select value={verificationLeave.previous_end_session ?? "full"} onChange={(e) => setVerificationLeave({ ...verificationLeave, previous_end_session: e.target.value })}><option value="full">Cả ngày</option><option value="am">Buổi sáng</option><option value="pm">Buổi chiều</option></select></label></>}</div><p className="muted">{verificationDetail.reason_code === "LEAVE_CHANGE_REQUIRES_HR" ? "Đối chiếu đúng đơn cũ và ngày mới. Hệ thống kiểm tra đơn duy nhất, số dư và ngày trùng trước khi cập nhật." : "Hãy đối chiếu nội dung email và các ngày trước khi xác nhận."}</p><div className="button-row">{!new Set(["LEAVE_CANCELLATION_REQUIRES_HR", "LEAVE_CHANGE_REQUIRES_HR"]).has(verificationDetail.reason_code) && <button className="primary" disabled={!verificationLeave.employee_code || !verificationLeave.start_date || !verificationLeave.end_date} onClick={() => { if (window.confirm("Xác nhận tạo đơn nghỉ đã duyệt và cập nhật số dư phép cho nhân viên này?")) void resolveVerification(verificationDetail.id, "resolved", true); }}>Xác minh & tạo đơn nghỉ</button>}{verificationDetail.reason_code === "LEAVE_CHANGE_REQUIRES_HR" && <button className="primary" disabled={!verificationLeave.employee_code || !verificationLeave.start_date || !verificationLeave.end_date || !verificationLeave.previous_start_date || !verificationLeave.previous_end_date} onClick={() => { if (window.confirm("Xác nhận thay thế đơn nghỉ cũ bằng kỳ nghỉ mới và cập nhật số dư?")) void resolveVerification(verificationDetail.id, "resolved", false, false, true); }}>Xác minh & đổi ngày</button>}{verificationDetail.reason_code === "LEAVE_CANCELLATION_REQUIRES_HR" && <button className="danger-link" disabled={!verificationLeave.employee_code || !verificationLeave.start_date || !verificationLeave.end_date} onClick={() => { if (window.confirm("Xác nhận hủy đơn nghỉ khớp chính xác và hoàn số dư phép?")) void resolveVerification(verificationDetail.id, "resolved", false, true); }}>Xác minh & hủy đơn nghỉ</button>}<button className="secondary" onClick={() => resolveVerification(verificationDetail.id, "resolved")}>Đã xác minh, không tạo đơn</button><button className="danger-link" onClick={() => { const reason = window.prompt("Lý do đánh dấu email không hợp lệ:"); if (reason?.trim()) void resolveVerification(verificationDetail.id, "rejected", false, false, false, reason.trim()); }}>Không hợp lệ</button></div></div>}
         <div className="table-wrap"><table><thead><tr><th>TIÊU ĐỀ</th><th>NGƯỜI GỬI</th><th>LÝ DO</th><th>NHẬN LÚC</th><th></th></tr></thead><tbody>{verificationItems.map((item) => <tr key={item.id}><td>{item.subject}</td><td>{item.from_address}</td><td>{item.reason_code.replaceAll("_", " ").toLowerCase()}</td><td>{formatDate(item.received_at)}</td><td><button onClick={() => api<VerificationDetail>(`/verification-items/${item.id}`).then((detail) => { setVerificationLeave({ employee_code: "", start_date: "", end_date: "", previous_start_date: "", previous_end_date: "" }); setVerificationDetail(detail); }).catch((cause: unknown) => setError(message(cause)))}>Mở</button></td></tr>)}{!verificationItems.length && <tr><td colSpan={5} className="empty">Không có email chờ xác minh.</td></tr>}</tbody></table></div>
       </section>}
-      {tab === "desktop" && <section className="panel"><div className="panel-head"><div><h2>Điền mẫu DOCX</h2><p className="muted">Thay placeholder trên bản sao mới. Hệ thống không sửa mẫu nguồn và không tự soạn điều khoản hợp đồng.</p></div></div><form className="modal" onSubmit={fillDocxTemplate}><label>Đường dẫn mẫu DOCX trên máy HR<input value={docxTemplatePath} onChange={(e) => setDocxTemplatePath(e.target.value)} placeholder="D:/HR_AI/templates/contracts/mau.docx" required /></label><label>Tên tệp kết quả<input value={docxOutputName} onChange={(e) => setDocxOutputName(e.target.value)} placeholder="HDLD_NV001_2027.docx" required /></label><label>Giá trị placeholder (JSON)<textarea value={docxReplacements} onChange={(e) => setDocxReplacements(e.target.value)} rows={10} required /></label><p className="muted">Dùng khóa như <code>full_name</code> cho placeholder <code>{"{{full_name}}"}</code>. Placeholder chưa được điền sẽ làm thao tác thất bại. Kết quả được lưu trong <code>D:/HR_AI/contracts/</code>.</p><div className="button-row"><button className="primary" disabled={!docxTemplatePath || !docxOutputName}>Xác nhận và tạo bản DOCX</button></div></form>{createdDocxPath && <div className="link-code"><strong>Đã tạo</strong><span>{createdDocxPath}</span></div>}</section>}
+      {tab === "desktop" && <><section className="panel"><div className="panel-head"><div><h2>Điền mẫu DOCX</h2><p className="muted">Thay placeholder trên bản sao mới. Hệ thống không sửa mẫu nguồn và không tự soạn điều khoản hợp đồng.</p></div></div><form className="modal" onSubmit={fillDocxTemplate}><label>Đường dẫn mẫu DOCX trên máy HR<input value={docxTemplatePath} onChange={(e) => setDocxTemplatePath(e.target.value)} placeholder="D:/HR_AI/templates/contracts/mau.docx" required /></label><label>Tên tệp kết quả<input value={docxOutputName} onChange={(e) => setDocxOutputName(e.target.value)} placeholder="HDLD_NV001_2027.docx" required /></label><label>Giá trị placeholder (JSON)<textarea value={docxReplacements} onChange={(e) => setDocxReplacements(e.target.value)} rows={10} required /></label><p className="muted">Dùng khóa như <code>full_name</code> cho placeholder <code>{"{{full_name}}"}</code>. Placeholder chưa được điền sẽ làm thao tác thất bại. Kết quả được lưu trong <code>D:/HR_AI/contracts/</code>.</p><div className="button-row"><button className="primary" disabled={!docxTemplatePath || !docxOutputName}>Xác nhận và tạo bản DOCX</button></div></form>{createdDocxPath && <div className="link-code"><strong>Đã tạo</strong><span>{createdDocxPath}</span></div>}</section><section className="panel"><div className="panel-head"><div><h2>Thao tác PDF</h2><p className="muted">Hỗ trợ merge, rotate và extract_pages. Tệp đầu vào phải nằm trong HR_AI/workspace; kết quả không ghi đè tệp cũ.</p></div></div><form className="modal" onSubmit={transformPdf}><label>Thao tác và tệp (JSON)<textarea value={pdfTransformJson} onChange={(e) => setPdfTransformJson(e.target.value)} rows={9} required /></label><p className="muted">Merge nhận nhiều tệp; rotate cần <code>rotation</code> 90/180/270; extract_pages cần mảng <code>pages</code> đánh số từ 1. Hệ thống lưu payload xác nhận đã mã hóa và chỉ thực thi đúng payload đó một lần.</p><div className="button-row"><button className="primary">Chuẩn bị và xác nhận PDF</button></div></form>{pdfTransformPath && <div className="link-code"><strong>Đã tạo</strong><span>{pdfTransformPath}</span></div>}</section></>}
       {tab === "departments" && <section className="panel"><div className="panel-head"><div><h2>Cơ cấu phòng ban</h2><p className="muted">Danh mục phòng ban dùng trong hồ sơ nhân viên</p></div></div>{canWriteEmployees && <form className="inline-form" onSubmit={addDepartment}><input placeholder="Tên phòng ban mới" value={newDepartment} onChange={(e) => setNewDepartment(e.target.value)} required /><button className="primary">Thêm phòng ban</button></form>}<div className="department-list">{departments.map((d) => <div key={d.id}><span className="department-icon">▦</span><strong>{d.name}</strong><code>{d.id}</code></div>)}{!departments.length && <p className="empty">Chưa có phòng ban.</p>}</div></section>}
     </main>
     {showEmployeeForm && <div className="modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) setShowEmployeeForm(false); }}>

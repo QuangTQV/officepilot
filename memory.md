@@ -2,7 +2,7 @@
 
 Cập nhật lần cuối: 2026-12-14
 
-> **Trạng thái hiện hành (2026-12-14):** chưa milestone nào được xác nhận hoàn tất theo DoD. Ngoài các luồng cũ M0–M7, workspace hiện có code bổ sung cho M8–M10: contract template registry/draft generation/sign/print confirmation, versioned Wiki/search, CSV import inspect/commit, operations Dashboard/incidents/heartbeats, AES-GCM backup + Drive checksum + restore preflight, MCP server discovery/approval và tool runtime chỉ đọc. Thêm migration `0011_operations_contracts_mcp`, `0012_pgvector_embeddings`, `0013_wiki_pages`; head hiện là `0013_wiki_pages`. Sửa backup archive để còn tồn tại tới khi mã hóa và thêm UI chọn buổi AM/PM cho HR verification. Chưa chạy test, lint, typecheck, build Dashboard, migration hoặc e2e; không có xác minh runtime nào được khẳng định. Nhiều DoD còn thiếu, liệt kê trong phần “Còn thiếu để hoàn tất”. Thay đổi trong workspace chưa commit; giữ nguyên trạng thái đó.
+> **Trạng thái hiện hành (2026-12-14):** chưa milestone nào được xác nhận hoàn tất theo DoD. Đợt bổ sung sau commit `d69cd53` thêm migration `0014_confirmations_import_alerts`, `0015_wiki_embeddings`, `0016_desktop_operation_confirmations`; sau đó sửa Azure LLM Gateway để nhận base `/openai/v1` và `/openai/v1/responses` kiểu PowerPlant, giữ tương thích resource-root API cũ. head dự kiến `0016_desktop_operation_confirmations`. Có mapping cột import, retry cảnh báo incident, Wiki hybrid retrieval/citations, semantic conflict analysis, xác nhận MCP side effects đã mã hóa và khóa với đúng sender/tool/definition/payload, FakeMcpServer/security tests, OCR setup và PDF merge/rotate/extract có xác nhận bền vững. Đã cài dependency thiếu trong `.venv`, chạy toàn bộ pytest: 16 passed; targeted Ruff và compileall qua. Live LLM smoke UC-17/18/19 vẫn gặp ConnectError từ môi trường thực thi sau khi đã sửa route Azure v1; chưa có kết quả model. Không chạy migration hoặc Dashboard build; chưa xác minh Windows/E2E. Các thay đổi hiện tại chưa commit/push.
 
 Tài liệu này giúp AI agent tiếp tục công việc giữa các phiên. Đây là ghi chú tiến độ; yêu cầu chuẩn vẫn nằm trong `AGENTS.md`, đặc tả dự án và tài liệu use case.
 
@@ -19,21 +19,18 @@ Tài liệu này giúp AI agent tiếp tục công việc giữa các phiên. Đ
 ### Trạng thái sau đợt bổ sung 2026-12-14
 
 - M8 có registry metadata mẫu, draft hợp đồng lưu replacement đã mã hóa và confirmation hash, tạo DOCX/PDF qua Desktop Agent, đánh dấu active sau ký ngoài hệ thống, và in một lần theo checksum + xác nhận. Chưa có tải/kiểm định file mẫu qua UI hoặc kiểm chứng trên Windows/thiết bị in.
-- M9 có CSV/Google Sheets OAuth inspect và commit đúng snapshot theo hash, màn hình heartbeats/incidents/backup, Core + PostgreSQL heartbeat, cảnh báo Telegram cho incident mới/mở lại tới Superadmin/CEO đã liên kết, backup mã hóa AES-GCM tải Drive và kiểm tra lại checksum, restore vào DB trống sau xác nhận. Backup/restore chưa chạy; mapping cấu hình và retry cảnh báo lỗi chưa có.
-- M10 có cấu hình server, discovery, duyệt tool gắn definition hash, stdio command allowlist, transport HTTP/SSE và adapter runtime qua RBAC. Chỉ tool read-only, không confirmation mới khả dụng. Persistent confirmation cho MCP side effects, FakeMcpServer và security suite chưa có.
-- M3/M4 có Wiki versioning/search và propagation khi conflict bị quyết định. Chưa có câu trả lời LLM có nguồn hoàn chỉnh, semantic conflict comparison, apply-both theo scope hoặc cảnh báo Executive Bot.
+- M9 có CSV/Google Sheets OAuth inspect và commit đúng snapshot theo hash, màn hình heartbeats/incidents/backup, Core + PostgreSQL heartbeat, cảnh báo Telegram cho incident mới/mở lại tới Superadmin/CEO đã liên kết, backup mã hóa AES-GCM tải Drive và kiểm tra lại checksum, restore vào DB trống sau xác nhận. Backup/restore chưa chạy; mapping cột và retry cảnh báo lỗi đã có code nhưng chưa kiểm thử.
+- M10 có cấu hình server, discovery, duyệt tool gắn definition hash, stdio command allowlist, transport HTTP/SSE và adapter runtime qua RBAC. Side effect yêu cầu payload đã lưu mã hóa, xác nhận bởi đúng sender, hiệu lực 10 phút, kiểm tra definition/permission/policy trước khi chạy một lần. FakeMcpServer và security suite đã thêm nhưng chưa chạy.
+- M3/M4 có Wiki versioning, hybrid lexical/vector retrieval trả citations và cảnh báo nguồn có conflict; semantic conflict analysis qua LLM Gateway lọc bằng evidence trích nguyên văn từ hai nguồn. Chưa có apply-both theo scope hoặc cảnh báo Executive Bot.
 - M5 API và Dashboard HR hiện hỗ trợ buổi nghỉ AM/PM; auto-approval chỉ nhận ngày đầy đủ. Lịch ngày làm việc/ngày lễ cấu hình qua `WORKING_DAYS`/`HR_HOLIDAYS`.
-- Các migration từ `0009` tới `0013` chưa chạy. Do hướng dẫn cấp workspace, chỉ chạy test/kiểm tra khi được yêu cầu; tới nay chưa chạy bất kỳ test/build/lint/migration nào.
+- Các migration đến `0016` chưa áp dụng vào DB đích. Migration/E2E và Dashboard build chưa chạy; targeted lint và một test unit đã chạy theo yêu cầu hoàn thiện.
 
 ### Còn thiếu để hoàn tất
 
-- Thêm mapping cột cấu hình cho import Google Sheets; hiện yêu cầu header dùng đúng tên cột API.
-- Thêm retry/delivery status cho cảnh báo incident thất bại; hiện mỗi lần tạo/mở lại incident chỉ gửi một lượt.
-- Thêm quản lý/upload/kiểm định mẫu hợp đồng và hoàn thiện lifecycle/preview; test in/không in lặp trên Windows thực.
-- Hoàn thiện M6 write/versioning cho mọi thao tác file, Office/PDF edit và OCR; kiểm tra whitelist/CDP trên máy HR.
-- Hoàn thiện M3/M4 LLM QA citations, semantic conflict, scope apply-both và thông báo người liên quan.
-- Hoàn thiện M10 confirmation payload/hash bền vững cho tool side-effect, FakeMcpServer và test bảo mật.
-- Bổ sung/đạt test, smoke tests đổi provider, migration DB trống, test scope/RBAC, queue concurrency, M5 bộ 30 email, path traversal, browser/MCP security, restore từ backup; sau đó mới đánh giá DoD.
+- Quản lý/upload/kiểm định mẫu hợp đồng và hoàn thiện lifecycle/preview; test in/không in lặp trên Windows thực.
+- Hoàn thiện M6 versioning chung cho mọi thao tác ghi file, XLSX editing và kiểm tra whitelist/CDP trên máy HR.
+- Hoàn thiện M3/M4 apply-both theo scope và thông báo người liên quan.
+- Chạy bộ test mới và các smoke test đổi provider, migration DB trống, scope/RBAC, queue concurrency, M5 bộ 30 email, path traversal, browser/MCP, restore từ backup; rồi mới đánh giá DoD.
 - Cấu hình bí mật/tài khoản Google, model local theo local-only policy, máy Windows/Desktop Agent, LibreOffice/Sumatra, Chrome CDP, máy in và MCP server thuộc môi trường đích; workspace không thể tự tạo các tài nguyên này.
 
 - M0 đã có khung nền: FastAPI, cấu hình, SQLAlchemy/Alembic, PostgreSQL, audit append-only, mã hóa trường và LLM Gateway.
