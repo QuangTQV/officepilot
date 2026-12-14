@@ -49,7 +49,7 @@ Mở `http://127.0.0.1:5173`. API chỉ nên bind `127.0.0.1`; không mở Dashb
 
 ## LLM Gateway
 
-Sửa `config/llm.yaml` để chọn provider cho từng profile. Chat và embedding hiện tham chiếu Azure qua biến môi trường; extraction vẫn dùng `fake` cho phát triển. Cấu hình profile được đọc lại khi file thay đổi. API key chỉ tham chiếu qua tên biến môi trường; không đặt bí mật trong YAML.
+Sửa `config/llm.yaml` để chọn provider cho từng profile. Chat và embedding hiện tham chiếu Azure qua biến môi trường; extraction vẫn dùng `fake` cho phát triển. `AZURE_OPENAI_ENDPOINT` nhận resource root cho API deployment cũ hoặc base `/openai/v1`/`/openai/v1/responses` cho Azure v1; v1 dùng route chung `/chat/completions` và deployment trong trường `model`. Cấu hình profile được đọc lại khi file thay đổi. API key chỉ tham chiếu qua tên biến môi trường; không đặt bí mật trong YAML.
 
 Profile dùng `data_policy: local_only` cho endpoint cục bộ. Với `SENSITIVE_DATA_LOCAL_ONLY=true`, request nhạy cảm bị chặn khỏi Azure; gateway chưa tự tải hoặc cấu hình model local.
 

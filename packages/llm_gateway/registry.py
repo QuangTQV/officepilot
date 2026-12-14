@@ -14,6 +14,18 @@ from packages.llm_gateway.providers.openai_compat import OpenAICompatProvider
 from packages.llm_gateway.types import ChatRequest, ChatResponse, ProviderUnavailable
 
 
+def _azure_v1_base(endpoint: str) -> str | None:
+    base = endpoint.rstrip("/")
+    for suffix in ("/responses", "/embeddings", "/chat/completions"):
+        if base.endswith(suffix):
+            candidate = base[: -len(suffix)]
+            if candidate.endswith("/openai/v1"):
+                return candidate
+    if base.endswith("/openai/v1"):
+        return base
+    return None
+
+
 class LLMGateway:
     def __init__(
         self, config_file: str = "config/llm.yaml", *, sensitive_data_local_only: bool = True
@@ -36,7 +48,7 @@ class LLMGateway:
         if not endpoint or not api_key or not deployment:
             raise ProviderUnavailable("Azure OpenAI embedding settings are incomplete")
         return AzureOpenAIEmbeddingProvider(
-            endpoint=endpoint,
+            endpoint=_azure_v1_base(endpoint) or endpoint.rstrip("/"),
             deployment=deployment,
             api_key=api_key,
             dimensions=int(config.get("dimensions", 1536)),
@@ -80,13 +92,19 @@ class LLMGateway:
                 endpoint = os.getenv(config.get("endpoint_env", "AZURE_OPENAI_ENDPOINT"), "")
                 if not endpoint:
                     raise ProviderUnavailable("Azure OpenAI endpoint is not configured")
-                base_url = f"{endpoint.rstrip('/')}/openai/deployments/{quote(model, safe='')}"
-                query_params = {
-                    "api-version": os.getenv(
-                        config.get("api_version_env", "AZURE_OPENAI_API_VERSION"),
-                        config.get("api_version", "2025-04-01-preview"),
-                    )
-                }
+                v1_base = _azure_v1_base(endpoint)
+                if v1_base:
+                    # Azure v1 uses the deployment name in `model` at the shared endpoint.
+                    base_url = v1_base
+                    query_params = {}
+                else:
+                    base_url = f"{endpoint.rstrip('/')}/openai/deployments/{quote(model, safe='')}"
+                    query_params = {
+                        "api-version": os.getenv(
+                            config.get("api_version_env", "AZURE_OPENAI_API_VERSION"),
+                            config.get("api_version", "2025-04-01-preview"),
+                        )
+                    }
             else:
                 base_url = config["base_url"]
                 query_params = config.get("query_params", {})
