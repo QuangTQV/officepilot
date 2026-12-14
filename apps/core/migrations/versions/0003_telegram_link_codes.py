@@ -48,7 +48,5 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.drop_index(
-        "ix_telegram_link_codes_employee_expires", table_name="telegram_link_codes"
-    )
+    op.drop_index("ix_telegram_link_codes_employee_expires", table_name="telegram_link_codes")
     op.drop_table("telegram_link_codes")

@@ -4,8 +4,8 @@ from sqlalchemy import func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from apps.core.app.config import get_settings
-from apps.core.app.models.jobs import Job
 from apps.core.app.models.hr import User
+from apps.core.app.models.jobs import Job
 from apps.core.app.schemas.jobs import (
     GatewayJobCancelResponse,
     GatewayJobCreate,
@@ -99,10 +99,7 @@ async def queue_position(session: AsyncSession, job: Job) -> int | None:
                     (Job.priority == job.priority)
                     & (
                         (Job.enqueued_at < job.enqueued_at)
-                        | (
-                            (Job.enqueued_at == job.enqueued_at)
-                            & (Job.id < job.id)
-                        )
+                        | ((Job.enqueued_at == job.enqueued_at) & (Job.id < job.id))
                     )
                 ),
             ),
@@ -143,9 +140,7 @@ async def get_user_job_status(
     )
     return GatewayJobStatusResponse(
         running=_serialize_job(running, None) if running else None,
-        queued=[
-            _serialize_job(job, await queue_position(session, job)) for job in queued_jobs
-        ],
+        queued=[_serialize_job(job, await queue_position(session, job)) for job in queued_jobs],
         recent=[
             _serialize_job(
                 job,

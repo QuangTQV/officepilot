@@ -21,6 +21,7 @@ from apps.core.app.models.hr import (
     EmployeeContract,
     EmployeeHistory,
     LeaveBalance,
+    LeaveRequest,
     TelegramLinkCode,
     User,
     UserScopeDepartment,
@@ -29,6 +30,7 @@ from apps.core.app.schemas.employee_details import (
     EmployeeCompensationResponse,
     EmployeeContractResponse,
     EmployeeLeaveBalanceResponse,
+    EmployeeLeaveRequestResponse,
     EmployeeTelegramStatusResponse,
 )
 from apps.core.app.schemas.employees import (
@@ -401,6 +403,42 @@ async def get_employee_leave_balances(
     ]
 
 
+@router.get("/{employee_id}/leave-requests", response_model=list[EmployeeLeaveRequestResponse])
+async def get_employee_leave_requests(
+    employee_id: uuid.UUID,
+    session: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> list[EmployeeLeaveRequestResponse]:
+    employee = await _employee_in_scope(session, user, employee_id, "hr.leave.read")
+    requests = list(
+        (
+            await session.scalars(
+                select(LeaveRequest)
+                .where(LeaveRequest.employee_id == employee.id)
+                .order_by(LeaveRequest.start_date.desc(), LeaveRequest.id)
+                .limit(200)
+            )
+        ).all()
+    )
+    await _audit_detail_read(session, user, employee, "employee_leave_requests_read", len(requests))
+    await session.commit()
+    return [
+        EmployeeLeaveRequestResponse(
+            id=request.id,
+            start_date=request.start_date,
+            end_date=request.end_date,
+            start_session=request.start_session,
+            end_session=request.end_session,
+            days=request.days,
+            reason=request.reason,
+            status=request.status,
+            created_by=request.created_by,
+            notified_at=request.notified_at,
+        )
+        for request in requests
+    ]
+
+
 @router.get("/{employee_id}/compensation", response_model=list[EmployeeCompensationResponse])
 async def get_employee_compensation(
     employee_id: uuid.UUID,
@@ -768,7 +806,7 @@ def _normalize_email(value: str | None) -> str | None:
 
 
 def _history_value(value: object) -> str | None:
-    if isinstance(value, (date, datetime)):
+    if isinstance(value, date | datetime):
         return value.isoformat()
     if value is None:
         return None

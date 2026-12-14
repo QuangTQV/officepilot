@@ -5,7 +5,13 @@ import re
 import discord
 import httpx
 
-from apps.telegram_gateway.job_api import confirm_latest_browser_action, confirm_browser_action, format_job_status, post_document_upload, post_job_api
+from apps.telegram_gateway.job_api import (
+    confirm_browser_action,
+    confirm_latest_browser_action,
+    format_job_status,
+    post_document_upload,
+    post_job_api,
+)
 from apps.telegram_gateway.rate_limit import allow_message
 
 logger = logging.getLogger(__name__)
@@ -35,9 +41,7 @@ def build_discord_client(bot_name: str) -> discord.Client:
                 )
         except httpx.HTTPError:
             logger.warning("Discord link request could not reach Core API")
-            await message.channel.send(
-                "Chưa kết nối được hệ thống nhân sự. Vui lòng thử lại sau."
-            )
+            await message.channel.send("Chưa kết nối được hệ thống nhân sự. Vui lòng thử lại sau.")
             return
 
         if response.is_success:
@@ -57,9 +61,7 @@ def build_discord_client(bot_name: str) -> discord.Client:
         if message.author.bot or not isinstance(message.channel, discord.DMChannel):
             return
         if not allow_message("discord", message.author.id):
-            await message.channel.send(
-                "Bạn gửi tin quá nhanh. Vui lòng chờ một phút rồi thử lại."
-            )
+            await message.channel.send("Bạn gửi tin quá nhanh. Vui lòng chờ một phút rồi thử lại.")
             return
 
         text = message.content.strip()
@@ -87,12 +89,16 @@ def build_discord_client(bot_name: str) -> discord.Client:
                 },
             )
             if response is None or not response.is_success:
-                await message.channel.send("Chưa lấy được trạng thái yêu cầu. Vui lòng thử lại sau.")
+                await message.channel.send(
+                    "Chưa lấy được trạng thái yêu cầu. Vui lòng thử lại sau."
+                )
             else:
                 await message.channel.send(format_job_status(response.json()))
         elif command.startswith("!confirm"):
             parts = text.split()
-            if len(parts) > 2 or (len(parts) == 2 and not re.fullmatch(r"[A-HJ-NP-Z2-9]{8}", parts[1], re.IGNORECASE)):
+            if len(parts) > 2 or (
+                len(parts) == 2 and not re.fullmatch(r"[A-HJ-NP-Z2-9]{8}", parts[1], re.IGNORECASE)
+            ):
                 await message.channel.send("Gửi !confirm để xác nhận thao tác đang chờ.")
                 return
             if len(parts) == 2:
@@ -100,9 +106,14 @@ def build_discord_client(bot_name: str) -> discord.Client:
             else:
                 response = await confirm_latest_browser_action("discord", message.author.id)
             if response is None or not response.is_success:
-                await message.channel.send("Không có thao tác chờ xác nhận hoặc thao tác không thực hiện được.")
+                await message.channel.send(
+                    "Không có thao tác chờ xác nhận hoặc thao tác không thực hiện được."
+                )
             else:
-                await message.channel.send(f"Đã thực hiện thao tác đã xác nhận trên {response.json().get('title', 'website')}.")
+                await message.channel.send(
+                    "Đã thực hiện thao tác đã xác nhận trên "
+                    f"{response.json().get('title', 'website')}."
+                )
         elif command == "!cancel":
             response = await post_job_api(
                 "/jobs/cancel",
@@ -159,7 +170,9 @@ def build_discord_client(bot_name: str) -> discord.Client:
                 },
             )
             if response is None:
-                await message.channel.send("Chưa gửi được yêu cầu vào hàng đợi. Vui lòng thử lại sau.")
+                await message.channel.send(
+                    "Chưa gửi được yêu cầu vào hàng đợi. Vui lòng thử lại sau."
+                )
             elif response.status_code == 429:
                 await message.channel.send(
                     "Bạn đang có ba yêu cầu chờ xử lý. Hãy đợi một yêu cầu hoàn tất rồi thử lại."
@@ -185,9 +198,7 @@ async def _authorize_message(
     token = os.getenv("INTERNAL_TOKEN", "")
     if not token:
         logger.error("Discord identity endpoint is not configured")
-        await message.channel.send(
-            "Dịch vụ chưa được cấu hình. Vui lòng báo quản trị viên."
-        )
+        await message.channel.send("Dịch vụ chưa được cấu hình. Vui lòng báo quản trị viên.")
         return False
     try:
         async with httpx.AsyncClient(timeout=10) as http:
@@ -202,9 +213,7 @@ async def _authorize_message(
             )
     except httpx.HTTPError:
         logger.warning("Discord identity request could not reach Core API")
-        await message.channel.send(
-            "Chưa kết nối được hệ thống nhân sự. Vui lòng thử lại sau."
-        )
+        await message.channel.send("Chưa kết nối được hệ thống nhân sự. Vui lòng thử lại sau.")
         return False
 
     if not response.is_success:

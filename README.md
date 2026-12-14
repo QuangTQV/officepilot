@@ -73,3 +73,7 @@ python scripts/check_provider_boundaries.py
 
 Không commit `.env`, token, khóa mã hóa hoặc dữ liệu nhân sự. Xem [docs/ASSUMPTIONS.md](docs/ASSUMPTIONS.md) để biết phạm vi hiện tại.
 
+
+## Gmail watcher (thư cần HR xác minh)
+
+Watcher đọc query/label được cấu hình trong `GMAIL_QUERY` (mặc định `label:HR-AI is:unread`), cần `GOOGLE_OAUTH_CLIENT_FILE`, `GOOGLE_OAUTH_TOKEN_FILE` và `FIELD_ENCRYPTION_KEY`. Khởi chạy bằng `python -m apps.workers.gmail_watcher`. Mặc định thư nghỉ vào hàng HR xác minh. HR có thể mở email, nhập mã nhân viên và ngày đã đối chiếu, rồi chọn **Xác minh & tạo đơn nghỉ**; hệ thống kiểm tra nhân viên active, số dư, trùng ngày và tạo đơn approved trong cùng transaction. Chỉ bật tự duyệt bằng `GMAIL_LEAVE_AUTO_APPROVE_ENABLED=true` kèm `GMAIL_LEAVE_AUTO_APPROVE_MAX_DAYS` để watcher duyệt email có cấu trúc rõ (mã nhân viên và đúng hai ngày), nhân viên active, đủ phép và không trùng kỳ. Email mơ hồ vẫn cần HR; luồng này không dùng LLM để đoán dữ liệu. Số ngày tính theo thứ Hai–Thứ Sáu, chưa trừ ngày lễ.

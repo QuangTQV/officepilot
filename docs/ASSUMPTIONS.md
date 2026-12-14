@@ -1,6 +1,6 @@
 # Giả định đang dùng
 
-- Nền M0 và phần lõi M1 đã được triển khai. M2 có liên kết Telegram/Discord, kiểm tra identity, tiếp nhận và quản lý job queue. Worker, Agent Runtime/ToolRunner, notifier và HR tools chưa triển khai; job chưa được thực thi. Chưa chạy build/test/migration trong các phiên triển khai gần đây. M3–M10 chưa triển khai.
+- M0/M1 đã có nền Core, DB/migration, RBAC và Dashboard. M2 có Telegram/Discord, queue worker và một nhóm HR read tools; còn thiếu xử lý đầy đủ use case và notifier/khôi phục bền vững. M3 có ingest/search tài liệu và UI duyệt; M5 có Gmail watcher, hàng xác minh và tạo/tự duyệt đơn nghỉ có điều kiện. M4, M6–M10 còn nhiều phần thiếu. Các thay đổi gần đây chưa được kiểm thử, build hoặc chạy migration.
 - Môi trường mục tiêu theo đặc tả là Python 3.12 và PostgreSQL 16 + pgvector. Gateway giữ `fake` cho extraction/test; profile chat và embedding hiện cấu hình Azure trong `config/llm.yaml`.
 - `FIELD_ENCRYPTION_KEY` dùng định dạng Fernet chuẩn do `cryptography` hỗ trợ. Tạo key bằng `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` và lưu ngoài repo.
 - API `/health` chỉ kiểm tra tiến trình; `/ready` kiểm tra kết nối PostgreSQL.
@@ -16,6 +16,8 @@
 
 - M1 hiện có đăng nhập, khóa sau 5 lần sai trong 15 phút, phiên 30 phút không hoạt động, hồ sơ nhân viên/phòng ban, lịch sử hồ sơ, tab đọc hợp đồng/phép/lương/trạng thái Telegram/Discord, vai trò/quyền, override và scope phòng ban. Tài khoản Superadmin đầu tiên được tạo tương tác bằng script CLI; không có mật khẩu mặc định. Các thay đổi và giá trị khởi tạo hồ sơ được ghi vào `employee_history`; CCCD được che trong lịch sử. Tab đọc hợp đồng/phép/lương cần dữ liệu được nạp riêng. Chưa chạy kiểm tra/build.
 
-- M3 đang có ingest plain-text nội bộ và tìm kiếm lexical/vector cho tài liệu chính sách. File TXT/MD/DOCX/PDF có thể được nạp qua Telegram/Discord DM bằng internal upload API; ingest chặn một số pattern PII cơ bản, cần detector đầy đủ và kiểm duyệt trước production.
+- M3 đang có ingest plain-text/file nội bộ, reviewer chuyển status pending sang active và tìm kiếm lexical/vector cho tài liệu chính sách. File TXT/MD/DOCX/PDF có thể được nạp qua Telegram/Discord DM bằng internal upload API; ingest chặn một số pattern PII cơ bản, cần detector đầy đủ và kiểm duyệt trước production.
 
 - Web search dùng SearXNG tự host khi `SEARCH_PROVIDER=searxng`; mặc định tắt. Chrome CDP dùng whitelist domain rỗng mặc định; đọc tự động, fill/select ở chế độ draft; click/press/submit cần xác nhận bằng `/confirm` hoặc `!confirm`. Pending confirmation lưu RAM Desktop Agent và mất khi restart.
+
+- Gmail auto-approval được thêm dưới dạng opt-in, mặc định tắt và chỉ xử lý yêu cầu có mã nhân viên/ngày rõ, max-days cấu hình, nhân viên active, người gửi khớp email đã đăng ký, xác thực DMARC hoặc SPF+DKIM đạt, đủ số dư và không overlap. Email không khớp rule chuyển HR xác minh. Email lặp cùng nhân viên/ngày trong 7 ngày hoặc cùng thread bị đánh dấu duplicate. Email sửa/hủy chuyển hàng HR; HR có thể hủy đơn khi mã nhân viên và khoảng nghỉ khớp chính xác đúng một đơn approved, hệ thống hoàn số dư. Thay đổi ngày/nghỉ thay thế chưa được hỗ trợ. HR cũng có thể xác minh thủ công rồi tạo đơn approved từ Dashboard sau khi nhập mã/ngày; API lặp lại các kiểm tra số dư/trùng ngày trong transaction. Ngày tính theo thứ Hai–thứ Sáu; chưa có lịch ngày lễ/cấu hình lịch làm việc.

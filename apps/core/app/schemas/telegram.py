@@ -27,9 +27,7 @@ class TelegramIdentityRequest(BaseModel):
 
     @model_validator(mode="after")
     def require_platform_user_id(self) -> "TelegramIdentityRequest":
-        platform_id = (
-            self.telegram_user_id if self.platform == "telegram" else self.discord_user_id
-        )
+        platform_id = self.telegram_user_id if self.platform == "telegram" else self.discord_user_id
         if platform_id is None:
             raise ValueError(f"{self.platform}_user_id is required")
         return self

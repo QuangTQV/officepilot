@@ -18,7 +18,12 @@ def upgrade() -> None:
     op.create_table(
         "leave_requests",
         sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True),
-        sa.Column("employee_id", postgresql.UUID(as_uuid=True), sa.ForeignKey("employees.id", ondelete="CASCADE"), nullable=False),
+        sa.Column(
+            "employee_id",
+            postgresql.UUID(as_uuid=True),
+            sa.ForeignKey("employees.id", ondelete="CASCADE"),
+            nullable=False,
+        ),
         sa.Column("start_date", sa.Date(), nullable=False),
         sa.Column("end_date", sa.Date(), nullable=False),
         sa.Column("start_session", sa.String(10), nullable=False),
@@ -27,15 +32,30 @@ def upgrade() -> None:
         sa.Column("reason", sa.Text()),
         sa.Column("status", sa.String(20), nullable=False),
         sa.Column("source_email_id", postgresql.UUID(as_uuid=True)),
-        sa.Column("supersedes_id", postgresql.UUID(as_uuid=True), sa.ForeignKey("leave_requests.id", ondelete="SET NULL")),
+        sa.Column(
+            "supersedes_id",
+            postgresql.UUID(as_uuid=True),
+            sa.ForeignKey("leave_requests.id", ondelete="SET NULL"),
+        ),
         sa.Column("created_by", sa.String(120), nullable=False),
         sa.Column("notified_at", sa.DateTime(timezone=True)),
-        sa.CheckConstraint("start_session IN ('full', 'am', 'pm')", name="ck_leave_requests_valid_start_session"),
-        sa.CheckConstraint("end_session IN ('full', 'am', 'pm')", name="ck_leave_requests_valid_end_session"),
-        sa.CheckConstraint("status IN ('approved', 'cancelled', 'superseded')", name="ck_leave_requests_valid_status"),
+        sa.CheckConstraint(
+            "start_session IN ('full', 'am', 'pm')", name="ck_leave_requests_valid_start_session"
+        ),
+        sa.CheckConstraint(
+            "end_session IN ('full', 'am', 'pm')", name="ck_leave_requests_valid_end_session"
+        ),
+        sa.CheckConstraint(
+            "status IN ('approved', 'cancelled', 'superseded')",
+            name="ck_leave_requests_valid_status",
+        ),
         sa.CheckConstraint("end_date >= start_date", name="ck_leave_requests_valid_date_range"),
     )
-    op.create_index("ix_leave_requests_employee_dates", "leave_requests", ["employee_id", "start_date", "end_date"])
+    op.create_index(
+        "ix_leave_requests_employee_dates",
+        "leave_requests",
+        ["employee_id", "start_date", "end_date"],
+    )
 
 
 def downgrade() -> None:

@@ -25,7 +25,8 @@ class Job(Base):
     __tablename__ = "jobs"
     __table_args__ = (
         CheckConstraint(
-            "status IN ('queued', 'running', 'awaiting_confirmation', 'succeeded', 'failed', 'cancelled')",
+            "status IN ('queued', 'running', 'awaiting_confirmation', "
+            "'succeeded', 'failed', 'cancelled')",
             name="valid_status",
         ),
         CheckConstraint("platform IN ('telegram', 'discord')", name="valid_platform"),

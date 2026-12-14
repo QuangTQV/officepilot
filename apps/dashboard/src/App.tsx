@@ -35,6 +35,7 @@ type EmployeeContract = {
   end_date: string | null; position: string | null; status: string; has_file: boolean;
 };
 type LeaveBalance = { year: number; entitled_days: number; used_days: number; remaining_days: number };
+type LeaveRequestRecord = { id: string; start_date: string; end_date: string; start_session: string; end_session: string; days: number; reason: string | null; status: string; created_by: string; notified_at: string | null };
 type Compensation = {
   id: string; base_salary: string; allowances: Record<string, string>; currency: string; effective_from: string;
 };
@@ -52,6 +53,9 @@ type UserRecord = {
 };
 type EffectivePermission = { permission_code: string; allowed: boolean; reason: string; effective_scope: string | null };
 type TelegramLinkCode = { code: string; expires_at: string };
+type VerificationRecord = { id: string; reason_code: string; subject: string; from_address: string; received_at: string; created_at: string };
+type VerificationDetail = { id: string; status: string; reason_code: string; subject: string; from_address: string; received_at: string; body_text: string };
+type DocumentRecord = { id: string; title: string; document_no: string | null; version: string | null; status: string; source_name: string; effective_from: string | null; effective_to: string | null; created_at: string };
 
 const emptyEmployee = {
   employee_code: "", full_name: "", dob: "", gender: "", work_email: "",
@@ -99,6 +103,7 @@ export default function App() {
   const [employeeHistory, setEmployeeHistory] = useState<EmployeeHistory[]>([]);
   const [employeeContracts, setEmployeeContracts] = useState<EmployeeContract[]>([]);
   const [leaveBalances, setLeaveBalances] = useState<LeaveBalance[]>([]);
+  const [employeeLeaveRequests, setEmployeeLeaveRequests] = useState<LeaveRequestRecord[]>([]);
   const [compensations, setCompensations] = useState<Compensation[]>([]);
   const [telegramLinked, setTelegramLinked] = useState<boolean | null>(null);
   const [telegramLinkCode, setTelegramLinkCode] = useState<TelegramLinkCode | null>(null);
@@ -106,6 +111,11 @@ export default function App() {
   const [discordLinkCode, setDiscordLinkCode] = useState<TelegramLinkCode | null>(null);
   const [scopeUserId, setScopeUserId] = useState("");
   const [scopeDepartmentIds, setScopeDepartmentIds] = useState<string[]>([]);
+  const [documents, setDocuments] = useState<DocumentRecord[]>([]);
+  const [documentPreview, setDocumentPreview] = useState<{ title: string; content: string } | null>(null);
+  const [verificationItems, setVerificationItems] = useState<VerificationRecord[]>([]);
+  const [verificationDetail, setVerificationDetail] = useState<VerificationDetail | null>(null);
+  const [verificationLeave, setVerificationLeave] = useState({ employee_code: "", start_date: "", end_date: "" });
 
   const api = useCallback(async <T,>(path: string, init: RequestInit = {}): Promise<T> => {
     const headers = new Headers(init.headers);
@@ -169,6 +179,50 @@ export default function App() {
   }, [user, loadEmployees]);
 
   useEffect(() => {
+    if (!user || tab !== "documents") return;
+    api<DocumentRecord[]>("/documents?status=pending")
+      .then(setDocuments)
+      .catch((cause: unknown) => setError(message(cause)));
+  }, [api, tab, user]);
+
+  useEffect(() => {
+    if (!user || tab !== "verification") return;
+    api<VerificationRecord[]>("/verification-items")
+      .then(setVerificationItems)
+      .catch((cause: unknown) => setError(message(cause)));
+  }, [api, tab, user]);
+
+  async function resolveVerification(itemId: string, status: "resolved" | "rejected", createLeaveRequest = false, cancelLeaveRequest = false) {
+    try {
+      await api(`/verification-items/${itemId}`, {
+        method: "PATCH",
+        body: JSON.stringify({ status, create_leave_request: createLeaveRequest,
+          cancel_leave_request: cancelLeaveRequest,
+          ...(createLeaveRequest || cancelLeaveRequest ? verificationLeave : {}) }),
+      });
+      setVerificationItems((items) => items.filter((item) => item.id !== itemId));
+      setVerificationDetail(null);
+      setVerificationLeave({ employee_code: "", start_date: "", end_date: "" });
+      setNotice(createLeaveRequest ? "Đã xác minh email và tạo đơn nghỉ đã duyệt, đồng thời cập nhật số dư phép." : cancelLeaveRequest ? "Đã hủy đơn nghỉ khớp email và hoàn số dư phép." : status === "resolved" ? "Đã đánh dấu email đã được HR xác minh." : "Đã đánh dấu email không hợp lệ.");
+    } catch (cause) {
+      setError(message(cause));
+    }
+  }
+
+  async function reviewDocument(documentId: string, status: "active" | "disputed") {
+    try {
+      await api(`/documents/${documentId}/review`, {
+        method: "PATCH",
+        body: JSON.stringify({ status }),
+      });
+      setDocuments((current) => current.filter((document) => document.id !== documentId));
+      setNotice(status === "active" ? "Đã duyệt tài liệu." : "Đã đánh dấu tài liệu cần xem.");
+    } catch (cause) {
+      setError(message(cause));
+    }
+  }
+
+  useEffect(() => {
     if (!selectedRole) return;
     api<RoleGrant[]>(`/roles/${selectedRole}/permissions`)
       .then(setGrants)
@@ -193,7 +247,7 @@ export default function App() {
     try { await api('/auth/logout', { method: "POST" }); } catch { /* expired session is already logged out */ }
     setUser(null); setCsrf(""); setEmployees([]); setEmployeeTotal(0); setDepartments([]);
     setRoles([]); setPermissions([]); setUsers([]); setGrants([]); setEffectivePermissions([]);
-    setDetailEmployee(null); setEmployeeHistory([]); setEmployeeContracts([]); setLeaveBalances([]);
+    setDetailEmployee(null); setEmployeeHistory([]); setEmployeeContracts([]); setLeaveBalances([]); setEmployeeLeaveRequests([]);
     setCompensations([]); setTelegramLinked(null); setScopeUserId(""); setScopeDepartmentIds([]);
   }
 
@@ -344,7 +398,7 @@ export default function App() {
       const detail = await api<EmployeeDetail>(`/employees/${employee.id}`);
       setDetailEmployee(detail);
       setDetailTab("info");
-      setEmployeeHistory([]); setEmployeeContracts([]); setLeaveBalances([]);
+      setEmployeeHistory([]); setEmployeeContracts([]); setLeaveBalances([]); setEmployeeLeaveRequests([]);
       setCompensations([]); setTelegramLinked(null); setTelegramLinkCode(null);
       setDiscordLinked(null); setDiscordLinkCode(null);
     } catch (cause) { setError(message(cause)); }
@@ -361,7 +415,12 @@ export default function App() {
       } else if (tabName === "contracts") {
         setEmployeeContracts(await api<EmployeeContract[]>(`/employees/${detailEmployee.id}/contracts`));
       } else if (tabName === "leave") {
-        setLeaveBalances(await api<LeaveBalance[]>(`/employees/${detailEmployee.id}/leave-balances`));
+        const [balances, requests] = await Promise.all([
+          api<LeaveBalance[]>(`/employees/${detailEmployee.id}/leave-balances`),
+          api<LeaveRequestRecord[]>(`/employees/${detailEmployee.id}/leave-requests`),
+        ]);
+        setLeaveBalances(balances);
+        setEmployeeLeaveRequests(requests);
       } else if (tabName === "salary") {
         setCompensations(await api<Compensation[]>(`/employees/${detailEmployee.id}/compensation`));
       } else if (tabName === "telegram") {
@@ -459,16 +518,17 @@ export default function App() {
       <button className={tab === "employees" ? "nav active" : "nav"} onClick={() => setTab("employees")}>◫ <span>Nhân viên</span></button>
       {user.role === "superadmin" && <button className={tab === "access" ? "nav active" : "nav"} onClick={() => setTab("access")}>⌘ <span>Vai trò & quyền</span></button>}
       <button className={tab === "departments" ? "nav active" : "nav"} onClick={() => setTab("departments")}>▦ <span>Phòng ban</span></button>
+      {["ceo", "deputy_director"].includes(user.role ?? "") && <button className={tab === "documents" ? "nav active" : "nav"} onClick={() => setTab("documents")}>▤ <span>Duyệt tài liệu</span></button>}
+      {["superadmin", "hr"].includes(user.role ?? "") && <button className={tab === "verification" ? "nav active" : "nav"} onClick={() => setTab("verification")}>✉ <span>Xác minh email</span></button>}
       <div className="sidebar-foot"><span className="avatar">{user.username.slice(0, 1).toUpperCase()}</span><div className="user-meta"><strong>{user.username}</strong><small>{user.role ?? "Quản trị"}</small></div><button className="icon-button" title="Đăng xuất" onClick={logout}>↗</button></div>
     </aside>
     <main className="main">
-      <header className="topbar"><div><p className="eyebrow">HR CORE / LOCAL DASHBOARD</p><h1>{tab === "employees" ? "Hồ sơ nhân viên" : tab === "access" ? "Vai trò & quyền" : "Phòng ban"}</h1></div><div className="topbar-right"><span className="local-pill"><i /> Chạy cục bộ</span><span className="today">{new Intl.DateTimeFormat("vi-VN", { dateStyle: "medium" }).format(new Date())}</span></div></header>
+      <header className="topbar"><div><p className="eyebrow">HR CORE / LOCAL DASHBOARD</p><h1>{tab === "employees" ? "Hồ sơ nhân viên" : tab === "access" ? "Vai trò & quyền" : tab === "documents" ? "Duyệt tài liệu" : tab === "verification" ? "Xác minh email" : "Phòng ban"}</h1></div><div className="topbar-right"><span className="local-pill"><i /> Chạy cục bộ</span><span className="today">{new Intl.DateTimeFormat("vi-VN", { dateStyle: "medium" }).format(new Date())}</span></div></header>
       {(error || notice) && <div className={error ? "flash error" : "flash success"}>{error || notice}<button onClick={() => { setError(""); setNotice(""); }}>×</button></div>}
       {tab === "employees" && <section>
         <div className="stats-row"><article className="stat-card"><span>Tổng nhân viên</span><strong>{employeeTotal}</strong><small>Hồ sơ trong hệ thống</small></article><article className="stat-card"><span>Đang làm việc</span><strong>{employees.filter((e) => e.status === "active").length}</strong><small>Trong trang hiện tại</small></article><article className="stat-card"><span>Phòng ban</span><strong>{departments.length}</strong><small>Đơn vị đã thiết lập</small></article></div>
         <div className="panel"><div className="panel-head"><div><h2>Danh sách nhân viên</h2><p className="muted">Tìm kiếm và cập nhật hồ sơ nhân sự</p></div>{canWriteEmployees && <button className="primary" onClick={() => { setEditingId(null); setEmployeeForm(emptyEmployee); setShowEmployeeForm(true); }}>＋ Thêm nhân viên</button>}</div>
           <div className="filters"><input placeholder="Tìm theo tên, mã nhân viên…" value={search} onChange={(e) => { setSearch(e.target.value); setEmployeePage(1); }} /><select aria-label="Lọc phòng ban" value={departmentFilter} onChange={(e) => { setDepartmentFilter(e.target.value); setEmployeePage(1); }}><option value="">Tất cả phòng ban</option>{departments.map((department) => <option key={department.id} value={department.id}>{department.name}</option>)}</select><select aria-label="Lọc trạng thái" value={statusFilter} onChange={(e) => { setStatusFilter(e.target.value); setEmployeePage(1); }}><option value="">Mọi trạng thái</option><option value="active">Đang làm việc</option><option value="on_leave">Đang nghỉ</option><option value="terminated">Đã nghỉ việc</option></select><span>{employeeTotal} kết quả</span></div>
-          {detailEmployee && <div className="history-panel"><div className="panel-head"><div><h2>{detailEmployee.full_name}</h2><p className="muted">{detailEmployee.employee_code} · Chi tiết hồ sơ</p></div><button className="secondary" onClick={() => setDetailEmployee(null)}>Đóng</button></div><div className="detail-tabs">{[["info", "Thông tin"], ["contracts", "Hợp đồng"], ["leave", "Phép"], ["salary", "Lương"], ["telegram", "Kênh chat"], ["history", "Lịch sử"]].map(([key, label]) => <button key={key} className={detailTab === key ? "active" : ""} onClick={() => selectEmployeeDetailTab(key)}>{label}</button>)}</div>{detailTab === "info" && <div className="detail-fields">{[["Mã nhân viên", detailEmployee.employee_code], ["Họ và tên", detailEmployee.full_name], ["Ngày sinh", formatDate(detailEmployee.dob)], ["Giới tính", detailEmployee.gender], ["Email công việc", detailEmployee.work_email], ["Email cá nhân", detailEmployee.personal_email], ["Điện thoại", detailEmployee.phone], ["Phòng ban", departments.find((item) => item.id === detailEmployee.department_id)?.name], ["Chức danh", detailEmployee.position], ["Ngày vào làm", formatDate(detailEmployee.hire_date)], ["Ngày nghỉ", formatDate(detailEmployee.termination_date)], ["CCCD", detailEmployee.national_id], ["Địa chỉ", detailEmployee.address], ["Ghi chú", detailEmployee.notes]].map(([label, value]) => <div key={label}><small>{label}</small><strong>{value || "—"}</strong></div>)}</div>}{detailTab === "contracts" && <div className="table-wrap"><table><thead><tr><th>SỐ HỢP ĐỒNG</th><th>LOẠI</th><th>THỜI HẠN</th><th>CHỨC DANH</th><th>TRẠNG THÁI</th><th>TỆP</th></tr></thead><tbody>{employeeContracts.map((item) => <tr key={item.id}><td>{item.contract_no}</td><td>{item.contract_type}</td><td>{formatDate(item.start_date)} – {formatDate(item.end_date)}</td><td>{item.position ?? "—"}</td><td>{item.status}</td><td>{item.has_file ? "Có" : "Không"}</td></tr>)}{!employeeContracts.length && <tr><td colSpan={6} className="empty">Chưa có dữ liệu hợp đồng.</td></tr>}</tbody></table></div>}{detailTab === "leave" && <div className="table-wrap"><table><thead><tr><th>NĂM</th><th>ĐƯỢC HƯỞNG</th><th>ĐÃ DÙNG</th><th>CÒN LẠI</th></tr></thead><tbody>{leaveBalances.map((item) => <tr key={item.year}><td>{item.year}</td><td>{item.entitled_days}</td><td>{item.used_days}</td><td>{item.remaining_days}</td></tr>)}{!leaveBalances.length && <tr><td colSpan={4} className="empty">Chưa có dữ liệu phép.</td></tr>}</tbody></table></div>}{detailTab === "salary" && <div className="table-wrap"><table><thead><tr><th>HIỆU LỰC TỪ</th><th>LƯƠNG CƠ BẢN</th><th>PHỤ CẤP</th><th>TIỀN TỆ</th></tr></thead><tbody>{compensations.map((item) => <tr key={item.id}><td>{formatDate(item.effective_from)}</td><td>{formatMoney(item.base_salary, item.currency)}</td><td>{Object.entries(item.allowances).map(([name, amount]) => `${name}: ${formatMoney(amount, item.currency)}`).join(" · ") || "—"}</td><td>{item.currency}</td></tr>)}{!compensations.length && <tr><td colSpan={4} className="empty">Chưa có dữ liệu lương hoặc bạn chưa được cấp quyền.</td></tr>}</tbody></table></div>}{detailTab === "telegram" && <div className="detail-status"><h3>Telegram</h3><p>{telegramLinked === null ? "Đang tải…" : telegramLinked ? "Đã liên kết Telegram" : "Chưa liên kết Telegram"}</p>{user.role === "superadmin" && <div className="button-row"><button className="primary" onClick={createTelegramLinkCode}>Tạo mã Telegram</button>{telegramLinked && <button className="secondary" onClick={unlinkTelegram}>Gỡ liên kết</button>}</div>}{telegramLinkCode && <div className="link-code"><strong>{telegramLinkCode.code}</strong><span>Hết hạn: {formatTimestamp(telegramLinkCode.expires_at)}</span><p>Nhân viên gửi mã này trong chat riêng bằng lệnh <code>/link {telegramLinkCode.code}</code>.</p></div>}<h3 className="channel-heading">Discord</h3><p>{discordLinked === null ? "Đang tải…" : discordLinked ? "Đã liên kết Discord" : "Chưa liên kết Discord"}</p>{user.role === "superadmin" && <div className="button-row"><button className="primary" onClick={createDiscordLinkCode}>Tạo mã Discord</button>{discordLinked && <button className="secondary" onClick={unlinkDiscord}>Gỡ liên kết</button>}</div>}{discordLinkCode && <div className="link-code"><strong>{discordLinkCode.code}</strong><span>Hết hạn: {formatTimestamp(discordLinkCode.expires_at)}</span><p>Nhân viên gửi mã này trong Discord Direct Message bằng <code>/link {discordLinkCode.code}</code>.</p></div>}</div>}{detailTab === "history" && <div className="table-wrap"><table><thead><tr><th>THỜI ĐIỂM</th><th>TRƯỜNG</th><th>GIÁ TRỊ CŨ</th><th>GIÁ TRỊ MỚI</th><th>NGƯỜI SỬA</th></tr></thead><tbody>{employeeHistory.map((item, index) => <tr key={`${item.changed_at}-${item.field_name}-${index}`}><td>{formatTimestamp(item.changed_at)}</td><td>{item.field_name}</td><td>{item.old_value ?? "—"}</td><td>{item.new_value ?? "—"}</td><td>{item.changed_by_username ?? item.changed_by}</td></tr>)}{!employeeHistory.length && <tr><td colSpan={5} className="empty">Chưa có thay đổi được ghi nhận.</td></tr>}</tbody></table></div>}</div>}
           <div className="table-wrap"><table><thead><tr><th>NHÂN VIÊN</th><th>PHÒNG BAN</th><th>CHỨC DANH</th><th>NGÀY VÀO LÀM</th><th>TRẠNG THÁI</th><th></th></tr></thead><tbody>
             {employees.map((employee) => <tr key={employee.id}><td><div className="employee-cell"><span className="avatar pale">{employee.full_name.slice(0, 1).toUpperCase()}</span><div><strong>{employee.full_name}</strong><small>{employee.employee_code} · {employee.work_email ?? "Chưa có email"}</small></div></div></td><td>{departments.find((d) => d.id === employee.department_id)?.name ?? "—"}</td><td>{employee.position ?? "—"}</td><td>{formatDate(employee.hire_date)}</td><td><span className={`status ${employee.status}`}>{statusLabel(employee.status)}</span></td><td className="actions"><button onClick={() => openEmployeeDetails(employee)}>Chi tiết</button>{canWriteEmployees && <><button onClick={() => editEmployee(employee)}>Sửa</button>{employee.status !== "terminated" && <button className="danger-link" onClick={() => terminateEmployee(employee)}>Nghỉ việc</button>}</>}</td></tr>)}
             {!employees.length && <tr><td colSpan={6} className="empty">Chưa có hồ sơ phù hợp.</td></tr>}
@@ -503,6 +563,26 @@ export default function App() {
           <button className="secondary" onClick={loadEffectivePermissions} disabled={!overrideUserId}>Xem quyền hiệu lực</button>
           {effectivePermissions.length > 0 && <div className="table-wrap"><table><thead><tr><th>QUYỀN</th><th>KẾT QUẢ</th><th>LÝ DO</th><th>SCOPE</th></tr></thead><tbody>{effectivePermissions.map((item) => <tr key={item.permission_code}><td>{item.permission_code}</td><td>{item.allowed ? "Cho phép" : "Từ chối"}</td><td>{item.reason}</td><td>{item.effective_scope ?? "—"}</td></tr>)}</tbody></table></div>}
         </div>
+      </section>}
+      {tab === "documents" && <section className="panel">
+        <div className="panel-head">
+          <div><h2>Tài liệu chờ duyệt</h2><p className="muted">Chỉ tài liệu đã duyệt mới xuất hiện trong tra cứu HR.</p></div>
+          <button className="secondary" onClick={() => api<DocumentRecord[]>("/documents?status=pending").then(setDocuments).catch((cause: unknown) => setError(message(cause)))}>Làm mới</button>
+        </div>
+        {documentPreview && <div className="history-panel"><div className="panel-head"><h3>{documentPreview.title}</h3><button className="secondary" onClick={() => setDocumentPreview(null)}>Đóng</button></div><pre className="document-preview">{documentPreview.content}</pre></div>}
+        <div className="table-wrap"><table><thead><tr><th>TÀI LIỆU</th><th>NGUỒN</th><th>NGÀY TẢI</th><th>HIỆU LỰC</th><th>THAO TÁC</th></tr></thead>
+          <tbody>{documents.map((document) => <tr key={document.id}>
+            <td><strong>{document.title}</strong><small>{[document.document_no, document.version].filter(Boolean).join(" · ")}</small></td>
+            <td>{document.source_name}</td><td>{formatDate(document.created_at)}</td>
+            <td>{formatDate(document.effective_from)} – {formatDate(document.effective_to)}</td>
+            <td className="actions"><button onClick={() => api<{ title: string; content: string }>(`/documents/${document.id}`).then(setDocumentPreview).catch((cause: unknown) => setError(message(cause)))}>Xem</button><button onClick={() => reviewDocument(document.id, "active")}>Duyệt</button><button className="danger-link" onClick={() => reviewDocument(document.id, "disputed")}>Cần xem</button></td>
+          </tr>)}{!documents.length && <tr><td colSpan={5} className="empty">Không có tài liệu chờ duyệt.</td></tr>}</tbody>
+        </table></div>
+      </section>}
+      {tab === "verification" && <section className="panel">
+        <div className="panel-head"><div><h2>Email cần xác minh</h2><p className="muted">Email không đáp ứng điều kiện tự động sẽ chờ HR đối chiếu. HR xác nhận nội dung và dữ liệu nghỉ trước khi tạo đơn.</p></div></div>
+        {verificationDetail && <div className="history-panel"><div className="panel-head"><div><h3>{verificationDetail.subject}</h3><p className="muted">{verificationDetail.from_address} · {formatDate(verificationDetail.received_at)}</p></div><button className="secondary" onClick={() => setVerificationDetail(null)}>Đóng</button></div><pre className="document-preview">{verificationDetail.body_text}</pre><div className="form-grid"><label>Mã nhân viên<input value={verificationLeave.employee_code} onChange={(e) => setVerificationLeave({ ...verificationLeave, employee_code: e.target.value })} placeholder="VD: NV001" /></label><label>Từ ngày<input type="date" value={verificationLeave.start_date} onChange={(e) => setVerificationLeave({ ...verificationLeave, start_date: e.target.value })} /></label><label>Đến ngày<input type="date" value={verificationLeave.end_date} onChange={(e) => setVerificationLeave({ ...verificationLeave, end_date: e.target.value })} /></label></div><p className="muted">Tạo đơn sẽ duyệt ngay và trừ số dư theo ngày làm việc thứ Hai–Thứ Sáu. Hãy đối chiếu nội dung email trước khi xác nhận.</p><div className="button-row">{!new Set(["LEAVE_CANCELLATION_REQUIRES_HR", "LEAVE_CHANGE_REQUIRES_HR"]).has(verificationDetail.reason_code) && <button className="primary" disabled={!verificationLeave.employee_code || !verificationLeave.start_date || !verificationLeave.end_date} onClick={() => { if (window.confirm("Xác nhận tạo đơn nghỉ đã duyệt và cập nhật số dư phép cho nhân viên này?")) void resolveVerification(verificationDetail.id, "resolved", true); }}>Xác minh & tạo đơn nghỉ</button>}{verificationDetail.reason_code === "LEAVE_CANCELLATION_REQUIRES_HR" && <button className="danger-link" disabled={!verificationLeave.employee_code || !verificationLeave.start_date || !verificationLeave.end_date} onClick={() => { if (window.confirm("Xác nhận hủy đơn nghỉ khớp chính xác và hoàn số dư phép?")) void resolveVerification(verificationDetail.id, "resolved", false, true); }}>Xác minh & hủy đơn nghỉ</button>}<button className="secondary" onClick={() => resolveVerification(verificationDetail.id, "resolved")}>Đã xác minh, không tạo đơn</button><button className="danger-link" onClick={() => resolveVerification(verificationDetail.id, "rejected")}>Không hợp lệ</button></div></div>}
+        <div className="table-wrap"><table><thead><tr><th>TIÊU ĐỀ</th><th>NGƯỜI GỬI</th><th>LÝ DO</th><th>NHẬN LÚC</th><th></th></tr></thead><tbody>{verificationItems.map((item) => <tr key={item.id}><td>{item.subject}</td><td>{item.from_address}</td><td>{item.reason_code.replaceAll("_", " ").toLowerCase()}</td><td>{formatDate(item.received_at)}</td><td><button onClick={() => api<VerificationDetail>(`/verification-items/${item.id}`).then(setVerificationDetail).catch((cause: unknown) => setError(message(cause)))}>Mở</button></td></tr>)}{!verificationItems.length && <tr><td colSpan={5} className="empty">Không có email chờ xác minh.</td></tr>}</tbody></table></div>
       </section>}
       {tab === "departments" && <section className="panel"><div className="panel-head"><div><h2>Cơ cấu phòng ban</h2><p className="muted">Danh mục phòng ban dùng trong hồ sơ nhân viên</p></div></div>{canWriteEmployees && <form className="inline-form" onSubmit={addDepartment}><input placeholder="Tên phòng ban mới" value={newDepartment} onChange={(e) => setNewDepartment(e.target.value)} required /><button className="primary">Thêm phòng ban</button></form>}<div className="department-list">{departments.map((d) => <div key={d.id}><span className="department-icon">▦</span><strong>{d.name}</strong><code>{d.id}</code></div>)}{!departments.length && <p className="empty">Chưa có phòng ban.</p>}</div></section>}
     </main>

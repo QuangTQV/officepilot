@@ -45,7 +45,8 @@ def upgrade() -> None:
         sa.Column("attempts", sa.Integer(), nullable=False),
         sa.Column("cancel_requested", sa.Boolean(), nullable=False),
         sa.CheckConstraint(
-            "status IN ('queued', 'running', 'awaiting_confirmation', 'succeeded', 'failed', 'cancelled')",
+            "status IN ('queued', 'running', 'awaiting_confirmation', "
+            "'succeeded', 'failed', 'cancelled')",
             name="ck_jobs_valid_status",
         ),
         sa.CheckConstraint(
@@ -53,9 +54,7 @@ def upgrade() -> None:
             name="ck_jobs_valid_platform",
         ),
         sa.CheckConstraint("bot IN ('employee', 'executive')", name="ck_jobs_valid_bot"),
-        sa.UniqueConstraint(
-            "platform", "chat_id", "message_id", name="uq_jobs_source_message"
-        ),
+        sa.UniqueConstraint("platform", "chat_id", "message_id", name="uq_jobs_source_message"),
     )
     op.create_index(
         "ix_jobs_status_priority_enqueued",

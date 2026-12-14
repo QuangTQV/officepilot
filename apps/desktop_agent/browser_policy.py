@@ -1,4 +1,5 @@
 """Allowlist checks for browser actions; an empty allowlist disables browsing."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass

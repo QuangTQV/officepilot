@@ -181,9 +181,7 @@ async def _link_external_identity(
             ip_or_channel=f"{platform}_gateway",
         )
         await session.commit()
-        raise HTTPException(
-            status.HTTP_400_BAD_REQUEST, "Mã liên kết không hợp lệ hoặc đã hết hạn"
-        )
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Mã liên kết không hợp lệ hoặc đã hết hạn")
 
     employee = await session.get(Employee, link_code.employee_id)
     target_user = await session.scalar(

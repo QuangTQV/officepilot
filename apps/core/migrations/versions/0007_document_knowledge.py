@@ -28,20 +28,34 @@ def upgrade() -> None:
         sa.Column("source_name", sa.String(500), nullable=False),
         sa.Column("content_hash", sa.String(64), nullable=False),
         sa.Column("content_text", sa.Text(), nullable=False),
-        sa.Column("created_by", postgresql.UUID(as_uuid=True), sa.ForeignKey("users.id", ondelete="RESTRICT"), nullable=False),
-        sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        sa.Column(
+            "created_by",
+            postgresql.UUID(as_uuid=True),
+            sa.ForeignKey("users.id", ondelete="RESTRICT"),
+            nullable=False,
+        ),
+        sa.Column(
+            "created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
         sa.UniqueConstraint("content_hash", name="uq_documents_content_hash"),
     )
     op.create_table(
         "document_chunks",
         sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True),
-        sa.Column("document_id", postgresql.UUID(as_uuid=True), sa.ForeignKey("documents.id", ondelete="CASCADE"), nullable=False),
+        sa.Column(
+            "document_id",
+            postgresql.UUID(as_uuid=True),
+            sa.ForeignKey("documents.id", ondelete="CASCADE"),
+            nullable=False,
+        ),
         sa.Column("chunk_index", sa.Integer(), nullable=False),
         sa.Column("content", sa.Text(), nullable=False),
         sa.Column("embedding", postgresql.JSONB()),
         sa.Column("metadata_json", postgresql.JSONB(), nullable=False),
     )
-    op.create_index("ix_document_chunks_document", "document_chunks", ["document_id", "chunk_index"])
+    op.create_index(
+        "ix_document_chunks_document", "document_chunks", ["document_id", "chunk_index"]
+    )
 
 
 def downgrade() -> None:

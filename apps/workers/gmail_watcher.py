@@ -1,0 +1,342 @@
+"""Read Gmail messages and apply configured leave policy with HR verification fallback."""
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import logging
+import os
+import re
+from datetime import UTC, datetime, timedelta
+from email.utils import parseaddr, parsedate_to_datetime
+from pathlib import Path
+from typing import Any
+
+import httpx
+from dotenv import load_dotenv
+from sqlalchemy import and_, or_, select
+
+from apps.core.app.config import get_settings
+from apps.core.app.db import SessionLocal
+from apps.core.app.models.email import EmailMessage, VerificationItem
+from apps.core.app.models.hr import Employee, LeaveBalance, LeaveRequest
+from apps.core.app.security.crypto import encrypt_field
+from apps.core.app.services.audit import append_audit
+
+load_dotenv(override=False)
+logger = logging.getLogger("officepilot.gmail")
+GMAIL_API = "https://gmail.googleapis.com/gmail/v1"
+LEAVE_TERMS = ("xin nghỉ", "nghỉ phép", "nghỉ bệnh", "nghỉ việc", "nghỉ từ ngày")
+CHANGE_TERMS = ("đổi ngày", "điều chỉnh", "thay đổi", "dời ngày", "reschedule", "change my leave")
+CANCEL_TERMS = ("hủy nghỉ", "huỷ nghỉ", "hủy đơn", "huỷ đơn", "cancel leave", "cancel my leave")
+EMPLOYEE_CODE_PATTERN = re.compile(r"(?im)^\s*(?:mã nhân viên|employee(?:_code)?)\s*[:：]\s*([A-Z0-9_-]{2,40})\s*$")
+DATE_PATTERN = re.compile(r"\b(\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}/\d{4})\b")
+
+
+def _decode_body(data: str) -> str:
+    return base64.urlsafe_b64decode(data + "=" * (-len(data) % 4)).decode("utf-8", errors="replace")
+
+
+def _extract_text(payload: dict[str, Any]) -> str:
+    mime = payload.get("mimeType", "")
+    if mime == "text/plain" and payload.get("body", {}).get("data"):
+        return _decode_body(payload["body"]["data"])
+    parts = payload.get("parts", [])
+    return "\n".join(_extract_text(part) for part in parts if isinstance(part, dict))
+
+
+def _headers(payload: dict[str, Any]) -> dict[str, str]:
+    return {
+        str(item.get("name", "")).casefold(): str(item.get("value", ""))
+        for item in payload.get("headers", [])
+    }
+
+
+async def _access_token(http: httpx.AsyncClient) -> str:
+    token_path = Path(os.getenv("GOOGLE_OAUTH_TOKEN_FILE", ""))
+    client_path = Path(os.getenv("GOOGLE_OAUTH_CLIENT_FILE", ""))
+    if not token_path.is_file() or not client_path.is_file():
+        raise RuntimeError("Google OAuth client/token file is not configured")
+    token_data = json.loads(token_path.read_text(encoding="utf-8"))
+    if token_data.get("access_token") and float(token_data.get("expiry_timestamp", 0)) > datetime.now(UTC).timestamp() + 60:
+        return str(token_data["access_token"])
+    client_data = json.loads(client_path.read_text(encoding="utf-8"))
+    client = client_data.get("installed") or client_data.get("web") or client_data
+    response = await http.post(
+        "https://oauth2.googleapis.com/token",
+        data={
+            "client_id": client["client_id"],
+            "client_secret": client["client_secret"],
+            "refresh_token": token_data["refresh_token"],
+            "grant_type": "refresh_token",
+        },
+    )
+    response.raise_for_status()
+    return str(response.json()["access_token"])
+
+
+def _parse_request(body: str):
+    from datetime import date
+
+    employee_match = EMPLOYEE_CODE_PATTERN.search(body)
+    dates = DATE_PATTERN.findall(body)
+    if employee_match is None or len(dates) != 2:
+        return None
+    parsed = []
+    for value in dates:
+        try:
+            parsed.append(date.fromisoformat(value) if "-" in value else datetime.strptime(value, "%d/%m/%Y").date())
+        except ValueError:
+            return None
+    start, end = parsed
+    if end < start or start.year != end.year:
+        return None
+    return employee_match.group(1).upper(), start, end
+
+
+def _workdays(start, end) -> float:
+    from datetime import timedelta
+
+    count = 0
+    current = start
+    while current <= end:
+        if current.weekday() < 5:
+            count += 1
+        current += timedelta(days=1)
+    return float(count)
+
+
+def _change_reason(subject: str, body: str) -> str | None:
+    text = f"{subject}\n{body}".casefold()
+    if any(term in text for term in CANCEL_TERMS):
+        return "LEAVE_CANCELLATION_REQUIRES_HR"
+    if any(term in text for term in CHANGE_TERMS):
+        return "LEAVE_CHANGE_REQUIRES_HR"
+    return None
+
+
+async def _find_duplicate(session, parsed, thread_id, received_at):
+    if parsed is None:
+        return None
+    employee_code, start, end = parsed
+    employee_id = await session.scalar(
+        select(Employee.id).where(Employee.employee_code == employee_code)
+    )
+    if employee_id is None:
+        return None
+    within_dedup_window = EmailMessage.received_at >= received_at - timedelta(days=7)
+    same_thread = EmailMessage.thread_id == thread_id if thread_id else False
+    return await session.scalar(
+        select(LeaveRequest.id)
+        .join(EmailMessage, EmailMessage.id == LeaveRequest.source_email_id)
+        .where(
+            LeaveRequest.employee_id == employee_id,
+            LeaveRequest.start_date == start,
+            LeaveRequest.end_date == end,
+            LeaveRequest.status == "approved",
+            EmailMessage.received_at <= received_at,
+            or_(within_dedup_window, same_thread),
+        )
+        .limit(1)
+    )
+
+
+async def _auto_approve(
+    session, body: str, email_id, subject: str, sender: str, authentication_results: str
+) -> bool:
+    if os.getenv("GMAIL_LEAVE_AUTO_APPROVE_ENABLED", "false").casefold() != "true":
+        return False
+    max_days = int(os.getenv("GMAIL_LEAVE_AUTO_APPROVE_MAX_DAYS", "0"))
+    parsed = _parse_request(body)
+    if max_days < 1 or parsed is None:
+        return False
+    employee_code, start, end = parsed
+    days = _workdays(start, end)
+    if days < 1 or days > max_days:
+        return False
+    employee = await session.scalar(
+        select(Employee).where(Employee.employee_code == employee_code).with_for_update()
+    )
+    if employee is None or employee.status != "active":
+        return False
+    sender_email = parseaddr(sender)[1].casefold()
+    registered_emails = {
+        value.casefold()
+        for value in (employee.work_email, employee.personal_email)
+        if value
+    }
+    if not sender_email or sender_email not in registered_emails:
+        return False
+    auth_results = authentication_results.casefold()
+    dmarc_pass = "dmarc=pass" in auth_results
+    sender_auth_pass = "spf=pass" in auth_results and "dkim=pass" in auth_results
+    if not dmarc_pass and not sender_auth_pass:
+        return False
+    balance = await session.scalar(
+        select(LeaveBalance).where(
+            LeaveBalance.employee_id == employee.id, LeaveBalance.year == start.year
+        ).with_for_update()
+    )
+    if balance is None or balance.remaining_days < days:
+        return False
+    overlap = await session.scalar(
+        select(LeaveRequest.id).where(
+            LeaveRequest.employee_id == employee.id,
+            LeaveRequest.status == "approved",
+            LeaveRequest.start_date <= end,
+            LeaveRequest.end_date >= start,
+        ).limit(1)
+    )
+    if overlap:
+        return False
+    balance.used_days += days
+    balance.remaining_days -= days
+    request = LeaveRequest(
+        employee_id=employee.id,
+        start_date=start,
+        end_date=end,
+        start_session="full",
+        end_session="full",
+        days=days,
+        reason=subject[:500],
+        status="approved",
+        source_email_id=email_id,
+        created_by="system:gmail",
+    )
+    session.add(request)
+    await session.flush()
+    await append_audit(
+        session,
+        action="leave_auto_approved",
+        object_type="leave_request",
+        object_id=str(request.id),
+        metadata={"employee_id": str(employee.id), "days": days, "policy_max_days": max_days,
+                  "source_email_id": str(email_id)},
+        ip_or_channel="gmail_auto_approval",
+    )
+    return True
+
+
+async def poll_once() -> int:
+    settings = get_settings()
+    key = settings.field_encryption_key.get_secret_value()
+    if not key:
+        raise RuntimeError("FIELD_ENCRYPTION_KEY is required before storing Gmail content")
+    async with httpx.AsyncClient(timeout=30) as http:
+        token = await _access_token(http)
+        mailbox = os.getenv("GMAIL_MAILBOX", "me") or "me"
+        query = os.getenv("GMAIL_QUERY", "label:HR-AI is:unread")
+        headers = {"Authorization": f"Bearer {token}"}
+        response = await http.get(
+            f"{GMAIL_API}/users/{mailbox}/messages",
+            headers=headers,
+            params={"q": query, "maxResults": 50},
+        )
+        response.raise_for_status()
+        messages = response.json().get("messages", [])
+        inserted = 0
+        async with SessionLocal() as session:
+            for summary in messages:
+                gmail_id = str(summary.get("id", ""))
+                if not gmail_id or await session.scalar(
+                    select(EmailMessage.id).where(EmailMessage.gmail_message_id == gmail_id)
+                ):
+                    continue
+                detail = await http.get(
+                    f"{GMAIL_API}/users/{mailbox}/messages/{gmail_id}",
+                    headers=headers,
+                    params={"format": "full"},
+                )
+                detail.raise_for_status()
+                data = detail.json()
+                payload = data.get("payload", {})
+                header_map = _headers(payload)
+                body = _extract_text(payload)[:100_000]
+                subject = header_map.get("subject", "(không có tiêu đề)")[:1000]
+                from_address = header_map.get("from", "unknown")[:320]
+                timestamp = int(data.get("internalDate", "0")) / 1000
+                received_at = datetime.fromtimestamp(timestamp, UTC)
+                try:
+                    date_header = header_map.get("date")
+                    if date_header:
+                        received_at = parsedate_to_datetime(date_header).astimezone(UTC)
+                except (TypeError, ValueError, OverflowError):
+                    pass
+                auto_submitted = header_map.get("auto-submitted", "no").casefold() != "no"
+                bulk_mail = bool(header_map.get("list-unsubscribe")) or (
+                    header_map.get("precedence", "").casefold() == "bulk"
+                )
+                probable_leave = not (auto_submitted or bulk_mail) and any(
+                    term in f"{subject}\n{body}".casefold() for term in LEAVE_TERMS
+                )
+                row = EmailMessage(
+                    gmail_message_id=gmail_id,
+                    thread_id=data.get("threadId"),
+                    from_address=from_address,
+                    subject=subject,
+                    received_at=received_at,
+                    body_text=encrypt_field(body if probable_leave else "", key),
+                    classification="leave_request" if probable_leave else "other",
+                    process_status="needs_verification" if probable_leave else "stored",
+                    parse_result={},
+                )
+                session.add(row)
+                await session.flush()
+                if probable_leave:
+                    intent_reason = _change_reason(subject, body)
+                    duplicate_id = None
+                    approved = False
+                    if intent_reason is None:
+                        duplicate_id = await _find_duplicate(
+                            session, _parse_request(body), row.thread_id, row.received_at
+                        )
+                    if duplicate_id is not None:
+                        row.process_status = "duplicate"
+                        row.parse_result = {"duplicate_of": str(duplicate_id)}
+                        await append_audit(
+                            session,
+                            action="leave_email_duplicate_skipped",
+                            object_type="email_message",
+                            object_id=str(row.id),
+                            metadata={"duplicate_leave_request_id": str(duplicate_id)},
+                            ip_or_channel="gmail_watcher",
+                        )
+                    else:
+                        if intent_reason is None:
+                            approved = await _auto_approve(
+                                session, body, row.id, subject, from_address,
+                                header_map.get("authentication-results", ""),
+                            )
+                    if duplicate_id is None and approved:
+                        row.process_status = "auto_approved"
+                        row.parse_result = {"auto_approved": True}
+                    elif duplicate_id is None:
+                        session.add(
+                            VerificationItem(
+                                item_type="leave_email",
+                                ref_id=row.id,
+                                reason_code=intent_reason or "leave_email_requires_hr_review",
+                                payload={"subject": subject, "from_address": from_address},
+                                status="open",
+                            )
+                        )
+                inserted += 1
+            await session.commit()
+        return inserted
+
+
+async def run() -> None:
+    logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
+    interval = max(30, int(os.getenv("GMAIL_POLL_SECONDS", "120")))
+    logger.info("Gmail watcher started; automatic leave approval is opt-in and policy-limited")
+    while True:
+        try:
+            count = await poll_once()
+            logger.info("Gmail watcher stored %s new messages", count)
+        except Exception:
+            logger.exception("Gmail polling failed")
+        await asyncio.sleep(interval)
+
+
+if __name__ == "__main__":
+    asyncio.run(run())

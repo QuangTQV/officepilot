@@ -9,7 +9,13 @@ from aiogram.filters import Command
 from aiogram.types import Message
 from dotenv import load_dotenv
 
-from apps.telegram_gateway.job_api import confirm_latest_browser_action, confirm_browser_action, format_job_status, post_document_upload, post_job_api
+from apps.telegram_gateway.job_api import (
+    confirm_browser_action,
+    confirm_latest_browser_action,
+    format_job_status,
+    post_document_upload,
+    post_job_api,
+)
 from apps.telegram_gateway.rate_limit import allow_message
 
 logger = logging.getLogger(__name__)
@@ -18,9 +24,7 @@ LINK_COMMAND = re.compile(r"^/link(?:@\w+)?\s+([A-HJ-NP-Z2-9]{8})\s*$", re.IGNOR
 CORE_API_URL = os.getenv("CORE_API_URL", "http://127.0.0.1:8000/api/v1").rstrip("/")
 
 
-async def authorize_message(
-    message: Message, bot_name: str, *, platform: str = "telegram"
-) -> bool:
+async def authorize_message(message: Message, bot_name: str, *, platform: str = "telegram") -> bool:
     if message.chat.type != "private":
         return False
     if message.from_user is None:
@@ -95,9 +99,7 @@ def build_bot(token: str, bot_name: str) -> tuple[Bot, Dispatcher]:
         internal_token = os.getenv("INTERNAL_TOKEN", "")
         if not internal_token:
             logger.error("Telegram link endpoint is not configured")
-            await message.answer(
-                "Dịch vụ liên kết chưa được cấu hình. Vui lòng báo quản trị viên."
-            )
+            await message.answer("Dịch vụ liên kết chưa được cấu hình. Vui lòng báo quản trị viên.")
             return
 
         try:
@@ -160,7 +162,9 @@ def build_bot(token: str, bot_name: str) -> tuple[Bot, Dispatcher]:
         if not await authorize_message(message, bot_name) or message.from_user is None:
             return
         parts = (message.text or "").split()
-        if len(parts) > 2 or (len(parts) == 2 and not re.fullmatch(r"[A-HJ-NP-Z2-9]{8}", parts[1], re.IGNORECASE)):
+        if len(parts) > 2 or (
+            len(parts) == 2 and not re.fullmatch(r"[A-HJ-NP-Z2-9]{8}", parts[1], re.IGNORECASE)
+        ):
             await message.answer("Gửi /confirm để xác nhận thao tác đang chờ.")
             return
         if len(parts) == 2:
@@ -168,10 +172,14 @@ def build_bot(token: str, bot_name: str) -> tuple[Bot, Dispatcher]:
         else:
             response = await confirm_latest_browser_action("telegram", message.from_user.id)
         if response is None or not response.is_success:
-            await message.answer("Không có thao tác chờ xác nhận hoặc thao tác không thực hiện được.")
+            await message.answer(
+                "Không có thao tác chờ xác nhận hoặc thao tác không thực hiện được."
+            )
             return
         result = response.json()
-        await message.answer(f"Đã thực hiện thao tác đã xác nhận trên {result.get('title', 'website')}.")
+        await message.answer(
+            f"Đã thực hiện thao tác đã xác nhận trên {result.get('title', 'website')}."
+        )
 
     @router.message(Command("cancel"))
     async def cancel_message(message: Message) -> None:
@@ -213,15 +221,19 @@ def build_bot(token: str, bot_name: str) -> tuple[Bot, Dispatcher]:
                 await message.answer("Không tải được file. Vui lòng thử lại.")
                 return
             result = await post_document_upload(
-                "telegram", message.from_user.id,
-                message.document.file_name or "document.txt", content,
+                "telegram",
+                message.from_user.id,
+                message.document.file_name or "document.txt",
+                content,
             )
             if result is not None and result.is_success:
                 await message.answer("Đã nhận tài liệu và đưa vào kho tri thức.")
             elif result is not None and result.status_code == 403:
                 await message.answer("Bạn chưa được cấp quyền tải tài liệu lên hệ thống.")
             else:
-                await message.answer("Không thể tiếp nhận file này. Chỉ hỗ trợ PDF, DOCX, TXT, MD tối đa 20 MB.")
+                await message.answer(
+                    "Không thể tiếp nhận file này. Chỉ hỗ trợ PDF, DOCX, TXT, MD tối đa 20 MB."
+                )
             return
         if message.text is None:
             await message.answer("Hiện chỉ nhận tin nhắn văn bản hoặc file tài liệu.")

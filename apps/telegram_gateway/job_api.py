@@ -76,7 +76,9 @@ async def post_document_upload(
         return None
 
 
-async def confirm_browser_action(platform: str, platform_user_id: int, code: str) -> httpx.Response | None:
+async def confirm_browser_action(
+    platform: str, platform_user_id: int, code: str
+) -> httpx.Response | None:
     token = os.getenv("DESKTOP_AGENT_TOKEN", "")
     base_url = os.getenv("DESKTOP_AGENT_URL", "http://127.0.0.1:8765").rstrip("/")
     if not token:
@@ -86,13 +88,19 @@ async def confirm_browser_action(platform: str, platform_user_id: int, code: str
             return await client.post(
                 f"{base_url}/browser/confirm",
                 headers={"X-Internal-Token": token},
-                json={"platform": platform, "platform_user_id": platform_user_id, "code": code.upper()},
+                json={
+                    "platform": platform,
+                    "platform_user_id": platform_user_id,
+                    "code": code.upper(),
+                },
             )
     except httpx.HTTPError:
         return None
 
 
-async def confirm_latest_browser_action(platform: str, platform_user_id: int) -> httpx.Response | None:
+async def confirm_latest_browser_action(
+    platform: str, platform_user_id: int
+) -> httpx.Response | None:
     token = os.getenv("DESKTOP_AGENT_TOKEN", "")
     base_url = os.getenv("DESKTOP_AGENT_URL", "http://127.0.0.1:8765").rstrip("/")
     if not token:

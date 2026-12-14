@@ -1,14 +1,18 @@
 """Read-only Chrome CDP access with a deny-by-default domain allowlist."""
+
 from __future__ import annotations
 
 import os
+import secrets
+from datetime import UTC, datetime, timedelta
+from typing import Literal
 from urllib.parse import urlparse
 
 from fastapi import Header, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from apps.desktop_agent.browser_policy import AllowedService, authorize_url
-from apps.desktop_agent.service import app, _auth
+from apps.desktop_agent.service import _auth, app
 
 
 class BrowserReadRequest(BaseModel):
@@ -17,12 +21,18 @@ class BrowserReadRequest(BaseModel):
 
 
 def _allowed_services() -> list[AllowedService]:
-    domains = [item.strip().casefold() for item in os.getenv("BROWSER_ALLOWED_DOMAINS", "").split(",") if item.strip()]
+    domains = [
+        item.strip().casefold()
+        for item in os.getenv("BROWSER_ALLOWED_DOMAINS", "").split(",")
+        if item.strip()
+    ]
     return [AllowedService(domain=domain, actions=frozenset({"read"})) for domain in domains]
 
 
 @app.post("/browser/read")
-async def browser_read(payload: BrowserReadRequest, x_internal_token: str | None = Header(default=None)) -> dict[str, object]:
+async def browser_read(
+    payload: BrowserReadRequest, x_internal_token: str | None = Header(default=None)
+) -> dict[str, object]:
     _auth(x_internal_token)
     services = _allowed_services()
     if not authorize_url(payload.url, services, "read"):
@@ -38,6 +48,7 @@ async def browser_read(payload: BrowserReadRequest, x_internal_token: str | None
             context = browser.contexts[0]
             page = await context.new_page()
             try:
+
                 async def route_guard(route):
                     request_url = route.request.url
                     if request_url.startswith(("data:", "blob:")):
@@ -53,19 +64,19 @@ async def browser_read(payload: BrowserReadRequest, x_internal_token: str | None
                     raise HTTPException(403, "Website đã chuyển hướng ra ngoài whitelist")
                 title = await page.title()
                 text = await page.locator("body").inner_text(timeout=10000)
-                return {"ok": True, "url": page.url, "title": title[:300], "text": text[:payload.max_chars], "truncated": len(text) > payload.max_chars}
+                return {
+                    "ok": True,
+                    "url": page.url,
+                    "title": title[:300],
+                    "text": text[: payload.max_chars],
+                    "truncated": len(text) > payload.max_chars,
+                }
             finally:
                 await page.close()
     except HTTPException:
         raise
     except Exception as exc:
         raise HTTPException(503, "Không thể đọc trang Chrome được phép") from exc
-
-import secrets
-from datetime import UTC, datetime, timedelta
-from typing import Literal
-
-from pydantic import model_validator
 
 
 class BrowserActionPlan(BaseModel):
@@ -98,10 +109,17 @@ _pending: dict[str, tuple[BrowserActionPlan, datetime]] = {}
 
 
 @app.post("/browser/plan")
-async def browser_plan(payload: BrowserActionPlan, x_internal_token: str | None = Header(default=None)) -> dict[str, str]:
+async def browser_plan(
+    payload: BrowserActionPlan, x_internal_token: str | None = Header(default=None)
+) -> dict[str, str]:
     _auth(x_internal_token)
     services = _allowed_services()
-    configured_actions = {item.strip() for item in os.getenv("BROWSER_ALLOWED_ACTIONS", "read,fill,select,click,press,submit").split(",")}
+    configured_actions = {
+        item.strip()
+        for item in os.getenv(
+            "BROWSER_ALLOWED_ACTIONS", "read,fill,select,click,press,submit"
+        ).split(",")
+    }
     if payload.action not in configured_actions or not authorize_url(payload.url, services, "read"):
         raise HTTPException(403, "Website hoặc hành động không nằm trong whitelist")
     if payload.action in {"fill", "select"}:
@@ -134,7 +152,13 @@ async def browser_plan(payload: BrowserActionPlan, x_internal_token: str | None 
                     await target.select_option(payload.value or "", timeout=10000)
                 title = (await page.title())[:300]
                 text = (await page.locator("body").inner_text())[:6000]
-                return {"ok": True, "draft_only": True, "url": page.url, "title": title, "text": text}
+                return {
+                    "ok": True,
+                    "draft_only": True,
+                    "url": page.url,
+                    "title": title,
+                    "text": text,
+                }
         except HTTPException:
             raise
         except Exception as exc:
@@ -144,12 +168,16 @@ async def browser_plan(payload: BrowserActionPlan, x_internal_token: str | None 
         _pending.pop(expired, None)
     code = "".join(secrets.choice("ABCDEFGHJKLMNPQRSTUVWXYZ23456789") for _ in range(8))
     _pending[code] = (payload, datetime.now(UTC) + timedelta(minutes=10))
-    summary = f"{payload.action} trên {urlparse(payload.url).hostname}, selector {payload.selector[:120]}"
+    summary = (
+        f"{payload.action} trên {urlparse(payload.url).hostname}, selector {payload.selector[:120]}"
+    )
     return {"code": code, "summary": summary, "expires_in_seconds": 600}
 
 
 @app.post("/browser/confirm")
-async def browser_confirm(payload: BrowserConfirmRequest, x_internal_token: str | None = Header(default=None)) -> dict[str, object]:
+async def browser_confirm(
+    payload: BrowserConfirmRequest, x_internal_token: str | None = Header(default=None)
+) -> dict[str, object]:
     _auth(x_internal_token)
     planned = _pending.pop(payload.code, None)
     if planned is None:
@@ -171,6 +199,7 @@ async def browser_confirm(payload: BrowserConfirmRequest, x_internal_token: str 
             context = browser.contexts[0]
             page = await context.new_page()
             try:
+
                 async def route_guard(route):
                     if authorize_url(route.request.url, services, "read"):
                         await route.continue_()
@@ -192,7 +221,12 @@ async def browser_confirm(payload: BrowserConfirmRequest, x_internal_token: str 
                     await target.select_option(plan.value or "", timeout=10000)
                 elif plan.action == "submit":
                     await target.click(timeout=10000)
-                return {"ok": True, "url": page.url, "title": (await page.title())[:300], "text": (await page.locator("body").inner_text())[:6000]}
+                return {
+                    "ok": True,
+                    "url": page.url,
+                    "title": (await page.title())[:300],
+                    "text": (await page.locator("body").inner_text())[:6000],
+                }
             finally:
                 await page.close()
     except HTTPException:

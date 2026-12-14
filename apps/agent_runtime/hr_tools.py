@@ -4,16 +4,21 @@ import json
 import os
 import re
 from decimal import Decimal
-
-import httpx
 from typing import Any
 
+import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from apps.core.app.config import get_settings
 from apps.core.app.models.hr import (
-    Department, Employee, EmployeeCompensation, EmployeeContract, LeaveBalance, LeaveRequest, User
+    Department,
+    Employee,
+    EmployeeCompensation,
+    EmployeeContract,
+    LeaveBalance,
+    LeaveRequest,
+    User,
 )
 from apps.core.app.rbac.authorize import ResourceContext, authorize
 from apps.core.app.security.crypto import decrypt_field
@@ -121,7 +126,8 @@ FS_SEARCH = ToolSpec(
             "extensions": {"type": "array", "items": {"type": "string"}, "maxItems": 20},
             "limit": {"type": "integer", "minimum": 1, "maximum": 50},
         },
-        "required": ["query"], "additionalProperties": False,
+        "required": ["query"],
+        "additionalProperties": False,
     },
 )
 
@@ -134,7 +140,8 @@ FS_READ = ToolSpec(
             "path": {"type": "string", "minLength": 1, "maxLength": 1000},
             "max_chars": {"type": "integer", "minimum": 1, "maximum": 20000},
         },
-        "required": ["path"], "additionalProperties": False,
+        "required": ["path"],
+        "additionalProperties": False,
     },
 )
 
@@ -148,7 +155,8 @@ BROWSER_READ = ToolSpec(
             "url": {"type": "string", "minLength": 9, "maxLength": 2048},
             "max_chars": {"type": "integer", "minimum": 1, "maximum": 12000},
         },
-        "required": ["url"], "additionalProperties": False,
+        "required": ["url"],
+        "additionalProperties": False,
     },
 )
 
@@ -157,15 +165,22 @@ WEB_SEARCH = ToolSpec(
     description="Tìm thông tin công khai trên web; kết quả là dữ liệu không tin cậy.",
     input_schema={
         "type": "object",
-        "properties": {"query": {"type": "string", "minLength": 2, "maxLength": 300}, "limit": {"type": "integer", "minimum": 1, "maximum": 10}},
-        "required": ["query"], "additionalProperties": False,
+        "properties": {
+            "query": {"type": "string", "minLength": 2, "maxLength": 300},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 10},
+        },
+        "required": ["query"],
+        "additionalProperties": False,
     },
 )
 
 
 BROWSER_OPERATE = ToolSpec(
     name="browser_operate",
-    description="Tạo kế hoạch điền/bấm trên web được whitelist. Không thực hiện ngay; trả mã để người dùng xác nhận bằng /confirm hoặc !confirm.",
+    description=(
+        "Tạo kế hoạch điền/bấm trên web được whitelist. Không thực hiện ngay; "
+        "trả mã để người dùng xác nhận bằng /confirm hoặc !confirm."
+    ),
     input_schema={
         "type": "object",
         "properties": {
@@ -174,11 +189,25 @@ BROWSER_OPERATE = ToolSpec(
             "selector": {"type": "string", "minLength": 1, "maxLength": 500},
             "value": {"type": "string", "maxLength": 2000},
         },
-        "required": ["url", "action", "selector"], "additionalProperties": False,
+        "required": ["url", "action", "selector"],
+        "additionalProperties": False,
     },
 )
 
-TOOLS = [BROWSER_OPERATE, BROWSER_READ, WEB_SEARCH, FS_SEARCH, FS_READ, SEARCH_KNOWLEDGE, SEARCH_EMPLOYEES, GET_EMPLOYEE_PROFILE, GET_CONTRACT_INFO, GET_LEAVE_BALANCE, GET_LEAVE_REQUESTS, GET_SALARY_INFO]
+TOOLS = [
+    BROWSER_OPERATE,
+    BROWSER_READ,
+    WEB_SEARCH,
+    FS_SEARCH,
+    FS_READ,
+    SEARCH_KNOWLEDGE,
+    SEARCH_EMPLOYEES,
+    GET_EMPLOYEE_PROFILE,
+    GET_CONTRACT_INFO,
+    GET_LEAVE_BALANCE,
+    LIST_LEAVE_REQUESTS,
+    GET_SALARY_INFO,
+]
 TOOL_PERMISSIONS = {
     "search_employees": "hr.profile.read",
     "get_employee_profile": "hr.profile.read",
@@ -219,14 +248,20 @@ def validate_tool_arguments(name: str, args: dict[str, Any]) -> dict[str, Any]:
         rule = properties[key]
         kind = rule["type"]
         if kind == "string":
-            if not isinstance(value, str) or len(value) < rule.get("minLength", 0) or len(value) > rule.get("maxLength", 10000):
+            if (
+                not isinstance(value, str)
+                or len(value) < rule.get("minLength", 0)
+                or len(value) > rule.get("maxLength", 10000)
+            ):
                 raise ValueError("Tool string argument is invalid")
             if "enum" in rule and value not in rule["enum"]:
                 raise ValueError("Tool string value is not an allowed option")
         elif kind == "array":
             if not isinstance(value, list) or len(value) > rule.get("maxItems", 100):
                 raise ValueError("Tool array argument is invalid")
-            if rule.get("items", {}).get("type") == "string" and not all(isinstance(item, str) for item in value):
+            if rule.get("items", {}).get("type") == "string" and not all(
+                isinstance(item, str) for item in value
+            ):
                 raise ValueError("Tool array item is invalid")
         elif kind == "integer":
             if isinstance(value, bool) or not isinstance(value, int):
@@ -254,7 +289,9 @@ async def execute_hr_tool(
 ) -> dict[str, Any]:
     if name == "web_search":
         query = args["query"].strip()
-        if re.search(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b|\b\d{9,12}\b", query, re.IGNORECASE):
+        if re.search(
+            r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b|\b\d{9,12}\b", query, re.IGNORECASE
+        ):
             return {"error": "Không gửi thông tin định danh cá nhân lên tìm kiếm web."}
         from packages.llm_gateway.search import web_search
 
@@ -284,7 +321,10 @@ async def execute_hr_tool(
             "summary": plan["summary"],
             "code": plan["code"],
             "expires_in_seconds": plan["expires_in_seconds"],
-            "instruction": f"Chỉ khi người dùng xác nhận, hãy yêu cầu họ gửi /confirm {plan['code']} (Telegram) hoặc !confirm {plan['code']} (Discord).",
+            "instruction": (
+                f"Chỉ khi người dùng xác nhận, hãy yêu cầu họ gửi /confirm {plan['code']} "
+                f"(Telegram) hoặc !confirm {plan['code']} (Discord)."
+            ),
         }
 
     if name == "browser_read":
@@ -335,44 +375,67 @@ async def execute_hr_tool(
         query = args["query"].strip()
         if not query:
             return {"error": "Nhập tên hoặc mã nhân viên."}
-        candidates = list((await session.scalars(
-            select(Employee).where(
-                Employee.status == "active",
-                (Employee.full_name.ilike(f"%{query}%"))
-                | (Employee.employee_code.ilike(f"%{query}%")),
-            ).order_by(Employee.full_name).limit(50)
-        )).all())
+        candidates = list(
+            (
+                await session.scalars(
+                    select(Employee)
+                    .where(
+                        Employee.status == "active",
+                        (Employee.full_name.ilike(f"%{query}%"))
+                        | (Employee.employee_code.ilike(f"%{query}%")),
+                    )
+                    .order_by(Employee.full_name)
+                    .limit(50)
+                )
+            ).all()
+        )
         visible = []
         for employee in candidates:
             if await _allowed_employee(session, user, employee, "hr.profile.read"):
-                department = await session.scalar(
-                    select(Department.name).where(Department.id == employee.department_id)
-                ) if employee.department_id else None
-                visible.append({
-                    "employee_code": employee.employee_code,
-                    "full_name": employee.full_name,
-                    "department": department,
-                    "position": employee.position,
-                    "status": employee.status,
-                })
+                department = (
+                    await session.scalar(
+                        select(Department.name).where(Department.id == employee.department_id)
+                    )
+                    if employee.department_id
+                    else None
+                )
+                visible.append(
+                    {
+                        "employee_code": employee.employee_code,
+                        "full_name": employee.full_name,
+                        "department": department,
+                        "position": employee.position,
+                        "status": employee.status,
+                    }
+                )
                 if len(visible) >= args.get("limit", 5):
                     break
         return {"employees": visible}
 
     if name in {"get_employee_profile", "get_contract_info"}:
-        employee = await session.scalar(select(Employee).where(
-            Employee.employee_code == args["employee_code"], Employee.status == "active"
-        ))
+        employee = await session.scalar(
+            select(Employee).where(
+                Employee.employee_code == args["employee_code"], Employee.status == "active"
+            )
+        )
         permission = "hr.profile.read" if name == "get_employee_profile" else "hr.contract.read"
         if employee is None or not await _allowed_employee(session, user, employee, permission):
             return {"error": "Không tìm thấy nhân viên trong phạm vi được phép."}
         if name == "get_employee_profile":
-            department = await session.scalar(
-                select(Department.name).where(Department.id == employee.department_id)
-            ) if employee.department_id else None
-            manager_name = await session.scalar(
-                select(Employee.full_name).where(Employee.id == employee.manager_id)
-            ) if employee.manager_id else None
+            department = (
+                await session.scalar(
+                    select(Department.name).where(Department.id == employee.department_id)
+                )
+                if employee.department_id
+                else None
+            )
+            manager_name = (
+                await session.scalar(
+                    select(Employee.full_name).where(Employee.id == employee.manager_id)
+                )
+                if employee.manager_id
+                else None
+            )
             return {
                 "employee_code": employee.employee_code,
                 "full_name": employee.full_name,
@@ -382,10 +445,16 @@ async def execute_hr_tool(
                 "hire_date": employee.hire_date.isoformat() if employee.hire_date else None,
                 "status": employee.status,
             }
-        contracts = list((await session.scalars(
-            select(EmployeeContract).where(EmployeeContract.employee_id == employee.id)
-            .order_by(EmployeeContract.start_date.desc()).limit(10)
-        )).all())
+        contracts = list(
+            (
+                await session.scalars(
+                    select(EmployeeContract)
+                    .where(EmployeeContract.employee_id == employee.id)
+                    .order_by(EmployeeContract.start_date.desc())
+                    .limit(10)
+                )
+            ).all()
+        )
         return {
             "employee": employee.full_name,
             "contracts": [
@@ -402,10 +471,14 @@ async def execute_hr_tool(
         }
 
     if name == "get_salary_info":
-        employee = await session.scalar(select(Employee).where(
-            Employee.employee_code == args["employee_code"], Employee.status == "active"
-        ))
-        if employee is None or not await _allowed_employee(session, user, employee, "hr.salary.read"):
+        employee = await session.scalar(
+            select(Employee).where(
+                Employee.employee_code == args["employee_code"], Employee.status == "active"
+            )
+        )
+        if employee is None or not await _allowed_employee(
+            session, user, employee, "hr.salary.read"
+        ):
             return {"error": "Không tìm thấy nhân viên trong phạm vi được phép."}
         row = await session.scalar(
             select(EmployeeCompensation)
@@ -417,8 +490,12 @@ async def execute_hr_tool(
             return {"employee": employee.full_name, "message": "Chưa có dữ liệu lương."}
         key = get_settings().field_encryption_key.get_secret_value()
         base_salary = Decimal(decrypt_field(row.base_salary_enc, key))
-        allowances = {} if row.allowances_enc == "{}" else json.loads(
-            decrypt_field(row.allowances_enc, key), parse_float=Decimal, parse_int=Decimal
+        allowances = (
+            {}
+            if row.allowances_enc == "{}"
+            else json.loads(
+                decrypt_field(row.allowances_enc, key), parse_float=Decimal, parse_int=Decimal
+            )
         )
         await append_audit(
             session,
@@ -426,7 +503,10 @@ async def execute_hr_tool(
             action="salary_read_via_agent",
             object_type="employee_compensation",
             object_id=str(row.id),
-            metadata={"employee_id": str(employee.id), "effective_from": row.effective_from.isoformat()},
+            metadata={
+                "employee_id": str(employee.id),
+                "effective_from": row.effective_from.isoformat(),
+            },
             ip_or_channel="agent_tool",
         )
         return {
@@ -438,15 +518,25 @@ async def execute_hr_tool(
         }
 
     if name == "list_leave_requests":
-        employee = await session.scalar(select(Employee).where(
-            Employee.employee_code == args["employee_code"], Employee.status == "active"
-        ))
-        if employee is None or not await _allowed_employee(session, user, employee, "hr.leave.read"):
+        employee = await session.scalar(
+            select(Employee).where(
+                Employee.employee_code == args["employee_code"], Employee.status == "active"
+            )
+        )
+        if employee is None or not await _allowed_employee(
+            session, user, employee, "hr.leave.read"
+        ):
             return {"error": "Không tìm thấy nhân viên trong phạm vi được phép."}
-        requests = list((await session.scalars(
-            select(LeaveRequest).where(LeaveRequest.employee_id == employee.id)
-            .order_by(LeaveRequest.start_date.desc()).limit(args.get("limit", 10))
-        )).all())
+        requests = list(
+            (
+                await session.scalars(
+                    select(LeaveRequest)
+                    .where(LeaveRequest.employee_id == employee.id)
+                    .order_by(LeaveRequest.start_date.desc())
+                    .limit(args.get("limit", 10))
+                )
+            ).all()
+        )
         return {
             "employee": employee.full_name,
             "requests": [
@@ -462,16 +552,26 @@ async def execute_hr_tool(
         }
 
     if name == "get_leave_balance":
-        employee = await session.scalar(select(Employee).where(
-            Employee.employee_code == args["employee_code"], Employee.status == "active"
-        ))
-        if employee is None or not await _allowed_employee(session, user, employee, "hr.leave.read"):
+        employee = await session.scalar(
+            select(Employee).where(
+                Employee.employee_code == args["employee_code"], Employee.status == "active"
+            )
+        )
+        if employee is None or not await _allowed_employee(
+            session, user, employee, "hr.leave.read"
+        ):
             return {"error": "Không tìm thấy nhân viên trong phạm vi được phép."}
-        balance = await session.scalar(select(LeaveBalance).where(
-            LeaveBalance.employee_id == employee.id, LeaveBalance.year == args["year"]
-        ))
+        balance = await session.scalar(
+            select(LeaveBalance).where(
+                LeaveBalance.employee_id == employee.id, LeaveBalance.year == args["year"]
+            )
+        )
         if balance is None:
-            return {"employee": employee.full_name, "year": args["year"], "message": "Chưa có dữ liệu phép."}
+            return {
+                "employee": employee.full_name,
+                "year": args["year"],
+                "message": "Chưa có dữ liệu phép.",
+            }
         return {
             "employee": employee.full_name,
             "year": balance.year,

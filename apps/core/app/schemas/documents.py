@@ -1,6 +1,6 @@
+import uuid
 from datetime import date
 from typing import Literal
-import uuid
 
 from pydantic import BaseModel, Field, field_validator
 

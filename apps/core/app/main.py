@@ -9,6 +9,7 @@ from apps.core.app.api.employees import router as employees_router
 from apps.core.app.api.jobs import router as jobs_router
 from apps.core.app.api.rbac import router as rbac_router
 from apps.core.app.api.telegram import router as telegram_router
+from apps.core.app.api.verification import router as verification_router
 from apps.core.app.logging import configure_logging
 
 configure_logging()
@@ -33,6 +34,7 @@ app.include_router(employees_router, prefix="/api/v1")
 app.include_router(jobs_router, prefix="/api/v1")
 app.include_router(rbac_router, prefix="/api/v1")
 app.include_router(telegram_router, prefix="/api/v1")
+app.include_router(verification_router, prefix="/api/v1")
 
 
 @app.get("/health", tags=["health"])

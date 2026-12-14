@@ -23,7 +23,7 @@ def redact(value: Any, key: str = "") -> Any:
 
 class RedactingFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
-        if isinstance(record.msg, (dict, list, tuple, str)):
+        if isinstance(record.msg, dict | list | tuple | str):
             record.msg = redact(record.msg)
         if record.args:
             record.args = redact(record.args)
