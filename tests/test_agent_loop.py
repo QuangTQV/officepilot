@@ -321,3 +321,157 @@ def test_session_store_ttl_and_pruning_avoids_orphan_tool_results(
 
     now = 161.0
     assert store.get(("telegram", "1", "u")) == []
+
+
+class _FakeJob:
+    def __init__(
+        self,
+        job_id: str,
+        user_id: str,
+        *,
+        platform: str = "discord",
+        chat_id: int = 100,
+        request_text: str = "Xin nghỉ phép",
+    ) -> None:
+        self.id = job_id
+        self.user_id = user_id
+        self.platform = platform
+        self.chat_id = chat_id
+        self.message_id = 1
+        self.bot = "employee"
+        self.request_text = request_text
+        self.status = "running"
+        self.cancel_requested = False
+        self.result: dict[str, Any] | None = None
+        self.error: str | None = None
+        self.finished_at: Any = None
+
+
+class _FakeUser:
+    def __init__(self, user_id: str) -> None:
+        self.id = user_id
+
+
+class _FakeSession:
+    def __init__(self, jobs: dict[Any, _FakeJob], users: dict[Any, _FakeUser]) -> None:
+        self.jobs = jobs
+        self.users = users
+        self.committed = False
+
+    async def __aenter__(self) -> "_FakeSession":
+        return self
+
+    async def __aexit__(self, *_exc: object) -> None:
+        return None
+
+    async def get(self, model: Any, key: Any) -> Any:
+        name = getattr(model, "__name__", "")
+        if name == "Job":
+            return self.jobs.get(key)
+        if name == "User":
+            return self.users.get(key)
+        return None
+
+    async def commit(self) -> None:
+        self.committed = True
+
+
+@pytest.mark.asyncio
+async def test_queue_worker_sessions_isolated_parallel_db_and_cancel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from apps.workers import queue_worker
+
+    queue_worker.SESSIONS = SessionStore()
+    jobs = {
+        "j1": _FakeJob("j1", "u1", request_text="Lượt một"),
+        "j2": _FakeJob("j2", "u1", request_text="Lượt hai"),
+        "j3": _FakeJob("j3", "u2", request_text="Người khác"),
+        "j4": _FakeJob("j4", "u1", request_text="Hủy giữa chừng"),
+    }
+    users = {"u1": _FakeUser("u1"), "u2": _FakeUser("u2")}
+    created_sessions: list[_FakeSession] = []
+    tool_session_ids: list[int] = []
+    notified: list[tuple[str, str]] = []
+
+    def fake_session_local() -> _FakeSession:
+        sess = _FakeSession(jobs, users)
+        created_sessions.append(sess)
+        return sess
+
+    async def fake_available_tools(_s: Any, _u: Any) -> list[ToolSpec]:
+        return [ToolSpec("lookup", "lookup", {"type": "object", "properties": {}})]
+
+    async def fake_validate(_n: str, args: dict[str, Any], _s: Any = None) -> dict[str, Any]:
+        return args
+
+    async def fake_execute(sess: Any, _u: Any, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        tool_session_ids.append(id(sess))
+        if jobs["j4"].status == "running" and args.get("cancel_now"):
+            jobs["j4"].cancel_requested = True
+        return {"ok": True, "tool": name}
+
+    async def fake_audit(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    async def fake_notify(job: Any, text: str) -> None:
+        notified.append((job.id, text))
+
+    monkeypatch.setattr(queue_worker, "SessionLocal", fake_session_local)
+    monkeypatch.setattr(queue_worker, "available_tools", fake_available_tools)
+    monkeypatch.setattr(queue_worker, "validate_tool_arguments", fake_validate)
+    monkeypatch.setattr(queue_worker, "execute_hr_tool", fake_execute)
+    monkeypatch.setattr(queue_worker, "append_audit", fake_audit)
+    monkeypatch.setattr(queue_worker, "_notify", fake_notify)
+
+    provider = FakeProvider(
+        [
+            # j1: two parallel tool calls -> final answer
+            ChatResponse(
+                [
+                    Block("tool_use", tool_use_id="a", name="lookup", input={}),
+                    Block("tool_use", tool_use_id="b", name="lookup", input={}),
+                ],
+                "tool_use",
+            ),
+            ChatResponse([Block("text", text="Trả lời 1")], "end_turn"),
+            # j2: follow-up from same user u1 sees prior turns in history
+            ChatResponse([Block("text", text="Trả lời 2")], "end_turn"),
+            # j3: different user u2 in same chat has clean history
+            ChatResponse([Block("text", text="Trả lời u2")], "end_turn"),
+            # j4: tool triggers cancel_requested before Turn 2 runs
+            ChatResponse(
+                [Block("tool_use", tool_use_id="c", name="lookup", input={"cancel_now": True})],
+                "tool_use",
+            ),
+            ChatResponse([Block("text", text="Should never run")], "end_turn"),
+        ]
+    )
+    gateway = _make_gateway(tmp_path, monkeypatch, provider)
+
+    await queue_worker._process("j1", gateway)
+    assert len(tool_session_ids) == 2
+    assert len(set(tool_session_ids)) == 2
+    assert jobs["j1"].status == "succeeded"
+
+    await queue_worker._process("j2", gateway)
+    j2_user_texts = [
+        m.content[0].text for m in provider.requests[2].messages if m.role == "user"
+    ]
+    assert "Lượt một" in j2_user_texts and "Lượt hai" in j2_user_texts
+
+    await queue_worker._process("j3", gateway)
+    j3_user_texts = [
+        m.content[0].text for m in provider.requests[3].messages if m.role == "user"
+    ]
+    assert j3_user_texts == ["Người khác"]
+
+    saved_before_j4 = queue_worker.SESSIONS.get(("discord", "100", "u1"))
+    await queue_worker._process("j4", gateway)
+    assert jobs["j4"].status == "cancelled"
+    assert jobs["j4"].result == {"text": "Yêu cầu đã được dừng."}
+    assert notified[-1] == ("j4", "Yêu cầu đã được dừng.")
+    assert len(provider.requests) == 5
+    assert [m.content[0].text for m in queue_worker.SESSIONS.get(("discord", "100", "u1"))] == [
+        m.content[0].text for m in saved_before_j4
+    ]
