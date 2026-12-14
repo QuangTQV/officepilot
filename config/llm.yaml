@@ -9,6 +9,8 @@ profiles:
     api_key_header: api-key
     api_key_prefix: ""
     max_tokens_param: max_completion_tokens
+    # Azure GPT-5 reasoning deployments reject temperature on Chat Completions.
+    temperature_param: null
     model_env: AZURE_OPENAI_DEPLOYMENT
     model: ""
     temperature: 0.2

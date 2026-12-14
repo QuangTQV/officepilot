@@ -75,6 +75,7 @@ class OpenAICompatProvider:
         api_key_prefix: str = "Bearer ",
         query_params: dict[str, str] | None = None,
         max_tokens_param: str = "max_tokens",
+        temperature_param: str | None = "temperature",
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.model = model
@@ -84,6 +85,7 @@ class OpenAICompatProvider:
         self.api_key_prefix = api_key_prefix
         self.query_params = query_params or {}
         self.max_tokens_param = max_tokens_param
+        self.temperature_param = temperature_param
 
     def _headers(self) -> dict[str, str]:
         if not self.api_key:
@@ -161,24 +163,25 @@ class OpenAICompatProvider:
                 result.append(item)
         return result
 
-    def _build_payload(self, req: ChatRequest, *, stream: bool = False) -> dict[str, Any]:
+    def _payload(self, req: ChatRequest, *, stream: bool = False) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": self._messages(req),
-            "temperature": req.temperature,
         }
+        if self.temperature_param:
+            payload[self.temperature_param] = req.temperature
         payload[self.max_tokens_param] = req.max_tokens
         if req.tools:
             payload["tools"] = [
                 {
                     "type": "function",
                     "function": {
-                        "name": t.name,
-                        "description": t.description,
-                        "parameters": t.input_schema,
+                        "name": tool.name,
+                        "description": tool.description,
+                        "parameters": tool.input_schema,
                     },
                 }
-                for t in req.tools
+                for tool in req.tools
             ]
         if req.response_schema:
             payload["response_format"] = {
@@ -192,7 +195,7 @@ class OpenAICompatProvider:
 
     async def chat(self, req: ChatRequest) -> ChatResponse:
         headers = self._headers()
-        payload = self._build_payload(req, stream=False)
+        payload = self._payload(req, stream=False)
         try:
             async with httpx.AsyncClient(timeout=req.timeout_s) as client:
                 response = await client.post(
@@ -230,7 +233,7 @@ class OpenAICompatProvider:
         on_text_delta: Callable[[str], Awaitable[None]] | None = None,
     ) -> ChatResponse:
         headers = self._headers()
-        payload = self._build_payload(req, stream=True)
+        payload = self._payload(req, stream=True)
         text_chunks: list[str] = []
         tool_acc: dict[int, dict[str, Any]] = {}
         prompt_tokens = 0
