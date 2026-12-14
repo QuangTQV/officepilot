@@ -120,13 +120,11 @@ async def test_agent_loop_utf8_json_validation_recovery_and_events(
     assert result.text == "Nhân viên Nguyễn Văn Ánh còn 12 ngày phép."
     assert result.usage == Usage(60, 25)
 
-    # Turn 1 tool_result must be valid UTF-8 JSON with is_error=True naming 'year'.
     turn1_tool_result = result.messages[2].content[0]
     assert turn1_tool_result.is_error is True
     assert turn1_tool_result.text is not None
     assert "year" in json.loads(turn1_tool_result.text)["error"]
 
-    # Turn 2 tool_result must be UTF-8 JSON, not Python dict repr with single quotes.
     turn2_tool_result = result.messages[4].content[0]
     assert turn2_tool_result.is_error is False
     assert turn2_tool_result.text is not None
@@ -236,7 +234,6 @@ async def test_agent_loop_handles_timeout_and_cancellation(
     )
     assert timed_out.stopped_reason == "timeout"
 
-    # Cancellation checked before Turn 2 after Turn 1 tool call completes.
     provider = FakeProvider(
         [
             ChatResponse(
@@ -306,7 +303,6 @@ def test_session_store_ttl_and_pruning_avoids_orphan_tool_results(
     assert [m.content[0].text for m in kept] == ["u2", "a2"]
     assert all(b.type != "tool_result" for b in kept[0].content)
 
-    # Test max_chars pruning removes oldest full user turn.
     store_chars = SessionStore(max_messages=20, max_chars=20, ttl_seconds=60.0)
     store_chars.save(
         "k",
@@ -426,7 +422,6 @@ async def test_queue_worker_sessions_isolated_parallel_db_and_cancel(
 
     provider = FakeProvider(
         [
-            # j1: two parallel tool calls -> final answer
             ChatResponse(
                 [
                     Block("tool_use", tool_use_id="a", name="lookup", input={}),
@@ -435,11 +430,8 @@ async def test_queue_worker_sessions_isolated_parallel_db_and_cancel(
                 "tool_use",
             ),
             ChatResponse([Block("text", text="Trả lời 1")], "end_turn"),
-            # j2: follow-up from same user u1 sees prior turns in history
             ChatResponse([Block("text", text="Trả lời 2")], "end_turn"),
-            # j3: different user u2 in same chat has clean history
             ChatResponse([Block("text", text="Trả lời u2")], "end_turn"),
-            # j4: tool triggers cancel_requested before Turn 2 runs
             ChatResponse(
                 [Block("tool_use", tool_use_id="c", name="lookup", input={"cancel_now": True})],
                 "tool_use",

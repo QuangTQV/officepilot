@@ -93,7 +93,6 @@ async def test_openai_compat_serializes_plain_text_images_and_utf8_raw_arguments
     assert sent[4]["content"][0] == {"type": "text", "text": "Ảnh đính kèm"}
     assert sent[4]["content"][1]["type"] == "image_url"
 
-    # Without raw_arguments, ensure_ascii=False must preserve UTF-8 in JSON body.
     req_fallback_utf8 = ChatRequest(
         messages=[
             Message(
