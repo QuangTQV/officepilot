@@ -2,7 +2,18 @@ import uuid
 from datetime import date, datetime
 from typing import Any
 
-from sqlalchemy import BigInteger, Date, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, func
+from sqlalchemy import (
+    BigInteger,
+    Date,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+)
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -102,14 +113,21 @@ class Incident(Base):
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     alert_status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending")
     alert_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    alert_next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    alert_next_attempt_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     alert_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class IncidentAlertDelivery(Base):
     __tablename__ = "incident_alert_deliveries"
     __table_args__ = (
-        UniqueConstraint("incident_id", "occurrence", "recipient_user_id", name="uq_incident_alert_recipient_occurrence"),
+        UniqueConstraint(
+            "incident_id",
+            "occurrence",
+            "recipient_user_id",
+            name="uq_incident_alert_recipient_occurrence",
+        ),
         Index("ix_incident_alert_delivery_due", "status", "next_attempt_at"),
     )
 
@@ -211,7 +229,9 @@ class MCPServer(Base):
 
 class MCPTool(Base):
     __tablename__ = "mcp_tools"
-    __table_args__ = (UniqueConstraint("server_id", "remote_name", name="uq_mcp_tool_server_remote"),)
+    __table_args__ = (
+        UniqueConstraint("server_id", "remote_name", name="uq_mcp_tool_server_remote"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     server_id: Mapped[uuid.UUID] = mapped_column(
@@ -234,7 +254,14 @@ class MCPTool(Base):
 class MCPToolConfirmation(Base):
     __tablename__ = "mcp_tool_confirmations"
     __table_args__ = (
-        Index("ix_mcp_tool_confirmation_owner_status", "user_id", "platform", "platform_user_id", "status", "expires_at"),
+        Index(
+            "ix_mcp_tool_confirmation_owner_status",
+            "user_id",
+            "platform",
+            "platform_user_id",
+            "status",
+            "expires_at",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)

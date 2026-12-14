@@ -5,10 +5,7 @@ from apps.core.app.api.imports import _parse_csv, _validate_mapping
 
 
 def test_import_mapping_renames_source_columns_and_drops_unmapped_data() -> None:
-    raw = (
-        "Mã nhân sự,Tên đầy đủ,Email thừa\n"
-        "NV-1,Nguyễn An,an@example.test\n"
-    ).encode()
+    raw = ("Mã nhân sự,Tên đầy đủ,Email thừa\nNV-1,Nguyễn An,an@example.test\n").encode()
     mapping = {"Mã nhân sự": "employee_code", "Tên đầy đủ": "full_name"}
     rows, errors = _parse_csv(raw, mapping)
     assert not errors

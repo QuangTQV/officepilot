@@ -39,7 +39,9 @@ def upgrade() -> None:
             sa.ForeignKey("users.id", ondelete="SET NULL"),
         ),
         sa.Column("resolved_at", sa.DateTime(timezone=True)),
-        sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        sa.Column(
+            "created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
         sa.UniqueConstraint("document_a_id", "document_b_id", name="uq_document_conflict_pair"),
     )
     op.create_index("ix_document_conflicts_status", "document_conflicts", ["status", "created_at"])
@@ -60,7 +62,9 @@ def upgrade() -> None:
         ),
         sa.Column("choice", sa.String(30), nullable=False),
         sa.Column("note", sa.Text()),
-        sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        sa.Column(
+            "created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
     )
     op.create_index(
         "ix_document_conflict_decisions_conflict",
@@ -70,7 +74,9 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.drop_index("ix_document_conflict_decisions_conflict", table_name="document_conflict_decisions")
+    op.drop_index(
+        "ix_document_conflict_decisions_conflict", table_name="document_conflict_decisions"
+    )
     op.drop_table("document_conflict_decisions")
     op.drop_index("ix_document_conflicts_status", table_name="document_conflicts")
     op.drop_table("document_conflicts")

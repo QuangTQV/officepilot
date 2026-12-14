@@ -19,7 +19,9 @@ async def monitor_stale_components() -> None:
             for component in ("core_api", "postgresql"):
                 heartbeat = await session.get(ComponentHeartbeat, component)
                 if heartbeat is None:
-                    session.add(ComponentHeartbeat(component=component, status="healthy", details={}))
+                    session.add(
+                        ComponentHeartbeat(component=component, status="healthy", details={})
+                    )
                 else:
                     heartbeat.status = "healthy"
                     heartbeat.details = {}
@@ -35,25 +37,35 @@ async def monitor_stale_components() -> None:
                         incident.status = "resolved"
                         incident.resolved_at = now
                         await append_audit(
-                            session, action="incident_auto_resolved", object_type="incident",
-                            object_id=str(incident.id), metadata={"component": heartbeat.component,
-                                                                 "kind": "heartbeat_recovered"},
+                            session,
+                            action="incident_auto_resolved",
+                            object_type="incident",
+                            object_id=str(incident.id),
+                            metadata={
+                                "component": heartbeat.component,
+                                "kind": "heartbeat_recovered",
+                            },
                             ip_or_channel="operations_monitor",
                         )
                     continue
                 if incident is None:
                     incident = Incident(
-                        dedupe_key=key, component=heartbeat.component, severity="high",
+                        dedupe_key=key,
+                        component=heartbeat.component,
+                        severity="high",
                         title=f"Mất heartbeat từ {heartbeat.component}",
-                        details="Không nhận heartbeat trong hơn 2 phút.", status="open",
+                        details="Không nhận heartbeat trong hơn 2 phút.",
+                        status="open",
                         occurrence_count=1,
                     )
                     session.add(incident)
                     await session.flush()
                     await append_audit(
-                        session, action="incident_created", object_type="incident",
-                        object_id=str(incident.id), metadata={"component": heartbeat.component,
-                                                             "kind": "stale_heartbeat"},
+                        session,
+                        action="incident_created",
+                        object_type="incident",
+                        object_id=str(incident.id),
+                        metadata={"component": heartbeat.component, "kind": "stale_heartbeat"},
                         ip_or_channel="operations_monitor",
                     )
                     await notify_incident(session, incident)

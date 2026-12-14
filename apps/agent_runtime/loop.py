@@ -138,9 +138,7 @@ class SessionStore:
             len(trimmed) > self.max_messages
             or sum(_message_chars(m) for m in trimmed) > self.max_chars
         ):
-            idx = next(
-                (i for i in range(1, len(trimmed)) if _is_user_turn_start(trimmed[i])), None
-            )
+            idx = next((i for i in range(1, len(trimmed)) if _is_user_turn_start(trimmed[i])), None)
             if idx is not None:
                 trimmed = trimmed[idx:]
             else:

@@ -23,9 +23,7 @@ from packages.llm_gateway.providers.fake import FakeProvider
 from packages.llm_gateway.types import Capabilities, HealthStatus, Usage
 
 
-def _make_gateway(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: Any
-) -> LLMGateway:
+def _make_gateway(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: Any) -> LLMGateway:
     cfg = tmp_path / "llm.yaml"
     cfg.write_text(
         "profiles:\n  agent_main:\n    provider: fake\n    data_policy: local_only\n",
@@ -458,15 +456,11 @@ async def test_queue_worker_sessions_isolated_parallel_db_and_cancel(
     assert jobs["j1"].status == "succeeded"
 
     await queue_worker._process("j2", gateway)
-    j2_user_texts = [
-        m.content[0].text for m in provider.requests[2].messages if m.role == "user"
-    ]
+    j2_user_texts = [m.content[0].text for m in provider.requests[2].messages if m.role == "user"]
     assert "Lượt một" in j2_user_texts and "Lượt hai" in j2_user_texts
 
     await queue_worker._process("j3", gateway)
-    j3_user_texts = [
-        m.content[0].text for m in provider.requests[3].messages if m.role == "user"
-    ]
+    j3_user_texts = [m.content[0].text for m in provider.requests[3].messages if m.role == "user"]
     assert j3_user_texts == ["Người khác"]
 
     saved_before_j4 = queue_worker.SESSIONS.get(("discord", "100", "u1"))

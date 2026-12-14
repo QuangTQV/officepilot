@@ -152,7 +152,9 @@ class LeaveRequest(Base):
     notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     notification_status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending")
     notification_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    notification_next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    notification_next_attempt_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
 
 class Role(Timestamped, Base):

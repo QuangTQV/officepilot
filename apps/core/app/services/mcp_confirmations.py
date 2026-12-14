@@ -35,19 +35,38 @@ def _code_hash(code: str) -> str:
 
 
 def _confirmation_hash(
-    confirmation_id: uuid.UUID, user_id: uuid.UUID, platform: str,
-    platform_user_id: int, tool_id: uuid.UUID, definition_hash: str, arguments_hash: str,
+    confirmation_id: uuid.UUID,
+    user_id: uuid.UUID,
+    platform: str,
+    platform_user_id: int,
+    tool_id: uuid.UUID,
+    definition_hash: str,
+    arguments_hash: str,
 ) -> str:
-    payload = ":".join(map(str, (
-        confirmation_id, user_id, platform, platform_user_id, tool_id,
-        definition_hash, arguments_hash,
-    )))
+    payload = ":".join(
+        map(
+            str,
+            (
+                confirmation_id,
+                user_id,
+                platform,
+                platform_user_id,
+                tool_id,
+                definition_hash,
+                arguments_hash,
+            ),
+        )
+    )
     return hmac.new(_app_key(), payload.encode(), hashlib.sha256).hexdigest()
 
 
 async def prepare_mcp_confirmation(
-    session: AsyncSession, user: User, tool: MCPTool, platform: str,
-    platform_user_id: int, arguments: dict[str, object],
+    session: AsyncSession,
+    user: User,
+    tool: MCPTool,
+    platform: str,
+    platform_user_id: int,
+    arguments: dict[str, object],
 ) -> str:
     if platform not in {"telegram", "discord"} or platform_user_id <= 0:
         raise ValueError("A linked private-chat identity is required")
@@ -64,8 +83,13 @@ async def prepare_mcp_confirmation(
         id=confirmation_id,
         code_hash=_code_hash(code),
         confirmation_hash=_confirmation_hash(
-            confirmation_id, user.id, platform, platform_user_id,
-            tool.id, tool.definition_hash, arguments_hash,
+            confirmation_id,
+            user.id,
+            platform,
+            platform_user_id,
+            tool.id,
+            tool.definition_hash,
+            arguments_hash,
         ),
         arguments_hash=arguments_hash,
         arguments_enc=encrypt_field(encoded, key),
@@ -80,10 +104,16 @@ async def prepare_mcp_confirmation(
     session.add(row)
     await session.flush()
     await append_audit(
-        session, actor_user_id=user.id, action="mcp_confirmation_requested",
-        object_type="mcp_tool_confirmation", object_id=str(row.id),
-        metadata={"tool_id": str(tool.id), "definition_hash": tool.definition_hash,
-                  "expires_at": row.expires_at.isoformat()},
+        session,
+        actor_user_id=user.id,
+        action="mcp_confirmation_requested",
+        object_type="mcp_tool_confirmation",
+        object_id=str(row.id),
+        metadata={
+            "tool_id": str(tool.id),
+            "definition_hash": tool.definition_hash,
+            "expires_at": row.expires_at.isoformat(),
+        },
         ip_or_channel=f"{platform}_gateway",
     )
     return code
@@ -95,7 +125,12 @@ def confirmation_code_hash(code: str) -> str:
 
 def verify_confirmation_hash(row: MCPToolConfirmation) -> bool:
     expected = _confirmation_hash(
-        row.id, row.user_id, row.platform, row.platform_user_id,
-        row.tool_id, row.definition_hash, row.arguments_hash,
+        row.id,
+        row.user_id,
+        row.platform,
+        row.platform_user_id,
+        row.tool_id,
+        row.definition_hash,
+        row.arguments_hash,
     )
     return hmac.compare_digest(expected, row.confirmation_hash)

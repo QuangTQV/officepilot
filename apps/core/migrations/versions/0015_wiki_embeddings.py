@@ -17,8 +17,11 @@ depends_on = None
 def upgrade() -> None:
     op.add_column("wiki_pages", sa.Column("embedding", Vector(1536), nullable=True))
     op.create_index(
-        "ix_wiki_pages_embedding_hnsw", "wiki_pages", ["embedding"],
-        postgresql_using="hnsw", postgresql_ops={"embedding": "vector_cosine_ops"},
+        "ix_wiki_pages_embedding_hnsw",
+        "wiki_pages",
+        ["embedding"],
+        postgresql_using="hnsw",
+        postgresql_ops={"embedding": "vector_cosine_ops"},
     )
 
 

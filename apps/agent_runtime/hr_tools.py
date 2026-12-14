@@ -392,6 +392,7 @@ async def validate_tool_arguments(
         # The caller has the same DB transaction used by ToolRunner and can only
         # validate a definition that is still enabled and approved.
         from sqlalchemy import select as sql_select
+
         row = await session.scalar(
             sql_select(MCPTool).where(
                 MCPTool.local_name == name,
@@ -428,9 +429,7 @@ async def validate_tool_arguments(
             min_len = rule.get("minLength", 0)
             max_len = rule.get("maxLength", 10000)
             if len(value) < min_len or len(value) > max_len:
-                raise ValueError(
-                    f"Argument '{key}' length must be between {min_len} and {max_len}"
-                )
+                raise ValueError(f"Argument '{key}' length must be between {min_len} and {max_len}")
             if "enum" in rule and value not in rule["enum"]:
                 allowed = ", ".join(map(str, rule["enum"]))
                 raise ValueError(f"Argument '{key}' must be one of: {allowed}")
@@ -472,8 +471,13 @@ async def _allowed_employee(
 
 
 async def execute_hr_tool(
-    session: AsyncSession, user: User, name: str, args: dict[str, Any],
-    *, platform: str | None = None, platform_user_id: int | None = None,
+    session: AsyncSession,
+    user: User,
+    name: str,
+    args: dict[str, Any],
+    *,
+    platform: str | None = None,
+    platform_user_id: int | None = None,
 ) -> dict[str, Any]:
     if name == "web_search":
         query = args["query"].strip()
@@ -555,9 +559,14 @@ async def execute_hr_tool(
         field = f"{platform}_user_id"
         async with httpx.AsyncClient(timeout=30) as client:
             response = await client.post(
-                f"{core_url}/wiki/search", headers={"X-Internal-Token": token},
-                json={"platform": platform, field: getattr(user, field),
-                      "query": args["query"], "limit": 8},
+                f"{core_url}/wiki/search",
+                headers={"X-Internal-Token": token},
+                json={
+                    "platform": platform,
+                    field: getattr(user, field),
+                    "query": args["query"],
+                    "limit": 8,
+                },
             )
         if not response.is_success:
             return {"error": "Không tìm được Wiki hoặc chưa có quyền đọc."}
@@ -794,9 +803,7 @@ async def execute_hr_tool(
             return {"error": "MCP server hiện không được bật."}
         if get_settings().sensitive_data_local_only and server.data_policy != "local_only":
             return {"error": "Chính sách dữ liệu không cho phép gửi yêu cầu này tới MCP server."}
-        decision = await authorize(
-            session, user, row.required_permission, channel="agent_tool_mcp"
-        )
+        decision = await authorize(session, user, row.required_permission, channel="agent_tool_mcp")
         if not decision.allowed:
             return {"error": "Bạn chưa được cấp quyền sử dụng MCP tool này."}
         if not row.read_only and not row.requires_confirmation:
@@ -826,17 +833,27 @@ async def execute_hr_tool(
             result = await call_tool(server, row.remote_name, args, max_chars=8000)
         except Exception as exc:
             await append_audit(
-                session, actor_user_id=user.id, action="mcp_tool_call_failed",
-                object_type="mcp_tool", object_id=str(row.id),
+                session,
+                actor_user_id=user.id,
+                action="mcp_tool_call_failed",
+                object_type="mcp_tool",
+                object_id=str(row.id),
                 metadata={"server_id": str(server.id), "reason": type(exc).__name__},
                 ip_or_channel="agent_runtime",
             )
             return {"error": "MCP server hiện không khả dụng."}
         await append_audit(
-            session, actor_user_id=user.id, action="mcp_tool_call",
-            object_type="mcp_tool", object_id=str(row.id),
-            metadata={"server_id": str(server.id), "tool": row.remote_name,
-                      "result_chars": len(result)}, ip_or_channel="agent_runtime",
+            session,
+            actor_user_id=user.id,
+            action="mcp_tool_call",
+            object_type="mcp_tool",
+            object_id=str(row.id),
+            metadata={
+                "server_id": str(server.id),
+                "tool": row.remote_name,
+                "result_chars": len(result),
+            },
+            ip_or_channel="agent_runtime",
         )
         return {
             "untrusted_content": (

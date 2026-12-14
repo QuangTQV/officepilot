@@ -57,7 +57,9 @@ async def heartbeat(
     row.details = payload.details
     row.last_seen_at = datetime.now(UTC)
     incident = await session.scalar(
-        select(Incident).where(Incident.dedupe_key == f"heartbeat:{payload.component}").with_for_update()
+        select(Incident)
+        .where(Incident.dedupe_key == f"heartbeat:{payload.component}")
+        .with_for_update()
     )
     should_alert = False
     if payload.status == "healthy" and incident is not None and incident.status != "resolved":
@@ -66,10 +68,13 @@ async def heartbeat(
     elif payload.status in {"degraded", "unavailable"}:
         if incident is None:
             incident = Incident(
-                dedupe_key=f"heartbeat:{payload.component}", component=payload.component,
+                dedupe_key=f"heartbeat:{payload.component}",
+                component=payload.component,
                 severity="high" if payload.status == "unavailable" else "medium",
                 title=f"Thành phần {payload.component} báo trạng thái {payload.status}",
-                details="Heartbeat báo dịch vụ cần kiểm tra.", status="open", occurrence_count=1,
+                details="Heartbeat báo dịch vụ cần kiểm tra.",
+                status="open",
+                occurrence_count=1,
             )
             session.add(incident)
             should_alert = True
@@ -106,9 +111,19 @@ async def system_components(
                 "details": row.details,
             }
         )
-    for required in ("core_api", "postgresql", "telegram_gateway", "queue_worker", "gmail_watcher", "desktop_agent", "backup_worker"):
+    for required in (
+        "core_api",
+        "postgresql",
+        "telegram_gateway",
+        "queue_worker",
+        "gmail_watcher",
+        "desktop_agent",
+        "backup_worker",
+    ):
         if required not in seen:
-            components.append({"component": required, "status": "unknown", "last_seen_at": None, "details": {}})
+            components.append(
+                {"component": required, "status": "unknown", "last_seen_at": None, "details": {}}
+            )
     await session.commit()
     return components
 
@@ -117,7 +132,8 @@ async def system_components(
 async def list_incidents(
     state: str | None = Query(default=None, alias="status"),
     limit: int = Query(default=100, ge=1, le=500),
-    session: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)
+    session: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
 ) -> list[dict[str, Any]]:
     await require_permission(session, user, "system.monitor")
     query = select(Incident).order_by(Incident.last_seen_at.desc()).limit(limit)
@@ -127,10 +143,16 @@ async def list_incidents(
     await session.commit()
     return [
         {
-            "id": str(row.id), "component": row.component, "severity": row.severity,
-            "title": row.title, "details": row.details, "status": row.status,
-            "occurrence_count": row.occurrence_count, "first_seen_at": row.first_seen_at,
-            "last_seen_at": row.last_seen_at, "resolved_at": row.resolved_at,
+            "id": str(row.id),
+            "component": row.component,
+            "severity": row.severity,
+            "title": row.title,
+            "details": row.details,
+            "status": row.status,
+            "occurrence_count": row.occurrence_count,
+            "first_seen_at": row.first_seen_at,
+            "last_seen_at": row.last_seen_at,
+            "resolved_at": row.resolved_at,
         }
         for row in rows
     ]
@@ -140,7 +162,8 @@ async def list_incidents(
 async def update_incident(
     incident_id: uuid.UUID,
     payload: IncidentStatusPayload,
-    session: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)
+    session: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
 ) -> dict[str, str]:
     await require_permission(session, user, "system.monitor")
     row = await session.get(Incident, incident_id)
@@ -152,8 +175,12 @@ async def update_incident(
     else:
         row.resolved_at = datetime.now(UTC)
     await append_audit(
-        session, actor_user_id=user.id, action=f"incident_{payload.status}",
-        object_type="incident", object_id=str(row.id), metadata={"component": row.component},
+        session,
+        actor_user_id=user.id,
+        action=f"incident_{payload.status}",
+        object_type="incident",
+        object_id=str(row.id),
+        metadata={"component": row.component},
         ip_or_channel="dashboard",
     )
     await session.commit()
@@ -166,7 +193,8 @@ async def list_audit_logs(
     page_size: int = Query(default=50, ge=1, le=200),
     actor_user_id: uuid.UUID | None = None,
     action: str | None = Query(default=None, max_length=120),
-    session: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)
+    session: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
 ) -> list[dict[str, Any]]:
     await require_permission(session, user, "audit.read")
     query = select(AuditLog).order_by(AuditLog.occurred_at.desc())
@@ -174,18 +202,27 @@ async def list_audit_logs(
         query = query.where(AuditLog.actor_user_id == actor_user_id)
     if action:
         query = query.where(AuditLog.action == action)
-    rows = list((await session.scalars(query.offset((page - 1) * page_size).limit(page_size))).all())
+    rows = list(
+        (await session.scalars(query.offset((page - 1) * page_size).limit(page_size))).all()
+    )
     await append_audit(
-        session, actor_user_id=user.id, action="audit_logs_read", object_type="audit_log",
+        session,
+        actor_user_id=user.id,
+        action="audit_logs_read",
+        object_type="audit_log",
         metadata={"page": page, "page_size": page_size, "action_filter": action},
         ip_or_channel="dashboard",
     )
     await session.commit()
     return [
         {
-            "id": str(row.id), "actor_user_id": str(row.actor_user_id) if row.actor_user_id else None,
-            "action": row.action, "object_type": row.object_type, "object_id": row.object_id,
-            "metadata": row.metadata_json, "ip_or_channel": row.ip_or_channel,
+            "id": str(row.id),
+            "actor_user_id": str(row.actor_user_id) if row.actor_user_id else None,
+            "action": row.action,
+            "object_type": row.object_type,
+            "object_id": row.object_id,
+            "metadata": row.metadata_json,
+            "ip_or_channel": row.ip_or_channel,
             "occurred_at": row.occurred_at,
         }
         for row in rows
@@ -197,7 +234,11 @@ async def get_system_settings(
     session: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)
 ) -> dict[str, Any]:
     await require_permission(session, user, "system.monitor")
-    rows = list((await session.scalars(select(SystemSetting).where(SystemSetting.key.in_(SETTING_KEYS)))).all())
+    rows = list(
+        (
+            await session.scalars(select(SystemSetting).where(SystemSetting.key.in_(SETTING_KEYS)))
+        ).all()
+    )
     values = {row.key: row.value for row in rows}
     await session.commit()
     return values
@@ -205,8 +246,10 @@ async def get_system_settings(
 
 @router.put("/settings/{key}")
 async def update_system_setting(
-    key: str, payload: SettingPayload,
-    session: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)
+    key: str,
+    payload: SettingPayload,
+    session: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
     await require_permission(session, user, "system.backup.manage")
     if key not in SETTING_KEYS:
@@ -224,8 +267,13 @@ async def update_system_setting(
         if not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= 20:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Giới hạn phải từ 1 đến 20")
     await append_audit(
-        session, actor_user_id=user.id, action="system_setting_changed", object_type="system_setting",
-        object_id=key, metadata={"before": before, "after": payload.value}, ip_or_channel="dashboard",
+        session,
+        actor_user_id=user.id,
+        action="system_setting_changed",
+        object_type="system_setting",
+        object_id=key,
+        metadata={"before": before, "after": payload.value},
+        ip_or_channel="dashboard",
     )
     await session.commit()
     return {"key": key, "value": row.value}
@@ -234,15 +282,30 @@ async def update_system_setting(
 @router.get("/backups")
 async def list_backups(
     limit: int = Query(default=50, ge=1, le=200),
-    session: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)
+    session: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
 ) -> list[dict[str, Any]]:
     await require_permission(session, user, "system.backup.manage")
-    rows = list((await session.scalars(select(BackupRun).order_by(BackupRun.started_at.desc()).limit(limit))).all())
+    rows = list(
+        (
+            await session.scalars(
+                select(BackupRun).order_by(BackupRun.started_at.desc()).limit(limit)
+            )
+        ).all()
+    )
     await session.commit()
-    return [{"id": str(row.id), "status": row.status, "size_bytes": row.size_bytes,
-             "checksum": row.checksum, "error_code": row.error_code,
-             "started_at": row.started_at, "finished_at": row.finished_at}
-            for row in rows]
+    return [
+        {
+            "id": str(row.id),
+            "status": row.status,
+            "size_bytes": row.size_bytes,
+            "checksum": row.checksum,
+            "error_code": row.error_code,
+            "started_at": row.started_at,
+            "finished_at": row.finished_at,
+        }
+        for row in rows
+    ]
 
 
 @router.post("/backups/run", status_code=status.HTTP_202_ACCEPTED)
@@ -253,8 +316,13 @@ async def request_backup(
     run = BackupRun(status="queued")
     session.add(run)
     await append_audit(
-        session, actor_user_id=user.id, action="backup_requested", object_type="backup_run",
-        object_id=str(run.id), metadata={}, ip_or_channel="dashboard",
+        session,
+        actor_user_id=user.id,
+        action="backup_requested",
+        object_type="backup_run",
+        object_id=str(run.id),
+        metadata={},
+        ip_or_channel="dashboard",
     )
     await session.commit()
     return {"id": str(run.id), "status": run.status}

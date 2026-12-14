@@ -8,15 +8,20 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select, text
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from apps.core.app.api.dependencies import get_current_user, require_permission
 from apps.core.app.config import get_settings
 from apps.core.app.db import get_db
-from apps.core.app.models.hr import Department, Employee, EmployeeCompensation, EmployeeContract, User
-from apps.core.app.models.operations import ContractGenerationDraft, ContractTemplate
-from apps.core.app.models.operations import PrintJob
+from apps.core.app.models.hr import (
+    Department,
+    Employee,
+    EmployeeCompensation,
+    EmployeeContract,
+    User,
+)
+from apps.core.app.models.operations import ContractGenerationDraft, ContractTemplate, PrintJob
 from apps.core.app.rbac.authorize import ResourceContext, authorize
 from apps.core.app.security.crypto import decrypt_field, encrypt_field
 from apps.core.app.services.audit import append_audit
@@ -57,16 +62,6 @@ class PrintConfirm(BaseModel):
     confirmation_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
-class PrintPrepare(BaseModel):
-    contract_id: uuid.UUID
-    printer_name: str = Field(min_length=1, max_length=250)
-    copies: int = Field(default=1, ge=1, le=5)
-
-
-class PrintConfirm(BaseModel):
-    confirmation_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
-
-
 def _draft_hmac(payload_enc: str, user_id: uuid.UUID, draft_id: uuid.UUID) -> str:
     key = get_settings().app_secret_key.get_secret_value().encode()
     if len(key) < 32:
@@ -79,7 +74,9 @@ async def _employee_access(session: AsyncSession, user: User, employee: Employee
     decision = await authorize(session, user, "contract.create", context, channel="contracts")
     if not decision.allowed:
         await session.commit()
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "Bạn không có quyền tạo hợp đồng cho nhân viên này")
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN, "Bạn không có quyền tạo hợp đồng cho nhân viên này"
+        )
 
 
 @router.get("/contract-templates")
@@ -87,16 +84,33 @@ async def list_templates(
     session: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)
 ) -> list[dict[str, object]]:
     await require_permission(session, user, "contract.create")
-    rows = list((await session.scalars(select(ContractTemplate).order_by(ContractTemplate.name, ContractTemplate.version.desc()))).all())
+    rows = list(
+        (
+            await session.scalars(
+                select(ContractTemplate).order_by(
+                    ContractTemplate.name, ContractTemplate.version.desc()
+                )
+            )
+        ).all()
+    )
     await session.commit()
-    return [{"id": str(row.id), "name": row.name, "contract_type": row.contract_type,
-             "version": row.version, "placeholders": row.placeholders, "is_active": row.is_active}
-            for row in rows]
+    return [
+        {
+            "id": str(row.id),
+            "name": row.name,
+            "contract_type": row.contract_type,
+            "version": row.version,
+            "placeholders": row.placeholders,
+            "is_active": row.is_active,
+        }
+        for row in rows
+    ]
 
 
 @router.post("/contract-templates", status_code=status.HTTP_201_CREATED)
 async def create_template(
-    payload: TemplateCreate, session: AsyncSession = Depends(get_db),
+    payload: TemplateCreate,
+    session: AsyncSession = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> dict[str, str]:
     await require_permission(session, user, "contract.create")
@@ -104,16 +118,26 @@ async def create_template(
     if any(not re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", value) for value in placeholders):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Tên placeholder không hợp lệ")
     template = ContractTemplate(
-        name=payload.name.strip(), contract_type=payload.contract_type,
-        version=payload.version, file_path=f"HR_AI/templates/contracts/{payload.file_name}",
-        placeholders=placeholders, created_by=user.id,
+        name=payload.name.strip(),
+        contract_type=payload.contract_type,
+        version=payload.version,
+        file_path=f"HR_AI/templates/contracts/{payload.file_name}",
+        placeholders=placeholders,
+        created_by=user.id,
     )
     session.add(template)
     await append_audit(
-        session, actor_user_id=user.id, action="contract_template_registered",
-        object_type="contract_template", object_id=str(template.id),
-        metadata={"name": template.name, "version": template.version,
-                  "placeholder_count": len(placeholders)}, ip_or_channel="dashboard",
+        session,
+        actor_user_id=user.id,
+        action="contract_template_registered",
+        object_type="contract_template",
+        object_id=str(template.id),
+        metadata={
+            "name": template.name,
+            "version": template.version,
+            "placeholder_count": len(placeholders),
+        },
+        ip_or_channel="dashboard",
     )
     try:
         await session.commit()
@@ -125,7 +149,8 @@ async def create_template(
 
 @router.post("/contracts/prepare", status_code=status.HTTP_202_ACCEPTED)
 async def prepare_contract(
-    payload: ContractPrepare, session: AsyncSession = Depends(get_db),
+    payload: ContractPrepare,
+    session: AsyncSession = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> dict[str, object]:
     employee = await session.get(Employee, payload.employee_id)
@@ -133,30 +158,59 @@ async def prepare_contract(
     if employee is None or template is None or not template.is_active:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Không tìm thấy nhân viên hoặc mẫu hợp đồng")
     if employee.status != "active":
-        raise HTTPException(status.HTTP_409_CONFLICT, "Chỉ tạo hợp đồng cho nhân viên đang làm việc")
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "Chỉ tạo hợp đồng cho nhân viên đang làm việc"
+        )
     if payload.end_date is not None and payload.end_date < payload.start_date:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Ngày kết thúc trước ngày bắt đầu")
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, "Ngày kết thúc trước ngày bắt đầu"
+        )
     await _employee_access(session, user, employee)
     active_overlap = await session.scalar(
-        select(EmployeeContract.id).where(
+        select(EmployeeContract.id)
+        .where(
             EmployeeContract.employee_id == employee.id,
             EmployeeContract.contract_type == template.contract_type,
             EmployeeContract.status == "active",
             EmployeeContract.start_date <= (payload.end_date or date.max),
-            (EmployeeContract.end_date.is_(None)) | (EmployeeContract.end_date >= payload.start_date),
-        ).limit(1)
+            (EmployeeContract.end_date.is_(None))
+            | (EmployeeContract.end_date >= payload.start_date),
+        )
+        .limit(1)
     )
     if active_overlap:
-        raise HTTPException(status.HTTP_409_CONFLICT, "Có hợp đồng cùng loại đang hiệu lực chồng thời gian")
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "Có hợp đồng cùng loại đang hiệu lực chồng thời gian"
+        )
 
-    await session.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": f"contract-seq-{payload.start_date.year}"})
+    await session.execute(
+        text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
+        {"key": f"contract-seq-{payload.start_date.year}"},
+    )
     seq_prefix = f"HDLD-{payload.start_date.year}-"
-    previous = list((await session.scalars(select(EmployeeContract.contract_no).where(EmployeeContract.contract_no.like(f"{seq_prefix}%")))).all())
-    seq_values = [int(match.group(1)) for value in previous if (match := re.fullmatch(rf"HDLD-{payload.start_date.year}-(\d{{4,}})", value))]
+    previous = list(
+        (
+            await session.scalars(
+                select(EmployeeContract.contract_no).where(
+                    EmployeeContract.contract_no.like(f"{seq_prefix}%")
+                )
+            )
+        ).all()
+    )
+    seq_values = [
+        int(match.group(1))
+        for value in previous
+        if (match := re.fullmatch(rf"HDLD-{payload.start_date.year}-(\d{{4,}})", value))
+    ]
     contract_no = f"HDLD-{payload.start_date.year}-{max(seq_values, default=0) + 1:04d}"
     department_name = ""
     if employee.department_id:
-        department_name = await session.scalar(select(Department.name).where(Department.id == employee.department_id)) or ""
+        department_name = (
+            await session.scalar(
+                select(Department.name).where(Department.id == employee.department_id)
+            )
+            or ""
+        )
     values = {
         "full_name": employee.full_name,
         "employee_code": employee.employee_code,
@@ -171,19 +225,27 @@ async def prepare_contract(
     }
     if "national_id" in template.placeholders:
         if not employee.national_id_enc:
-            raise HTTPException(status.HTTP_409_CONFLICT, "Thiếu CCCD trong hồ sơ; chưa thể tạo hợp đồng")
+            raise HTTPException(
+                status.HTTP_409_CONFLICT, "Thiếu CCCD trong hồ sơ; chưa thể tạo hợp đồng"
+            )
         values["national_id"] = decrypt_field(
             employee.national_id_enc, get_settings().field_encryption_key.get_secret_value()
         )
     if "base_salary" in template.placeholders:
         context = ResourceContext(employee_id=employee.id, department_id=employee.department_id)
-        salary_permission = await authorize(session, user, "hr.salary.read", context, channel="contracts")
+        salary_permission = await authorize(
+            session, user, "hr.salary.read", context, channel="contracts"
+        )
         if not salary_permission.allowed:
             await session.commit()
-            raise HTTPException(status.HTTP_403_FORBIDDEN, "Bạn chưa được cấp quyền dùng dữ liệu lương")
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN, "Bạn chưa được cấp quyền dùng dữ liệu lương"
+            )
         compensation = await session.scalar(
-            select(EmployeeCompensation).where(EmployeeCompensation.employee_id == employee.id)
-            .order_by(EmployeeCompensation.effective_from.desc()).limit(1)
+            select(EmployeeCompensation)
+            .where(EmployeeCompensation.employee_id == employee.id)
+            .order_by(EmployeeCompensation.effective_from.desc())
+            .limit(1)
         )
         if compensation is None:
             raise HTTPException(status.HTTP_409_CONFLICT, "Chưa có dữ liệu lương để điền mẫu")
@@ -192,54 +254,84 @@ async def prepare_contract(
         )
     missing = [name for name in template.placeholders if not values.get(name)]
     if missing:
-        raise HTTPException(status.HTTP_409_CONFLICT, f"Thiếu trường bắt buộc trong hồ sơ: {', '.join(missing)}")
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, f"Thiếu trường bắt buộc trong hồ sơ: {', '.join(missing)}"
+        )
     overlap = await session.scalar(
-        select(EmployeeContract.id).where(
+        select(EmployeeContract.id)
+        .where(
             EmployeeContract.employee_id == employee.id,
             EmployeeContract.contract_type == template.contract_type,
             EmployeeContract.status == "active",
-        ).limit(1)
+        )
+        .limit(1)
     )
     raw = json.dumps(values, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     encrypted = encrypt_field(raw, get_settings().field_encryption_key.get_secret_value())
     draft_id = uuid.uuid4()
     draft = ContractGenerationDraft(
         id=draft_id,
-        employee_id=employee.id, template_id=template.id, contract_no=contract_no,
-        start_date=payload.start_date, end_date=payload.end_date,
-        replacements_enc=encrypted, payload_hash=_draft_hmac(encrypted, user.id, draft_id),
-        status="pending", expires_at=datetime.now(UTC) + timedelta(minutes=10), created_by=user.id,
+        employee_id=employee.id,
+        template_id=template.id,
+        contract_no=contract_no,
+        start_date=payload.start_date,
+        end_date=payload.end_date,
+        replacements_enc=encrypted,
+        payload_hash=_draft_hmac(encrypted, user.id, draft_id),
+        status="pending",
+        expires_at=datetime.now(UTC) + timedelta(minutes=10),
+        created_by=user.id,
     )
     session.add(draft)
     await append_audit(
-        session, actor_user_id=user.id, action="contract_generation_prepared",
-        object_type="contract_generation_draft", object_id=str(draft.id),
-        metadata={"employee_id": str(employee.id), "template_id": str(template.id),
-                  "contract_no": contract_no, "placeholder_count": len(template.placeholders)},
+        session,
+        actor_user_id=user.id,
+        action="contract_generation_prepared",
+        object_type="contract_generation_draft",
+        object_id=str(draft.id),
+        metadata={
+            "employee_id": str(employee.id),
+            "template_id": str(template.id),
+            "contract_no": contract_no,
+            "placeholder_count": len(template.placeholders),
+        },
         ip_or_channel="dashboard",
     )
     await session.commit()
-    return {"draft_id": str(draft.id), "confirmation_hash": draft.payload_hash,
-            "employee": employee.full_name, "contract_no": contract_no,
-            "contract_type": template.contract_type, "start_date": payload.start_date,
-            "end_date": payload.end_date, "expires_at": draft.expires_at,
-            "overlap_warning": bool(overlap), "confirmation_required": True}
+    return {
+        "draft_id": str(draft.id),
+        "confirmation_hash": draft.payload_hash,
+        "employee": employee.full_name,
+        "contract_no": contract_no,
+        "contract_type": template.contract_type,
+        "start_date": payload.start_date,
+        "end_date": payload.end_date,
+        "expires_at": draft.expires_at,
+        "overlap_warning": bool(overlap),
+        "confirmation_required": True,
+    }
 
 
 @router.post("/contracts/{draft_id}/confirm", status_code=status.HTTP_201_CREATED)
 async def confirm_contract(
-    draft_id: uuid.UUID, payload: ContractConfirm,
-    session: AsyncSession = Depends(get_db), user: User = Depends(get_current_user),
+    draft_id: uuid.UUID,
+    payload: ContractConfirm,
+    session: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
 ) -> dict[str, object]:
     draft = await session.scalar(
-        select(ContractGenerationDraft).where(ContractGenerationDraft.id == draft_id).with_for_update()
+        select(ContractGenerationDraft)
+        .where(ContractGenerationDraft.id == draft_id)
+        .with_for_update()
     )
     if draft is None or draft.created_by != user.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Không tìm thấy yêu cầu tạo hợp đồng")
     if draft.status != "pending" or draft.expires_at <= datetime.now(UTC):
         raise HTTPException(status.HTTP_409_CONFLICT, "Yêu cầu đã hết hạn hoặc đã được xử lý")
     expected = _draft_hmac(draft.replacements_enc, user.id, draft.id)
-    if not hmac.compare_digest(expected, payload.confirmation_hash) or not hmac.compare_digest(expected, draft.payload_hash):
+    if not hmac.compare_digest(expected, payload.confirmation_hash) or not hmac.compare_digest(
+        expected, draft.payload_hash
+    ):
         raise HTTPException(status.HTTP_409_CONFLICT, "Nội dung xác nhận không khớp")
     employee = await session.get(Employee, draft.employee_id)
     template = await session.get(ContractTemplate, draft.template_id)
@@ -248,67 +340,112 @@ async def confirm_contract(
     await _employee_access(session, user, employee)
     from apps.core.app.api.desktop import _call_desktop
 
-    raw = decrypt_field(draft.replacements_enc, get_settings().field_encryption_key.get_secret_value())
+    raw = decrypt_field(
+        draft.replacements_enc, get_settings().field_encryption_key.get_secret_value()
+    )
     replacements = json.loads(raw)
     safe_type = re.sub(r"[^A-Za-z0-9_-]", "_", template.contract_type)
     safe_code = re.sub(r"[^A-Za-z0-9_-]", "_", employee.employee_code)
     output_name = f"{safe_code}_{safe_type}_{draft.contract_no}.docx"
     result = await _call_desktop(
-        session, user, "/office/docx/fill",
-        {"template_path": template.file_path, "output_name": output_name, "replacements": replacements},
-        action="contract_document_generated", object_type="contract", object_id=draft.contract_no,
+        session,
+        user,
+        "/office/docx/fill",
+        {
+            "template_path": template.file_path,
+            "output_name": output_name,
+            "replacements": replacements,
+        },
+        action="contract_document_generated",
+        object_type="contract",
+        object_id=draft.contract_no,
     )
     contract = EmployeeContract(
-        employee_id=employee.id, contract_no=draft.contract_no,
-        contract_type=template.contract_type, contract_type_label=template.name,
-        start_date=draft.start_date, end_date=draft.end_date,
-        position=employee.position, status="draft", template_id=template.id,
-        file_path=result.get("path"), pdf_path=result.get("pdf_path"), created_by=user.id,
+        employee_id=employee.id,
+        contract_no=draft.contract_no,
+        contract_type=template.contract_type,
+        contract_type_label=template.name,
+        start_date=draft.start_date,
+        end_date=draft.end_date,
+        position=employee.position,
+        status="draft",
+        template_id=template.id,
+        file_path=result.get("path"),
+        pdf_path=result.get("pdf_path"),
+        created_by=user.id,
     )
     session.add(contract)
     draft.status = "completed"
     await append_audit(
-        session, actor_user_id=user.id, action="contract_record_created", object_type="contract",
-        object_id=draft.contract_no, metadata={"employee_id": str(employee.id),
-                                               "template_id": str(template.id), "status": "draft"},
+        session,
+        actor_user_id=user.id,
+        action="contract_record_created",
+        object_type="contract",
+        object_id=draft.contract_no,
+        metadata={
+            "employee_id": str(employee.id),
+            "template_id": str(template.id),
+            "status": "draft",
+        },
         ip_or_channel="dashboard",
     )
     await session.commit()
-    return {"id": str(contract.id), "contract_no": contract.contract_no,
-            "status": contract.status, "file_created": True}
+    return {
+        "id": str(contract.id),
+        "contract_no": contract.contract_no,
+        "status": contract.status,
+        "file_created": True,
+    }
 
 
 @router.get("/contracts")
 async def list_contracts(
     employee_id: uuid.UUID | None = None,
-    session: AsyncSession = Depends(get_db), user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
 ) -> list[dict[str, object]]:
     await require_permission(session, user, "hr.contract.read")
-    query = select(EmployeeContract, Employee).join(Employee, Employee.id == EmployeeContract.employee_id)
+    query = select(EmployeeContract, Employee).join(
+        Employee, Employee.id == EmployeeContract.employee_id
+    )
     if employee_id:
         query = query.where(EmployeeContract.employee_id == employee_id)
-    rows = list((await session.execute(query.order_by(EmployeeContract.start_date.desc()).limit(500))).all())
+    rows = list(
+        (await session.execute(query.order_by(EmployeeContract.start_date.desc()).limit(500))).all()
+    )
     visible = []
     for contract, employee in rows:
         context = ResourceContext(employee_id=employee.id, department_id=employee.department_id)
         decision = await authorize(session, user, "hr.contract.read", context, channel="contracts")
         if decision.allowed:
-            visible.append({"id": str(contract.id), "employee_id": str(employee.id),
-                            "employee_name": employee.full_name, "contract_no": contract.contract_no,
-                            "contract_type": contract.contract_type, "start_date": contract.start_date,
-                            "end_date": contract.end_date, "status": contract.status,
-                            "has_file": bool(contract.file_path)})
+            visible.append(
+                {
+                    "id": str(contract.id),
+                    "employee_id": str(employee.id),
+                    "employee_name": employee.full_name,
+                    "contract_no": contract.contract_no,
+                    "contract_type": contract.contract_type,
+                    "start_date": contract.start_date,
+                    "end_date": contract.end_date,
+                    "status": contract.status,
+                    "has_file": bool(contract.file_path),
+                }
+            )
     await session.commit()
     return visible
 
 
 @router.post("/contracts/{contract_id}/mark-signed")
 async def mark_contract_signed(
-    contract_id: uuid.UUID, payload: MarkSignedPayload,
-    session: AsyncSession = Depends(get_db), user: User = Depends(get_current_user),
+    contract_id: uuid.UUID,
+    payload: MarkSignedPayload,
+    session: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
 ) -> dict[str, str]:
     if not payload.confirmed:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Cần xác nhận đã ký bên ngoài hệ thống")
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, "Cần xác nhận đã ký bên ngoài hệ thống"
+        )
     await require_permission(session, user, "contract.create")
     contract = await session.get(EmployeeContract, contract_id)
     if contract is None:
@@ -321,15 +458,26 @@ async def mark_contract_signed(
         raise HTTPException(status.HTTP_409_CONFLICT, "Chỉ hợp đồng nháp mới có thể đánh dấu đã ký")
     contract.status = "active"
     await append_audit(
-        session, actor_user_id=user.id, action="contract_marked_signed", object_type="contract",
-        object_id=str(contract.id), metadata={"contract_no": contract.contract_no},
+        session,
+        actor_user_id=user.id,
+        action="contract_marked_signed",
+        object_type="contract",
+        object_id=str(contract.id),
+        metadata={"contract_no": contract.contract_no},
         ip_or_channel="dashboard",
     )
     await session.commit()
     return {"status": "active"}
 
 
-def _print_hash(user_id: uuid.UUID, job_id: uuid.UUID, contract_id: uuid.UUID, file_hash: str, printer: str, copies: int) -> str:
+def _print_hash(
+    user_id: uuid.UUID,
+    job_id: uuid.UUID,
+    contract_id: uuid.UUID,
+    file_hash: str,
+    printer: str,
+    copies: int,
+) -> str:
     key = get_settings().app_secret_key.get_secret_value().encode()
     if len(key) < 32:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Chưa cấu hình khóa xác nhận")
@@ -345,7 +493,11 @@ async def available_printers(
     from apps.core.app.api.desktop import _call_desktop
 
     result = await _call_desktop(
-        session, user, "/print/printers", {}, action="printer_list_read",
+        session,
+        user,
+        "/print/printers",
+        {},
+        action="printer_list_read",
         object_type="printer_list",
     )
     return [str(name) for name in result.get("printers", [])]
@@ -353,7 +505,8 @@ async def available_printers(
 
 @router.post("/print/prepare", status_code=status.HTTP_202_ACCEPTED)
 async def prepare_print(
-    payload: PrintPrepare, session: AsyncSession = Depends(get_db),
+    payload: PrintPrepare,
+    session: AsyncSession = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> dict[str, object]:
     await require_permission(session, user, "contract.print")
@@ -365,8 +518,13 @@ async def prepare_print(
         from apps.core.app.api.desktop import _call_desktop
 
         inspected = await _call_desktop(
-            session, user, "/print/inspect", {"path": printable_path},
-            action="print_file_inspected", object_type="contract", object_id=str(contract.id),
+            session,
+            user,
+            "/print/inspect",
+            {"path": printable_path},
+            action="print_file_inspected",
+            object_type="contract",
+            object_id=str(contract.id),
         )
     except HTTPException as exc:
         raise HTTPException(exc.status_code, "Tệp hợp đồng không sẵn sàng để in") from exc
@@ -374,57 +532,101 @@ async def prepare_print(
     if not re.fullmatch(r"[a-f0-9]{64}", digest):
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, "Desktop Agent trả checksum không hợp lệ")
     job_id = uuid.uuid4()
-    confirmation = _print_hash(user.id, job_id, contract.id, digest, payload.printer_name, payload.copies)
+    confirmation = _print_hash(
+        user.id, job_id, contract.id, digest, payload.printer_name, payload.copies
+    )
     job = PrintJob(
         id=job_id,
-        contract_id=contract.id, file_path=printable_path,
-        printer_name=payload.printer_name, copies=payload.copies,
-        status="awaiting_confirmation", requested_by=user.id,
-        confirmation_hash=confirmation, file_hash=digest,
+        contract_id=contract.id,
+        file_path=printable_path,
+        printer_name=payload.printer_name,
+        copies=payload.copies,
+        status="awaiting_confirmation",
+        requested_by=user.id,
+        confirmation_hash=confirmation,
+        file_hash=digest,
     )
     session.add(job)
     await append_audit(
-        session, actor_user_id=user.id, action="print_confirmation_requested",
-        object_type="print_job", object_id=str(job.id),
-        metadata={"contract_no": contract.contract_no, "printer": payload.printer_name,
-                  "copies": payload.copies, "file_hash": digest}, ip_or_channel="dashboard",
+        session,
+        actor_user_id=user.id,
+        action="print_confirmation_requested",
+        object_type="print_job",
+        object_id=str(job.id),
+        metadata={
+            "contract_no": contract.contract_no,
+            "printer": payload.printer_name,
+            "copies": payload.copies,
+            "file_hash": digest,
+        },
+        ip_or_channel="dashboard",
     )
     await session.commit()
-    return {"print_job_id": str(job.id), "confirmation_hash": confirmation,
-            "contract_no": contract.contract_no, "employee_id": str(contract.employee_id),
-            "printer_name": payload.printer_name, "copies": payload.copies,
-            "message": "Xác nhận gửi lệnh in. Hệ thống chỉ báo đã gửi lệnh, không xác nhận giấy đã in."}
+    return {
+        "print_job_id": str(job.id),
+        "confirmation_hash": confirmation,
+        "contract_no": contract.contract_no,
+        "employee_id": str(contract.employee_id),
+        "printer_name": payload.printer_name,
+        "copies": payload.copies,
+        "message": "Xác nhận gửi lệnh in. Hệ thống chỉ báo đã gửi lệnh, không xác nhận giấy đã in.",
+    }
 
 
 @router.post("/print/{job_id}/confirm")
 async def confirm_print(
-    job_id: uuid.UUID, payload: PrintConfirm,
-    session: AsyncSession = Depends(get_db), user: User = Depends(get_current_user),
+    job_id: uuid.UUID,
+    payload: PrintConfirm,
+    session: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
 ) -> dict[str, str]:
     await require_permission(session, user, "contract.print")
     job = await session.scalar(select(PrintJob).where(PrintJob.id == job_id).with_for_update())
     if job is None or job.requested_by != user.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Không tìm thấy yêu cầu in")
-    expected = _print_hash(user.id, job.id, job.contract_id, job.file_hash, job.printer_name, job.copies)
-    if job.status != "awaiting_confirmation" or not hmac.compare_digest(expected, payload.confirmation_hash) or not hmac.compare_digest(expected, job.confirmation_hash):
-        raise HTTPException(status.HTTP_409_CONFLICT, "Yêu cầu in đã xử lý hoặc xác nhận không khớp")
+    expected = _print_hash(
+        user.id, job.id, job.contract_id, job.file_hash, job.printer_name, job.copies
+    )
+    if (
+        job.status != "awaiting_confirmation"
+        or not hmac.compare_digest(expected, payload.confirmation_hash)
+        or not hmac.compare_digest(expected, job.confirmation_hash)
+    ):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "Yêu cầu in đã xử lý hoặc xác nhận không khớp"
+        )
     job.status = "sending"
     await session.commit()
     from apps.core.app.api.desktop import _call_desktop
 
     try:
         await _call_desktop(
-            session, user, "/print/send",
-            {"path": job.file_path, "printer_name": job.printer_name,
-             "copies": job.copies, "expected_sha256": job.file_hash},
-            action="print_command_sent", object_type="print_job", object_id=str(job.id),
+            session,
+            user,
+            "/print/send",
+            {
+                "path": job.file_path,
+                "printer_name": job.printer_name,
+                "copies": job.copies,
+                "expected_sha256": job.file_hash,
+            },
+            action="print_command_sent",
+            object_type="print_job",
+            object_id=str(job.id),
         )
         job.status = "sent"
         job.sent_at = datetime.now(UTC)
         await append_audit(
-            session, actor_user_id=user.id, action="print_job_sent", object_type="print_job",
-            object_id=str(job.id), metadata={"contract_id": str(job.contract_id),
-                                            "printer": job.printer_name, "copies": job.copies},
+            session,
+            actor_user_id=user.id,
+            action="print_job_sent",
+            object_type="print_job",
+            object_id=str(job.id),
+            metadata={
+                "contract_id": str(job.contract_id),
+                "printer": job.printer_name,
+                "copies": job.copies,
+            },
             ip_or_channel="dashboard",
         )
         await session.commit()

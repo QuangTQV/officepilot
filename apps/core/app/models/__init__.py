@@ -1,4 +1,3 @@
-from apps.core.app.models.email import EmailMessage, VerificationItem
 from apps.core.app.models.audit import AuditLog
 from apps.core.app.models.documents import (
     Document,
@@ -8,6 +7,7 @@ from apps.core.app.models.documents import (
     WikiPage,
     WikiPageVersion,
 )
+from apps.core.app.models.email import EmailMessage, VerificationItem
 from apps.core.app.models.hr import (
     DashboardSession,
     Department,
@@ -29,13 +29,13 @@ from apps.core.app.models.jobs import Job
 from apps.core.app.models.operations import (
     BackupRun,
     ComponentHeartbeat,
-    ContractTemplate,
     ContractGenerationDraft,
+    ContractTemplate,
     DesktopOperationConfirmation,
     ImportBatch,
     ImportMapping,
-    IncidentAlertDelivery,
     Incident,
+    IncidentAlertDelivery,
     MCPServer,
     MCPTool,
     MCPToolConfirmation,

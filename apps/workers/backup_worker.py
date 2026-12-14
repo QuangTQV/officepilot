@@ -17,8 +17,8 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import httpx
-from sqlalchemy.engine import make_url
 from sqlalchemy import select
+from sqlalchemy.engine import make_url
 
 from apps.core.app.config import get_settings
 from apps.core.app.db import SessionLocal
@@ -36,7 +36,11 @@ def _key() -> bytes:
     if not value:
         raise RuntimeError("backup_key_missing")
     try:
-        raw = bytes.fromhex(value) if len(value) == 64 else base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+        raw = (
+            bytes.fromhex(value)
+            if len(value) == 64
+            else base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+        )
     except (ValueError, base64.binascii.Error) as exc:
         raise RuntimeError("backup_key_invalid") from exc
     if len(raw) != 32:
@@ -61,7 +65,9 @@ def _dump_database(destination: Path) -> None:
     if database_url.password:
         env["PGPASSWORD"] = database_url.password
     with destination.open("wb") as output:
-        result = subprocess.run(command, stdout=output, stderr=subprocess.DEVNULL, env=env, timeout=900, check=False)
+        result = subprocess.run(
+            command, stdout=output, stderr=subprocess.DEVNULL, env=env, timeout=900, check=False
+        )
     if result.returncode != 0:
         raise RuntimeError("database_dump_failed")
 
@@ -112,8 +118,12 @@ async def _google_token(http: httpx.AsyncClient) -> str:
     token_data = json.loads(token_path.read_text(encoding="utf-8"))
     response = await http.post(
         "https://oauth2.googleapis.com/token",
-        data={"client_id": client["client_id"], "client_secret": client["client_secret"],
-              "refresh_token": token_data["refresh_token"], "grant_type": "refresh_token"},
+        data={
+            "client_id": client["client_id"],
+            "client_secret": client["client_secret"],
+            "refresh_token": token_data["refresh_token"],
+            "grant_type": "refresh_token",
+        },
     )
     response.raise_for_status()
     return str(response.json()["access_token"])
@@ -125,31 +135,44 @@ async def _upload_and_verify(http: httpx.AsyncClient, path: Path, checksum: str)
         raise RuntimeError("drive_folder_missing")
     token = await _google_token(http)
     filename = f"officepilot-backup-{datetime.now(UTC):%Y%m%dT%H%M%SZ}.opb"
-    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json; charset=UTF-8",
-               "X-Upload-Content-Type": "application/octet-stream", "X-Upload-Content-Length": str(path.stat().st_size)}
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Content-Type": "application/json; charset=UTF-8",
+        "X-Upload-Content-Type": "application/octet-stream",
+        "X-Upload-Content-Length": str(path.stat().st_size),
+    }
     metadata = {"name": filename, "parents": [folder_id], "mimeType": "application/octet-stream"}
     start = await http.post(
         "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable",
-        params={"fields": "id,name,size,md5Checksum"}, headers=headers, json=metadata,
+        params={"fields": "id,name,size,md5Checksum"},
+        headers=headers,
+        json=metadata,
     )
     start.raise_for_status()
     upload_url = start.headers.get("location")
     if not upload_url:
         raise RuntimeError("drive_upload_session_missing")
+
     async def stream_backup():
         with path.open("rb") as stream:
             while chunk := await asyncio.to_thread(stream.read, 1024 * 1024):
                 yield chunk
 
     uploaded = await http.put(
-        upload_url, content=stream_backup(),
-        headers={"Content-Type": "application/octet-stream", "Content-Length": str(path.stat().st_size)},
+        upload_url,
+        content=stream_backup(),
+        headers={
+            "Content-Type": "application/octet-stream",
+            "Content-Length": str(path.stat().st_size),
+        },
     )
     uploaded.raise_for_status()
     file_id = str(uploaded.json()["id"])
     verified_hash = hashlib.sha256()
     async with http.stream(
-        "GET", f"{DRIVE_API}/{file_id}", params={"alt": "media"},
+        "GET",
+        f"{DRIVE_API}/{file_id}",
+        params={"alt": "media"},
         headers={"Authorization": f"Bearer {token}"},
     ) as verified:
         verified.raise_for_status()
@@ -168,13 +191,21 @@ async def _prune_old_backups(http: httpx.AsyncClient, token: str, folder_id: str
         retention = 8
     query = f"'{folder_id}' in parents and trashed = false and name contains 'officepilot-backup-'"
     response = await http.get(
-        DRIVE_API, params={"q": query, "orderBy": "createdTime desc", "fields": "files(id,name,createdTime)", "pageSize": 100},
+        DRIVE_API,
+        params={
+            "q": query,
+            "orderBy": "createdTime desc",
+            "fields": "files(id,name,createdTime)",
+            "pageSize": 100,
+        },
         headers={"Authorization": f"Bearer {token}"},
     )
     response.raise_for_status()
     files = response.json().get("files", [])
     for item in files[retention:]:
-        removed = await http.delete(f"{DRIVE_API}/{item['id']}", headers={"Authorization": f"Bearer {token}"})
+        removed = await http.delete(
+            f"{DRIVE_API}/{item['id']}", headers={"Authorization": f"Bearer {token}"}
+        )
         removed.raise_for_status()
 
 
@@ -190,13 +221,20 @@ async def _run_one(run_id: uuid.UUID) -> None:
             logger.warning("Backup run failed: %s", type(exc).__name__)
             size, checksum, drive_id = None, None, None
             safe_codes = {
-                "backup_key_missing", "backup_key_invalid", "unsupported_database",
-                "database_dump_failed", "google_oauth_missing", "drive_folder_missing",
-                "drive_upload_session_missing", "drive_checksum_mismatch",
+                "backup_key_missing",
+                "backup_key_invalid",
+                "unsupported_database",
+                "database_dump_failed",
+                "google_oauth_missing",
+                "drive_folder_missing",
+                "drive_upload_session_missing",
+                "drive_checksum_mismatch",
             }
             candidate = str(exc)
             state = "failed"
-            error_code = candidate if candidate in safe_codes else type(exc).__name__.casefold()[:100]
+            error_code = (
+                candidate if candidate in safe_codes else type(exc).__name__.casefold()[:100]
+            )
     async with SessionLocal() as session:
         row = await session.get(BackupRun, run_id)
         if row is None:
@@ -208,8 +246,12 @@ async def _run_one(run_id: uuid.UUID) -> None:
         row.error_code = error_code
         row.finished_at = datetime.now(UTC)
         await append_audit(
-            session, action=f"backup_{state}", object_type="backup_run", object_id=str(row.id),
-            metadata={"size_bytes": size, "error_code": error_code}, ip_or_channel="backup_worker",
+            session,
+            action=f"backup_{state}",
+            object_type="backup_run",
+            object_id=str(row.id),
+            metadata={"size_bytes": size, "error_code": error_code},
+            ip_or_channel="backup_worker",
         )
         await session.commit()
 
@@ -226,7 +268,9 @@ async def _schedule_weekly_backup() -> None:
     zone = ZoneInfo(os.getenv("TZ", "Asia/Ho_Chi_Minh"))
     local_now = datetime.now(zone)
     days_back = (local_now.weekday() - weekday) % 7
-    due = (local_now - timedelta(days=days_back)).replace(hour=hour, minute=minute, second=0, microsecond=0)
+    due = (local_now - timedelta(days=days_back)).replace(
+        hour=hour, minute=minute, second=0, microsecond=0
+    )
     if due > local_now:
         due -= timedelta(days=7)
     async with SessionLocal() as session:
@@ -237,8 +281,11 @@ async def _schedule_weekly_backup() -> None:
             row = BackupRun(status="queued")
             session.add(row)
             await append_audit(
-                session, action="scheduled_backup_requested", object_type="backup_run",
-                metadata={"scheduled_at": due.isoformat()}, ip_or_channel="backup_worker",
+                session,
+                action="scheduled_backup_requested",
+                object_type="backup_run",
+                metadata={"scheduled_at": due.isoformat()},
+                ip_or_channel="backup_worker",
             )
             await session.commit()
 
@@ -250,7 +297,11 @@ async def run() -> None:
         await _schedule_weekly_backup()
         async with SessionLocal() as session:
             row = await session.scalar(
-                select(BackupRun).where(BackupRun.status == "queued").order_by(BackupRun.started_at).with_for_update(skip_locked=True).limit(1)
+                select(BackupRun)
+                .where(BackupRun.status == "queued")
+                .order_by(BackupRun.started_at)
+                .with_for_update(skip_locked=True)
+                .limit(1)
             )
             if row is not None:
                 row.status = "running"

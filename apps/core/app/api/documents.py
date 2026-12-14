@@ -124,13 +124,24 @@ async def ingest_document(
     if conflict_candidate is not None:
         candidates.append(conflict_candidate)
     if query_vector is not None:
-        semantic_rows = list((await session.execute(
-            select(DocumentChunk.document_id, DocumentChunk.embedding.cosine_distance(query_vector))
-            .join(Document, Document.id == DocumentChunk.document_id)
-            .where(Document.status == "active", Document.access_level.in_(["public", "internal"]),
-                   DocumentChunk.embedding.is_not(None))
-            .order_by(DocumentChunk.embedding.cosine_distance(query_vector)).limit(40)
-        )).all())
+        semantic_rows = list(
+            (
+                await session.execute(
+                    select(
+                        DocumentChunk.document_id,
+                        DocumentChunk.embedding.cosine_distance(query_vector),
+                    )
+                    .join(Document, Document.id == DocumentChunk.document_id)
+                    .where(
+                        Document.status == "active",
+                        Document.access_level.in_(["public", "internal"]),
+                        DocumentChunk.embedding.is_not(None),
+                    )
+                    .order_by(DocumentChunk.embedding.cosine_distance(query_vector))
+                    .limit(40)
+                )
+            ).all()
+        )
         known_ids = {item.id for item in candidates}
         for document_id, distance in semantic_rows:
             if distance is None or float(distance) > 0.28 or document_id in known_ids:
@@ -146,23 +157,39 @@ async def ingest_document(
         try:
             differences = await compare_documents(
                 gateway,
-                title_a=candidate.title, version_a=candidate.version,
-                source_a=candidate.source_name, content_a=candidate.content_text,
-                title_b=payload.title, version_b=payload.version,
-                source_b=payload.source_name, content_b=payload.content,
+                title_a=candidate.title,
+                version_a=candidate.version,
+                source_a=candidate.source_name,
+                content_a=candidate.content_text,
+                title_b=payload.title,
+                version_b=payload.version,
+                source_b=payload.source_name,
+                content_b=payload.content,
             )
             if differences:
-                analyzed.append((candidate, {
-                    "match_basis": "metadata_and_semantic" if candidate is conflict_candidate else "semantic_similarity",
-                    "differences": differences,
-                }))
+                analyzed.append(
+                    (
+                        candidate,
+                        {
+                            "match_basis": "metadata_and_semantic"
+                            if candidate is conflict_candidate
+                            else "semantic_similarity",
+                            "differences": differences,
+                        },
+                    )
+                )
         except Exception as exc:
             if candidate is conflict_candidate:
-                analyzed.append((candidate, {
-                    "match_basis": "metadata_match",
-                    "comparison_pending": True,
-                    "comparison_error": type(exc).__name__,
-                }))
+                analyzed.append(
+                    (
+                        candidate,
+                        {
+                            "match_basis": "metadata_match",
+                            "comparison_pending": True,
+                            "comparison_error": type(exc).__name__,
+                        },
+                    )
+                )
     document = Document(
         title=payload.title.strip(),
         document_no=payload.document_no,
@@ -189,19 +216,29 @@ async def ingest_document(
                 "document_no": payload.document_no,
                 "previous_version": candidate.version,
                 "new_version": payload.version,
-                "previous_effective_from": candidate.effective_from.isoformat() if candidate.effective_from else None,
-                "new_effective_from": payload.effective_from.isoformat() if payload.effective_from else None,
+                "previous_effective_from": candidate.effective_from.isoformat()
+                if candidate.effective_from
+                else None,
+                "new_effective_from": payload.effective_from.isoformat()
+                if payload.effective_from
+                else None,
             },
         )
         session.add(conflict)
         await session.flush()
         conflicts.append(conflict)
         await append_audit(
-            session, actor_user_id=user.id, action="document_conflict_detected",
-            object_type="document_conflict", object_id=str(conflict.id),
-            metadata={"document_a_id": str(candidate.id), "document_b_id": str(document.id),
-                      "match_basis": differences["match_basis"],
-                      "difference_count": len(differences.get("differences", []))},
+            session,
+            actor_user_id=user.id,
+            action="document_conflict_detected",
+            object_type="document_conflict",
+            object_id=str(conflict.id),
+            metadata={
+                "document_a_id": str(candidate.id),
+                "document_b_id": str(document.id),
+                "match_basis": differences["match_basis"],
+                "difference_count": len(differences.get("differences", [])),
+            },
             ip_or_channel=f"{payload.platform}_gateway",
         )
     embeddings: list[list[float] | None] = [None] * len(parts)
@@ -287,13 +324,20 @@ async def search_documents(
         ).all()
         lexical_terms = [word for word in payload.query.split() if len(word) > 1][:12]
         lexical_rows = (
-            await session.execute(
-                base_query.where(
-                    or_(*(DocumentChunk.content.ilike(f"%{word}%") for word in lexical_terms))
-                ).limit(100)
-            )
-        ).all() if lexical_terms else []
-        unique_rows = {(chunk.id, document.id): (chunk, document) for chunk, document in [*vector_rows, *lexical_rows]}
+            (
+                await session.execute(
+                    base_query.where(
+                        or_(*(DocumentChunk.content.ilike(f"%{word}%") for word in lexical_terms))
+                    ).limit(100)
+                )
+            ).all()
+            if lexical_terms
+            else []
+        )
+        unique_rows = {
+            (chunk.id, document.id): (chunk, document)
+            for chunk, document in [*vector_rows, *lexical_rows]
+        }
         rows = list(unique_rows.values())
     else:
         rows = (await session.execute(base_query.limit(5000))).all()
@@ -376,7 +420,9 @@ async def upload_document(
 
             from openpyxl import load_workbook
 
-            workbook = load_workbook(BytesIO(raw), read_only=True, data_only=False, keep_links=False)
+            workbook = load_workbook(
+                BytesIO(raw), read_only=True, data_only=False, keep_links=False
+            )
             sheets = []
             cell_count = 0
             for sheet in workbook.worksheets:
@@ -437,7 +483,9 @@ async def _require_document_decision(session: AsyncSession, user: User) -> None:
     decision = await authorize(session, user, "docs.conflict.decide", channel="dashboard")
     if not decision.allowed:
         await session.commit()
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "Bạn không có quyền xem hoặc quyết định xung đột tài liệu")
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN, "Bạn không có quyền xem hoặc quyết định xung đột tài liệu"
+        )
 
 
 @router.get("")
@@ -492,8 +540,13 @@ async def get_document_for_review(
     if document is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Không tìm thấy tài liệu")
     await append_audit(
-        session, actor_user_id=user.id, action="document_review_read", object_type="document",
-        object_id=str(document.id), metadata={"status": document.status}, ip_or_channel="dashboard",
+        session,
+        actor_user_id=user.id,
+        action="document_review_read",
+        object_type="document",
+        object_id=str(document.id),
+        metadata={"status": document.status},
+        ip_or_channel="dashboard",
     )
     await session.commit()
     return {"id": str(document.id), "title": document.title, "content": document.content_text}
@@ -518,13 +571,15 @@ async def review_document(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Không tìm thấy tài liệu")
     if payload.status == "active":
         open_conflict = await session.scalar(
-            select(DocumentConflict.id).where(
+            select(DocumentConflict.id)
+            .where(
                 DocumentConflict.status == "open",
                 or_(
                     DocumentConflict.document_a_id == document.id,
                     DocumentConflict.document_b_id == document.id,
                 ),
-            ).limit(1)
+            )
+            .limit(1)
         )
         if open_conflict:
             raise HTTPException(
@@ -563,22 +618,36 @@ async def list_document_conflicts(
         document_b = await session.get(Document, conflict.document_b_id)
         if document_a is None or document_b is None:
             continue
-        result.append({
-            "id": str(conflict.id),
-            "status": conflict.status,
-            "created_at": conflict.created_at.isoformat(),
-            "differences": conflict.differences,
-            "document_a": {"id": str(document_a.id), "title": document_a.title,
-                           "document_no": document_a.document_no, "version": document_a.version,
-                           "status": document_a.status},
-            "document_b": {"id": str(document_b.id), "title": document_b.title,
-                           "document_no": document_b.document_no, "version": document_b.version,
-                           "status": document_b.status},
-            "resolution": conflict.resolution,
-        })
+        result.append(
+            {
+                "id": str(conflict.id),
+                "status": conflict.status,
+                "created_at": conflict.created_at.isoformat(),
+                "differences": conflict.differences,
+                "document_a": {
+                    "id": str(document_a.id),
+                    "title": document_a.title,
+                    "document_no": document_a.document_no,
+                    "version": document_a.version,
+                    "status": document_a.status,
+                },
+                "document_b": {
+                    "id": str(document_b.id),
+                    "title": document_b.title,
+                    "document_no": document_b.document_no,
+                    "version": document_b.version,
+                    "status": document_b.status,
+                },
+                "resolution": conflict.resolution,
+            }
+        )
     await append_audit(
-        session, actor_user_id=user.id, action="document_conflict_list_read",
-        object_type="document_conflict", metadata={"count": len(result)}, ip_or_channel="dashboard",
+        session,
+        actor_user_id=user.id,
+        action="document_conflict_list_read",
+        object_type="document_conflict",
+        metadata={"count": len(result)},
+        ip_or_channel="dashboard",
     )
     await session.commit()
     return result
@@ -599,23 +668,39 @@ async def get_document_conflict(
     if document_a is None or document_b is None:
         raise HTTPException(status.HTTP_409_CONFLICT, "Thiếu tài liệu nguồn của xung đột")
     await append_audit(
-        session, actor_user_id=user.id, action="document_conflict_content_read",
-        object_type="document_conflict", object_id=str(conflict.id),
+        session,
+        actor_user_id=user.id,
+        action="document_conflict_content_read",
+        object_type="document_conflict",
+        object_id=str(conflict.id),
         metadata={"document_a_id": str(document_a.id), "document_b_id": str(document_b.id)},
         ip_or_channel="dashboard",
     )
     await session.commit()
     return {
-        "id": str(conflict.id), "status": conflict.status,
+        "id": str(conflict.id),
+        "status": conflict.status,
         "differences": conflict.differences,
-        "document_a": {"id": str(document_a.id), "title": document_a.title,
-                       "document_no": document_a.document_no, "version": document_a.version,
-                       "effective_from": document_a.effective_from.isoformat() if document_a.effective_from else None,
-                       "content": document_a.content_text},
-        "document_b": {"id": str(document_b.id), "title": document_b.title,
-                       "document_no": document_b.document_no, "version": document_b.version,
-                       "effective_from": document_b.effective_from.isoformat() if document_b.effective_from else None,
-                       "content": document_b.content_text},
+        "document_a": {
+            "id": str(document_a.id),
+            "title": document_a.title,
+            "document_no": document_a.document_no,
+            "version": document_a.version,
+            "effective_from": document_a.effective_from.isoformat()
+            if document_a.effective_from
+            else None,
+            "content": document_a.content_text,
+        },
+        "document_b": {
+            "id": str(document_b.id),
+            "title": document_b.title,
+            "document_no": document_b.document_no,
+            "version": document_b.version,
+            "effective_from": document_b.effective_from.isoformat()
+            if document_b.effective_from
+            else None,
+            "content": document_b.content_text,
+        },
     }
 
 
@@ -656,27 +741,50 @@ async def decide_document_conflict(
     conflict.resolution = payload.choice
     conflict.resolved_by = user.id
     conflict.resolved_at = datetime.now(UTC)
-    session.add(DocumentConflictDecision(
-        conflict_id=conflict.id, decided_by=user.id, choice=payload.choice,
-        note=(payload.note or "").strip()[:1000] or None,
-    ))
-    await append_audit(
-        session, actor_user_id=user.id, action="document_conflict_decided",
-        object_type="document_conflict", object_id=str(conflict.id),
-        metadata={"choice": payload.choice, "winner_document_id": str(winner.id),
-                  "loser_document_id": str(loser.id)}, ip_or_channel="dashboard",
+    session.add(
+        DocumentConflictDecision(
+            conflict_id=conflict.id,
+            decided_by=user.id,
+            choice=payload.choice,
+            note=(payload.note or "").strip()[:1000] or None,
+        )
     )
-    affected_wiki_pages = list((await session.scalars(
-        select(WikiPage).where(WikiPage.source_document_ids.contains([str(loser.id)]))
-        .with_for_update()
-    )).all())
+    await append_audit(
+        session,
+        actor_user_id=user.id,
+        action="document_conflict_decided",
+        object_type="document_conflict",
+        object_id=str(conflict.id),
+        metadata={
+            "choice": payload.choice,
+            "winner_document_id": str(winner.id),
+            "loser_document_id": str(loser.id),
+        },
+        ip_or_channel="dashboard",
+    )
+    affected_wiki_pages = list(
+        (
+            await session.scalars(
+                select(WikiPage)
+                .where(WikiPage.source_document_ids.contains([str(loser.id)]))
+                .with_for_update()
+            )
+        ).all()
+    )
     for page in affected_wiki_pages:
         page.status = "needs_review"
         await append_audit(
-            session, actor_user_id=user.id, action="wiki_page_marked_needs_review",
-            object_type="wiki_page", object_id=str(page.id),
-            metadata={"slug": page.slug, "source_document_id": str(loser.id),
-                      "conflict_id": str(conflict.id)}, ip_or_channel="dashboard",
+            session,
+            actor_user_id=user.id,
+            action="wiki_page_marked_needs_review",
+            object_type="wiki_page",
+            object_id=str(page.id),
+            metadata={
+                "slug": page.slug,
+                "source_document_id": str(loser.id),
+                "conflict_id": str(conflict.id),
+            },
+            ip_or_channel="dashboard",
         )
     await session.commit()
     return {"id": str(conflict.id), "status": conflict.status, "resolution": payload.choice}
@@ -717,14 +825,22 @@ async def reopen_document_conflict(
     conflict.resolution = None
     conflict.resolved_by = None
     conflict.resolved_at = None
-    session.add(DocumentConflictDecision(
-        conflict_id=conflict.id, decided_by=user.id, choice="reopened",
-        note="Được mở lại trong thời hạn 30 ngày",
-    ))
+    session.add(
+        DocumentConflictDecision(
+            conflict_id=conflict.id,
+            decided_by=user.id,
+            choice="reopened",
+            note="Được mở lại trong thời hạn 30 ngày",
+        )
+    )
     await append_audit(
-        session, actor_user_id=user.id, action="document_conflict_reopened",
-        object_type="document_conflict", object_id=str(conflict.id),
-        metadata={"previous_resolution": previous_resolution}, ip_or_channel="dashboard",
+        session,
+        actor_user_id=user.id,
+        action="document_conflict_reopened",
+        object_type="document_conflict",
+        object_id=str(conflict.id),
+        metadata={"previous_resolution": previous_resolution},
+        ip_or_channel="dashboard",
     )
     await session.commit()
     return {"id": str(conflict.id), "status": conflict.status}

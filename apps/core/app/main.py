@@ -37,6 +37,8 @@ async def start_operations_monitor() -> None:
 async def stop_operations_monitor() -> None:
     if _operations_monitor_task is not None:
         _operations_monitor_task.cancel()
+
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[

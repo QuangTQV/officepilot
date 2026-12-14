@@ -18,9 +18,7 @@ from packages.llm_gateway.types import (
 )
 
 
-def _patch_httpx_transport(
-    monkeypatch: pytest.MonkeyPatch, transport: httpx.MockTransport
-) -> None:
+def _patch_httpx_transport(monkeypatch: pytest.MonkeyPatch, transport: httpx.MockTransport) -> None:
     real_async_client = httpx.AsyncClient
 
     def _client_factory(*args: Any, **kwargs: Any) -> httpx.AsyncClient:
@@ -109,9 +107,10 @@ async def test_openai_compat_serializes_plain_text_images_and_utf8_raw_arguments
         ]
     )
     await provider.chat(req_fallback_utf8)
-    assert "Trần Thị Minh Châu" in captured_bodies[1]["messages"][0]["tool_calls"][0]["function"][
-        "arguments"
-    ]
+    assert (
+        "Trần Thị Minh Châu"
+        in captured_bodies[1]["messages"][0]["tool_calls"][0]["function"]["arguments"]
+    )
 
 
 @pytest.mark.asyncio

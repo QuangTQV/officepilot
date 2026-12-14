@@ -10,7 +10,11 @@ def working_weekdays() -> set[int]:
     configured = os.getenv("WORKING_DAYS", "MON-FRI").strip().upper()
     if configured == "MON-FRI":
         return {0, 1, 2, 3, 4}
-    days = {WEEKDAY_CODES[part.strip()] for part in configured.split(",") if part.strip() in WEEKDAY_CODES}
+    days = {
+        WEEKDAY_CODES[part.strip()]
+        for part in configured.split(",")
+        if part.strip() in WEEKDAY_CODES
+    }
     return days or {0, 1, 2, 3, 4}
 
 
@@ -24,7 +28,9 @@ def holidays() -> set[date]:
     return result
 
 
-def day_slots(start: date, end: date, start_session: str, end_session: str, current: date) -> set[str]:
+def day_slots(
+    start: date, end: date, start_session: str, end_session: str, current: date
+) -> set[str]:
     if current.weekday() not in working_weekdays() or current in holidays():
         return set()
     if start == end:

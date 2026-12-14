@@ -106,7 +106,9 @@ async def _user_for_request(
     session: AsyncSession, payload: DesktopIdentity, permission_code: str
 ) -> User:
     field = f"{payload.platform}_user_id"
-    user = await session.scalar(select(User).where(getattr(User, field) == payload.platform_user_id))
+    user = await session.scalar(
+        select(User).where(getattr(User, field) == payload.platform_user_id)
+    )
     if user is None or not user.is_active:
         await append_audit(
             session,
@@ -116,15 +118,20 @@ async def _user_for_request(
             ip_or_channel=f"{payload.platform}_gateway",
         )
         await session.commit()
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "Tài khoản chưa được liên kết hoặc không hoạt động")
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN, "Tài khoản chưa được liên kết hoặc không hoạt động"
+        )
     if user.employee_id is not None:
         employee_status = await session.scalar(
             select(Employee.status).where(Employee.id == user.employee_id)
         )
         if employee_status == "terminated":
             await append_audit(
-                session, actor_user_id=user.id, action="desktop_access_denied",
-                object_type="user", object_id=str(user.id),
+                session,
+                actor_user_id=user.id,
+                action="desktop_access_denied",
+                object_type="user",
+                object_id=str(user.id),
                 metadata={"permission": permission_code, "reason": "employee_terminated"},
                 ip_or_channel=f"{payload.platform}_desktop_proxy",
             )
@@ -135,7 +142,9 @@ async def _user_for_request(
     )
     if not decision.allowed:
         await session.commit()
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "Bạn chưa được cấp quyền thao tác Desktop Agent")
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN, "Bạn chưa được cấp quyền thao tác Desktop Agent"
+        )
     return user
 
 
@@ -164,8 +173,11 @@ async def _call_desktop(
         result = response.json()
     except httpx.HTTPStatusError as exc:
         await append_audit(
-            session, actor_user_id=user.id, action=f"{action}_denied",
-            object_type=object_type, object_id=object_id,
+            session,
+            actor_user_id=user.id,
+            action=f"{action}_denied",
+            object_type=object_type,
+            object_id=object_id,
             metadata={"status_code": exc.response.status_code},
             ip_or_channel="core_desktop_proxy",
         )
@@ -182,16 +194,26 @@ async def _call_desktop(
     except (httpx.HTTPError, ValueError) as exc:
         logger.warning("Desktop Agent request failed: endpoint=%s", endpoint)
         await append_audit(
-            session, actor_user_id=user.id, action=f"{action}_failed",
-            object_type=object_type, object_id=object_id,
+            session,
+            actor_user_id=user.id,
+            action=f"{action}_failed",
+            object_type=object_type,
+            object_id=object_id,
             metadata={"reason": "unavailable_or_invalid_response"},
             ip_or_channel="core_desktop_proxy",
         )
         await session.commit()
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Desktop Agent hiện không khả dụng") from exc
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "Desktop Agent hiện không khả dụng"
+        ) from exc
     await append_audit(
-        session, actor_user_id=user.id, action=action, object_type=object_type,
-        object_id=object_id, metadata={"endpoint": endpoint}, ip_or_channel="core_desktop_proxy",
+        session,
+        actor_user_id=user.id,
+        action=action,
+        object_type=object_type,
+        object_id=object_id,
+        metadata={"endpoint": endpoint},
+        ip_or_channel="core_desktop_proxy",
     )
     await session.commit()
     return result
@@ -224,7 +246,11 @@ async def search_files(
     _require_internal(token)
     user = await _user_for_request(session, payload, "desktop.files.read")
     return await _call_desktop(
-        session, user, "/fs/search", _payload_body(payload), action="desktop_file_search",
+        session,
+        user,
+        "/fs/search",
+        _payload_body(payload),
+        action="desktop_file_search",
         object_type="desktop_file_query",
     )
 
@@ -238,8 +264,13 @@ async def read_file(
     _require_internal(token)
     user = await _user_for_request(session, payload, "desktop.files.read")
     return await _call_desktop(
-        session, user, "/fs/read", _payload_body(payload), action="desktop_file_read",
-        object_type="desktop_file", object_id=payload.path,
+        session,
+        user,
+        "/fs/read",
+        _payload_body(payload),
+        action="desktop_file_read",
+        object_type="desktop_file",
+        object_id=payload.path,
     )
 
 
@@ -252,8 +283,13 @@ async def read_office_file(
     _require_internal(token)
     user = await _user_for_request(session, payload, "desktop.office.process")
     return await _call_desktop(
-        session, user, "/office/read", _payload_body(payload), action="desktop_office_read",
-        object_type="desktop_file", object_id=payload.path,
+        session,
+        user,
+        "/office/read",
+        _payload_body(payload),
+        action="desktop_office_read",
+        object_type="desktop_file",
+        object_id=payload.path,
     )
 
 
@@ -266,8 +302,13 @@ async def read_browser_page(
     _require_internal(token)
     user = await _user_for_request(session, payload, "desktop.web.operate")
     return await _call_desktop(
-        session, user, "/browser/read", _payload_body(payload), action="desktop_browser_read",
-        object_type="web_page", object_id=_safe_host(payload.url),
+        session,
+        user,
+        "/browser/read",
+        _payload_body(payload),
+        action="desktop_browser_read",
+        object_type="web_page",
+        object_id=_safe_host(payload.url),
     )
 
 
@@ -282,8 +323,13 @@ async def plan_browser_action(
     body = _payload_body(payload)
     body.update({"platform": payload.platform, "platform_user_id": payload.platform_user_id})
     return await _call_desktop(
-        session, user, "/browser/plan", body, action="desktop_browser_plan",
-        object_type="browser_action_plan", object_id=_safe_host(payload.url),
+        session,
+        user,
+        "/browser/plan",
+        body,
+        action="desktop_browser_plan",
+        object_type="browser_action_plan",
+        object_id=_safe_host(payload.url),
     )
 
 
@@ -295,10 +341,17 @@ async def confirm_browser_action(
 ):
     _require_internal(token)
     user = await _user_for_request(session, payload, "desktop.web.operate")
-    body = {"platform": payload.platform, "platform_user_id": payload.platform_user_id,
-            "code": payload.code}
+    body = {
+        "platform": payload.platform,
+        "platform_user_id": payload.platform_user_id,
+        "code": payload.code,
+    }
     return await _call_desktop(
-        session, user, "/browser/confirm", body, action="desktop_browser_confirm",
+        session,
+        user,
+        "/browser/confirm",
+        body,
+        action="desktop_browser_confirm",
         object_type="browser_action_plan",
     )
 
@@ -313,8 +366,12 @@ async def confirm_latest_browser_action(
     user = await _user_for_request(session, payload, "desktop.web.operate")
     body = {"platform": payload.platform, "platform_user_id": payload.platform_user_id}
     return await _call_desktop(
-        session, user, "/browser/confirm-latest", body,
-        action="desktop_browser_confirm_latest", object_type="browser_action_plan",
+        session,
+        user,
+        "/browser/confirm-latest",
+        body,
+        action="desktop_browser_confirm_latest",
+        object_type="browser_action_plan",
     )
 
 
@@ -342,7 +399,9 @@ async def fill_docx_template(
     )
 
 
-def _desktop_confirmation_hash(confirmation_id: uuid.UUID, user_id: uuid.UUID, payload_hash: str) -> str:
+def _desktop_confirmation_hash(
+    confirmation_id: uuid.UUID, user_id: uuid.UUID, payload_hash: str
+) -> str:
     key = get_settings().app_secret_key.get_secret_value().encode()
     if len(key) < 32:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Chưa cấu hình khóa xác nhận")
@@ -364,33 +423,57 @@ async def prepare_pdf_transform(
     if payload.operation == "rotate" and payload.rotation is None:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Cần chọn góc xoay PDF")
     if payload.operation == "extract_pages" and not payload.pages:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Cần chọn trang PDF cần trích xuất")
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, "Cần chọn trang PDF cần trích xuất"
+        )
     if payload.operation != "rotate" and payload.rotation is not None:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Góc xoay chỉ áp dụng cho thao tác rotate")
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, "Góc xoay chỉ áp dụng cho thao tác rotate"
+        )
     if payload.operation != "extract_pages" and payload.pages:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Danh sách trang chỉ áp dụng cho extract_pages")
-    encoded = json.dumps(payload.model_dump(mode="json"), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, "Danh sách trang chỉ áp dụng cho extract_pages"
+        )
+    encoded = json.dumps(
+        payload.model_dump(mode="json"), sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    )
     payload_hash = hashlib.sha256(encoded.encode()).hexdigest()
     confirmation_id = uuid.uuid4()
     encryption_key = get_settings().field_encryption_key.get_secret_value()
     if not encryption_key:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Chưa cấu hình mã hóa xác nhận")
     row = DesktopOperationConfirmation(
-        id=confirmation_id, user_id=user.id, payload_enc=encrypt_field(encoded, encryption_key),
-        payload_hash=payload_hash, status="pending", expires_at=datetime.now(UTC) + timedelta(minutes=10),
+        id=confirmation_id,
+        user_id=user.id,
+        payload_enc=encrypt_field(encoded, encryption_key),
+        payload_hash=payload_hash,
+        status="pending",
+        expires_at=datetime.now(UTC) + timedelta(minutes=10),
     )
     session.add(row)
     await append_audit(
-        session, actor_user_id=user.id, action="desktop_pdf_transform_prepared",
-        object_type="desktop_operation_confirmation", object_id=str(row.id),
-        metadata={"operation": payload.operation, "input_count": len(payload.input_paths),
-                  "output_name": payload.output_name, "payload_hash": payload_hash}, ip_or_channel="dashboard",
+        session,
+        actor_user_id=user.id,
+        action="desktop_pdf_transform_prepared",
+        object_type="desktop_operation_confirmation",
+        object_id=str(row.id),
+        metadata={
+            "operation": payload.operation,
+            "input_count": len(payload.input_paths),
+            "output_name": payload.output_name,
+            "payload_hash": payload_hash,
+        },
+        ip_or_channel="dashboard",
     )
     await session.commit()
-    return {"confirmation_id": str(row.id),
-            "confirmation_hash": _desktop_confirmation_hash(row.id, user.id, payload_hash),
-            "operation": payload.operation, "input_count": len(payload.input_paths),
-            "output_name": payload.output_name, "expires_at": row.expires_at}
+    return {
+        "confirmation_id": str(row.id),
+        "confirmation_hash": _desktop_confirmation_hash(row.id, user.id, payload_hash),
+        "operation": payload.operation,
+        "input_count": len(payload.input_paths),
+        "output_name": payload.output_name,
+        "expires_at": row.expires_at,
+    }
 
 
 @router.post("/office/pdf/confirm")
@@ -399,9 +482,11 @@ async def confirm_pdf_transform(
     user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
-    row = await session.scalar(select(DesktopOperationConfirmation).where(
-        DesktopOperationConfirmation.id == payload.confirmation_id
-    ).with_for_update())
+    row = await session.scalar(
+        select(DesktopOperationConfirmation)
+        .where(DesktopOperationConfirmation.id == payload.confirmation_id)
+        .with_for_update()
+    )
     if row is None or row.user_id != user.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Không tìm thấy xác nhận PDF")
     for permission_code in ("desktop.office.process", "desktop.files.write"):
@@ -411,7 +496,9 @@ async def confirm_pdf_transform(
             await session.commit()
             raise HTTPException(status.HTTP_403_FORBIDDEN, "Bạn không còn quyền xử lý PDF")
     if row.status != "pending" or row.expires_at <= datetime.now(UTC):
-        raise HTTPException(status.HTTP_409_CONFLICT, "Xác nhận PDF đã hết hạn hoặc đã được sử dụng")
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "Xác nhận PDF đã hết hạn hoặc đã được sử dụng"
+        )
     if not hmac.compare_digest(
         _desktop_confirmation_hash(row.id, user.id, row.payload_hash), payload.confirmation_hash
     ):
@@ -432,8 +519,13 @@ async def confirm_pdf_transform(
     await session.commit()
     try:
         result = await _call_desktop(
-            session, user, "/office/pdf/transform", body,
-            action="desktop_pdf_transform", object_type="desktop_pdf", object_id=body["output_name"],
+            session,
+            user,
+            "/office/pdf/transform",
+            body,
+            action="desktop_pdf_transform",
+            object_type="desktop_pdf",
+            object_id=body["output_name"],
         )
     except HTTPException:
         row.status = "failed"
