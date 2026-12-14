@@ -22,6 +22,22 @@ type EmployeeHistory = {
   changed_by_username: string | null;
   changed_at: string;
 };
+type EmployeeDetail = Employee & {
+  dob: string | null;
+  gender: string | null;
+  personal_email: string | null;
+  national_id: string | null;
+  address: string | null;
+  notes: string | null;
+};
+type EmployeeContract = {
+  id: string; contract_no: string; contract_type: string; start_date: string;
+  end_date: string | null; position: string | null; status: string; has_file: boolean;
+};
+type LeaveBalance = { year: number; entitled_days: number; used_days: number; remaining_days: number };
+type Compensation = {
+  id: string; base_salary: string; allowances: Record<string, string>; currency: string; effective_from: string;
+};
 type Department = { id: string; name: string; parent_id: string | null };
 type Role = { id: string; code: string; name: string; description: string | null };
 type Permission = { id: string; code: string; description: string; scope_type: string; risk_level: string };
@@ -37,8 +53,9 @@ type UserRecord = {
 type EffectivePermission = { permission_code: string; allowed: boolean; reason: string; effective_scope: string | null };
 
 const emptyEmployee = {
-  employee_code: "", full_name: "", work_email: "", phone: "", position: "",
-  department_id: "", hire_date: "", termination_date: "", status: "active",
+  employee_code: "", full_name: "", dob: "", gender: "", work_email: "",
+  personal_email: "", phone: "", position: "", department_id: "", manager_id: "",
+  hire_date: "", termination_date: "", status: "active", national_id: "", address: "", notes: "",
 };
 
 export default function App() {
@@ -76,8 +93,13 @@ export default function App() {
   const [overrideScope, setOverrideScope] = useState("all");
   const [overrideExpiry, setOverrideExpiry] = useState("");
   const [effectivePermissions, setEffectivePermissions] = useState<EffectivePermission[]>([]);
-  const [historyEmployee, setHistoryEmployee] = useState<Employee | null>(null);
+  const [detailEmployee, setDetailEmployee] = useState<EmployeeDetail | null>(null);
+  const [detailTab, setDetailTab] = useState("info");
   const [employeeHistory, setEmployeeHistory] = useState<EmployeeHistory[]>([]);
+  const [employeeContracts, setEmployeeContracts] = useState<EmployeeContract[]>([]);
+  const [leaveBalances, setLeaveBalances] = useState<LeaveBalance[]>([]);
+  const [compensations, setCompensations] = useState<Compensation[]>([]);
+  const [telegramLinked, setTelegramLinked] = useState<boolean | null>(null);
   const [scopeUserId, setScopeUserId] = useState("");
   const [scopeDepartmentIds, setScopeDepartmentIds] = useState<string[]>([]);
 
@@ -167,7 +189,8 @@ export default function App() {
     try { await api('/auth/logout', { method: "POST" }); } catch { /* expired session is already logged out */ }
     setUser(null); setCsrf(""); setEmployees([]); setEmployeeTotal(0); setDepartments([]);
     setRoles([]); setPermissions([]); setUsers([]); setGrants([]); setEffectivePermissions([]);
-    setHistoryEmployee(null); setEmployeeHistory([]); setScopeUserId(""); setScopeDepartmentIds([]);
+    setDetailEmployee(null); setEmployeeHistory([]); setEmployeeContracts([]); setLeaveBalances([]);
+    setCompensations([]); setTelegramLinked(null); setScopeUserId(""); setScopeDepartmentIds([]);
   }
 
   async function saveEmployee(event: FormEvent) {
@@ -175,10 +198,18 @@ export default function App() {
     const body = {
       ...employeeForm,
       work_email: employeeForm.work_email || null,
+      personal_email: employeeForm.personal_email || null,
+      gender: employeeForm.gender || null,
       phone: employeeForm.phone || null,
       position: employeeForm.position || null,
       department_id: employeeForm.department_id || null,
+      manager_id: employeeForm.manager_id || null,
+      dob: employeeForm.dob || null,
       hire_date: employeeForm.hire_date || null,
+      termination_date: employeeForm.termination_date || null,
+      national_id: employeeForm.national_id || null,
+      address: employeeForm.address || null,
+      notes: employeeForm.notes || null,
     };
     try {
       await api(`/employees${editingId ? `/${editingId}` : ""}`, {
@@ -192,16 +223,21 @@ export default function App() {
     finally { setBusy(false); }
   }
 
-  function editEmployee(employee: Employee) {
-    setEditingId(employee.id);
-    setEmployeeForm({
-      employee_code: employee.employee_code, full_name: employee.full_name,
-      work_email: employee.work_email ?? "", phone: employee.phone ?? "",
-      position: employee.position ?? "", department_id: employee.department_id ?? "",
-      hire_date: employee.hire_date ?? "", termination_date: employee.termination_date ?? "",
-      status: employee.status,
-    });
-    setShowEmployeeForm(true);
+  async function editEmployee(employee: Employee) {
+    try {
+      const detail = await api<EmployeeDetail>(`/employees/${employee.id}`);
+      setEditingId(employee.id);
+      setEmployeeForm({
+        employee_code: detail.employee_code, full_name: detail.full_name,
+        dob: detail.dob ?? "", gender: detail.gender ?? "", work_email: detail.work_email ?? "",
+        personal_email: detail.personal_email ?? "", phone: detail.phone ?? "",
+        position: detail.position ?? "", department_id: detail.department_id ?? "",
+        manager_id: detail.manager_id ?? "", hire_date: detail.hire_date ?? "",
+        termination_date: detail.termination_date ?? "", status: detail.status,
+        national_id: detail.national_id ?? "", address: detail.address ?? "", notes: detail.notes ?? "",
+      });
+      setShowEmployeeForm(true);
+    } catch (cause) { setError(message(cause)); }
   }
 
   async function terminateEmployee(employee: Employee) {
@@ -298,12 +334,33 @@ export default function App() {
     } catch (cause) { setError(message(cause)); }
   }
 
-  async function loadEmployeeHistory(employee: Employee) {
+  async function openEmployeeDetails(employee: Employee) {
     setError("");
     try {
-      const rows = await api<EmployeeHistory[]>(`/employees/${employee.id}/history`);
-      setHistoryEmployee(employee);
-      setEmployeeHistory(rows);
+      const detail = await api<EmployeeDetail>(`/employees/${employee.id}`);
+      setDetailEmployee(detail);
+      setDetailTab("info");
+      setEmployeeHistory([]); setEmployeeContracts([]); setLeaveBalances([]);
+      setCompensations([]); setTelegramLinked(null);
+    } catch (cause) { setError(message(cause)); }
+  }
+
+  async function selectEmployeeDetailTab(tabName: string) {
+    setDetailTab(tabName);
+    if (!detailEmployee) return;
+    try {
+      if (tabName === "history") {
+        setEmployeeHistory(await api<EmployeeHistory[]>(`/employees/${detailEmployee.id}/history`));
+      } else if (tabName === "contracts") {
+        setEmployeeContracts(await api<EmployeeContract[]>(`/employees/${detailEmployee.id}/contracts`));
+      } else if (tabName === "leave") {
+        setLeaveBalances(await api<LeaveBalance[]>(`/employees/${detailEmployee.id}/leave-balances`));
+      } else if (tabName === "salary") {
+        setCompensations(await api<Compensation[]>(`/employees/${detailEmployee.id}/compensation`));
+      } else if (tabName === "telegram") {
+        const result = await api<{ linked: boolean }>(`/employees/${detailEmployee.id}/telegram-status`);
+        setTelegramLinked(result.linked);
+      }
     } catch (cause) { setError(message(cause)); }
   }
 
@@ -354,9 +411,9 @@ export default function App() {
         <div className="stats-row"><article className="stat-card"><span>Tổng nhân viên</span><strong>{employeeTotal}</strong><small>Hồ sơ trong hệ thống</small></article><article className="stat-card"><span>Đang làm việc</span><strong>{employees.filter((e) => e.status === "active").length}</strong><small>Trong trang hiện tại</small></article><article className="stat-card"><span>Phòng ban</span><strong>{departments.length}</strong><small>Đơn vị đã thiết lập</small></article></div>
         <div className="panel"><div className="panel-head"><div><h2>Danh sách nhân viên</h2><p className="muted">Tìm kiếm và cập nhật hồ sơ nhân sự</p></div>{canWriteEmployees && <button className="primary" onClick={() => { setEditingId(null); setEmployeeForm(emptyEmployee); setShowEmployeeForm(true); }}>＋ Thêm nhân viên</button>}</div>
           <div className="filters"><input placeholder="Tìm theo tên, mã nhân viên…" value={search} onChange={(e) => { setSearch(e.target.value); setEmployeePage(1); }} /><select aria-label="Lọc phòng ban" value={departmentFilter} onChange={(e) => { setDepartmentFilter(e.target.value); setEmployeePage(1); }}><option value="">Tất cả phòng ban</option>{departments.map((department) => <option key={department.id} value={department.id}>{department.name}</option>)}</select><select aria-label="Lọc trạng thái" value={statusFilter} onChange={(e) => { setStatusFilter(e.target.value); setEmployeePage(1); }}><option value="">Mọi trạng thái</option><option value="active">Đang làm việc</option><option value="on_leave">Đang nghỉ</option><option value="terminated">Đã nghỉ việc</option></select><span>{employeeTotal} kết quả</span></div>
-          {historyEmployee && <div className="history-panel"><div className="panel-head"><div><h2>Lịch sử thay đổi · {historyEmployee.full_name}</h2><p className="muted">Tối đa 50 thay đổi gần nhất</p></div><button className="secondary" onClick={() => { setHistoryEmployee(null); setEmployeeHistory([]); }}>Đóng</button></div><div className="table-wrap"><table><thead><tr><th>THỜI ĐIỂM</th><th>TRƯỜNG</th><th>GIÁ TRỊ CŨ</th><th>GIÁ TRỊ MỚI</th><th>NGƯỜI SỬA</th></tr></thead><tbody>{employeeHistory.map((item, index) => <tr key={`${item.changed_at}-${item.field_name}-${index}`}><td>{formatTimestamp(item.changed_at)}</td><td>{item.field_name}</td><td>{item.old_value ?? "—"}</td><td>{item.new_value ?? "—"}</td><td>{item.changed_by_username ?? item.changed_by}</td></tr>)}{!employeeHistory.length && <tr><td colSpan={5} className="empty">Chưa có thay đổi được ghi nhận.</td></tr>}</tbody></table></div></div>}
+          {detailEmployee && <div className="history-panel"><div className="panel-head"><div><h2>{detailEmployee.full_name}</h2><p className="muted">{detailEmployee.employee_code} · Chi tiết hồ sơ</p></div><button className="secondary" onClick={() => setDetailEmployee(null)}>Đóng</button></div><div className="detail-tabs">{[["info", "Thông tin"], ["contracts", "Hợp đồng"], ["leave", "Phép"], ["salary", "Lương"], ["telegram", "Telegram"], ["history", "Lịch sử"]].map(([key, label]) => <button key={key} className={detailTab === key ? "active" : ""} onClick={() => selectEmployeeDetailTab(key)}>{label}</button>)}</div>{detailTab === "info" && <div className="detail-fields">{[["Mã nhân viên", detailEmployee.employee_code], ["Họ và tên", detailEmployee.full_name], ["Ngày sinh", formatDate(detailEmployee.dob)], ["Giới tính", detailEmployee.gender], ["Email công việc", detailEmployee.work_email], ["Email cá nhân", detailEmployee.personal_email], ["Điện thoại", detailEmployee.phone], ["Phòng ban", departments.find((item) => item.id === detailEmployee.department_id)?.name], ["Chức danh", detailEmployee.position], ["Ngày vào làm", formatDate(detailEmployee.hire_date)], ["Ngày nghỉ", formatDate(detailEmployee.termination_date)], ["CCCD", detailEmployee.national_id], ["Địa chỉ", detailEmployee.address], ["Ghi chú", detailEmployee.notes]].map(([label, value]) => <div key={label}><small>{label}</small><strong>{value || "—"}</strong></div>)}</div>}{detailTab === "contracts" && <div className="table-wrap"><table><thead><tr><th>SỐ HỢP ĐỒNG</th><th>LOẠI</th><th>THỜI HẠN</th><th>CHỨC DANH</th><th>TRẠNG THÁI</th><th>TỆP</th></tr></thead><tbody>{employeeContracts.map((item) => <tr key={item.id}><td>{item.contract_no}</td><td>{item.contract_type}</td><td>{formatDate(item.start_date)} – {formatDate(item.end_date)}</td><td>{item.position ?? "—"}</td><td>{item.status}</td><td>{item.has_file ? "Có" : "Không"}</td></tr>)}{!employeeContracts.length && <tr><td colSpan={6} className="empty">Chưa có dữ liệu hợp đồng.</td></tr>}</tbody></table></div>}{detailTab === "leave" && <div className="table-wrap"><table><thead><tr><th>NĂM</th><th>ĐƯỢC HƯỞNG</th><th>ĐÃ DÙNG</th><th>CÒN LẠI</th></tr></thead><tbody>{leaveBalances.map((item) => <tr key={item.year}><td>{item.year}</td><td>{item.entitled_days}</td><td>{item.used_days}</td><td>{item.remaining_days}</td></tr>)}{!leaveBalances.length && <tr><td colSpan={4} className="empty">Chưa có dữ liệu phép.</td></tr>}</tbody></table></div>}{detailTab === "salary" && <div className="table-wrap"><table><thead><tr><th>HIỆU LỰC TỪ</th><th>LƯƠNG CƠ BẢN</th><th>PHỤ CẤP</th><th>TIỀN TỆ</th></tr></thead><tbody>{compensations.map((item) => <tr key={item.id}><td>{formatDate(item.effective_from)}</td><td>{formatMoney(item.base_salary, item.currency)}</td><td>{Object.entries(item.allowances).map(([name, amount]) => `${name}: ${formatMoney(amount, item.currency)}`).join(" · ") || "—"}</td><td>{item.currency}</td></tr>)}{!compensations.length && <tr><td colSpan={4} className="empty">Chưa có dữ liệu lương hoặc bạn chưa được cấp quyền.</td></tr>}</tbody></table></div>}{detailTab === "telegram" && <div className="detail-status">{telegramLinked === null ? "Đang tải…" : telegramLinked ? "Đã liên kết Telegram" : "Chưa liên kết Telegram"}</div>}{detailTab === "history" && <div className="table-wrap"><table><thead><tr><th>THỜI ĐIỂM</th><th>TRƯỜNG</th><th>GIÁ TRỊ CŨ</th><th>GIÁ TRỊ MỚI</th><th>NGƯỜI SỬA</th></tr></thead><tbody>{employeeHistory.map((item, index) => <tr key={`${item.changed_at}-${item.field_name}-${index}`}><td>{formatTimestamp(item.changed_at)}</td><td>{item.field_name}</td><td>{item.old_value ?? "—"}</td><td>{item.new_value ?? "—"}</td><td>{item.changed_by_username ?? item.changed_by}</td></tr>)}{!employeeHistory.length && <tr><td colSpan={5} className="empty">Chưa có thay đổi được ghi nhận.</td></tr>}</tbody></table></div>}</div>}
           <div className="table-wrap"><table><thead><tr><th>NHÂN VIÊN</th><th>PHÒNG BAN</th><th>CHỨC DANH</th><th>NGÀY VÀO LÀM</th><th>TRẠNG THÁI</th><th></th></tr></thead><tbody>
-            {employees.map((employee) => <tr key={employee.id}><td><div className="employee-cell"><span className="avatar pale">{employee.full_name.slice(0, 1).toUpperCase()}</span><div><strong>{employee.full_name}</strong><small>{employee.employee_code} · {employee.work_email ?? "Chưa có email"}</small></div></div></td><td>{departments.find((d) => d.id === employee.department_id)?.name ?? "—"}</td><td>{employee.position ?? "—"}</td><td>{formatDate(employee.hire_date)}</td><td><span className={`status ${employee.status}`}>{statusLabel(employee.status)}</span></td><td className="actions"><button onClick={() => loadEmployeeHistory(employee)}>Lịch sử</button>{canWriteEmployees && <><button onClick={() => editEmployee(employee)}>Sửa</button>{employee.status !== "terminated" && <button className="danger-link" onClick={() => terminateEmployee(employee)}>Nghỉ việc</button>}</>}</td></tr>)}
+            {employees.map((employee) => <tr key={employee.id}><td><div className="employee-cell"><span className="avatar pale">{employee.full_name.slice(0, 1).toUpperCase()}</span><div><strong>{employee.full_name}</strong><small>{employee.employee_code} · {employee.work_email ?? "Chưa có email"}</small></div></div></td><td>{departments.find((d) => d.id === employee.department_id)?.name ?? "—"}</td><td>{employee.position ?? "—"}</td><td>{formatDate(employee.hire_date)}</td><td><span className={`status ${employee.status}`}>{statusLabel(employee.status)}</span></td><td className="actions"><button onClick={() => openEmployeeDetails(employee)}>Chi tiết</button>{canWriteEmployees && <><button onClick={() => editEmployee(employee)}>Sửa</button>{employee.status !== "terminated" && <button className="danger-link" onClick={() => terminateEmployee(employee)}>Nghỉ việc</button>}</>}</td></tr>)}
             {!employees.length && <tr><td colSpan={6} className="empty">Chưa có hồ sơ phù hợp.</td></tr>}
           </tbody></table></div>
           <div className="pagination"><span>Trang {employeePage} / {employeePageCount}</span><div><button className="secondary" disabled={employeePage <= 1} onClick={() => setEmployeePage((page) => Math.max(1, page - 1))}>Trước</button><button className="secondary" disabled={employeePage >= employeePageCount} onClick={() => setEmployeePage((page) => Math.min(employeePageCount, page + 1))}>Tiếp</button></div></div>
@@ -392,12 +449,36 @@ export default function App() {
       </section>}
       {tab === "departments" && <section className="panel"><div className="panel-head"><div><h2>Cơ cấu phòng ban</h2><p className="muted">Danh mục phòng ban dùng trong hồ sơ nhân viên</p></div></div>{canWriteEmployees && <form className="inline-form" onSubmit={addDepartment}><input placeholder="Tên phòng ban mới" value={newDepartment} onChange={(e) => setNewDepartment(e.target.value)} required /><button className="primary">Thêm phòng ban</button></form>}<div className="department-list">{departments.map((d) => <div key={d.id}><span className="department-icon">▦</span><strong>{d.name}</strong><code>{d.id}</code></div>)}{!departments.length && <p className="empty">Chưa có phòng ban.</p>}</div></section>}
     </main>
-    {showEmployeeForm && <div className="modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) setShowEmployeeForm(false); }}><form className="modal" onSubmit={saveEmployee}><div className="modal-head"><div><p className="eyebrow">HỒ SƠ NHÂN SỰ</p><h2>{editingId ? "Cập nhật nhân viên" : "Thêm nhân viên"}</h2></div><button type="button" className="icon-button" onClick={() => setShowEmployeeForm(false)}>×</button></div><div className="form-grid"><label>Mã nhân viên<input value={employeeForm.employee_code} disabled={Boolean(editingId)} onChange={(e) => setEmployeeForm({ ...employeeForm, employee_code: e.target.value })} required /></label><label>Họ và tên<input value={employeeForm.full_name} onChange={(e) => setEmployeeForm({ ...employeeForm, full_name: e.target.value })} required /></label><label>Email công việc<input type="email" value={employeeForm.work_email} onChange={(e) => setEmployeeForm({ ...employeeForm, work_email: e.target.value })} /></label><label>Số điện thoại<input value={employeeForm.phone} onChange={(e) => setEmployeeForm({ ...employeeForm, phone: e.target.value })} /></label><label>Chức danh<input value={employeeForm.position} onChange={(e) => setEmployeeForm({ ...employeeForm, position: e.target.value })} /></label><label>Phòng ban<select value={employeeForm.department_id} onChange={(e) => setEmployeeForm({ ...employeeForm, department_id: e.target.value })}><option value="">Chưa gán</option>{departments.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}</select></label><label>Ngày vào làm<input type="date" value={employeeForm.hire_date} onChange={(e) => setEmployeeForm({ ...employeeForm, hire_date: e.target.value })} /></label><label>Trạng thái<select value={employeeForm.status} onChange={(e) => setEmployeeForm({ ...employeeForm, status: e.target.value, termination_date: e.target.value === "terminated" ? employeeForm.termination_date : "" })}><option value="active">Đang làm việc</option><option value="on_leave">Đang nghỉ</option><option value="terminated">Đã nghỉ việc</option></select></label>{employeeForm.status === "terminated" && <label>Ngày nghỉ<input type="date" value={employeeForm.termination_date} onChange={(e) => setEmployeeForm({ ...employeeForm, termination_date: e.target.value })} required /></label>}</div><div className="modal-actions"><button type="button" className="secondary" onClick={() => setShowEmployeeForm(false)}>Hủy</button><button className="primary" disabled={busy}>{busy ? "Đang lưu…" : "Lưu hồ sơ"}</button></div></form></div>}
+    {showEmployeeForm && <div className="modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) setShowEmployeeForm(false); }}>
+      <form className="modal" onSubmit={saveEmployee}>
+        <div className="modal-head"><div><p className="eyebrow">HỒ SƠ NHÂN SỰ</p><h2>{editingId ? "Cập nhật nhân viên" : "Thêm nhân viên"}</h2></div><button type="button" className="icon-button" onClick={() => setShowEmployeeForm(false)}>×</button></div>
+        <div className="form-grid">
+          <label>Mã nhân viên<input value={employeeForm.employee_code} disabled={Boolean(editingId)} onChange={(e) => setEmployeeForm({ ...employeeForm, employee_code: e.target.value })} required /></label>
+          <label>Họ và tên<input value={employeeForm.full_name} onChange={(e) => setEmployeeForm({ ...employeeForm, full_name: e.target.value })} required /></label>
+          <label>Ngày sinh<input type="date" value={employeeForm.dob} onChange={(e) => setEmployeeForm({ ...employeeForm, dob: e.target.value })} /></label>
+          <label>Giới tính<input value={employeeForm.gender} onChange={(e) => setEmployeeForm({ ...employeeForm, gender: e.target.value })} /></label>
+          <label>Email công việc<input type="email" value={employeeForm.work_email} onChange={(e) => setEmployeeForm({ ...employeeForm, work_email: e.target.value })} /></label>
+          <label>Email cá nhân<input type="email" value={employeeForm.personal_email} onChange={(e) => setEmployeeForm({ ...employeeForm, personal_email: e.target.value })} /></label>
+          <label>Số điện thoại<input value={employeeForm.phone} onChange={(e) => setEmployeeForm({ ...employeeForm, phone: e.target.value })} /></label>
+          <label>CCCD<input value={employeeForm.national_id} onChange={(e) => setEmployeeForm({ ...employeeForm, national_id: e.target.value })} /></label>
+          <label>Chức danh<input value={employeeForm.position} onChange={(e) => setEmployeeForm({ ...employeeForm, position: e.target.value })} /></label>
+          <label>Phòng ban<select value={employeeForm.department_id} onChange={(e) => setEmployeeForm({ ...employeeForm, department_id: e.target.value })}><option value="">Chưa gán</option>{departments.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}</select></label>
+          <label>Quản lý trực tiếp<select value={employeeForm.manager_id} onChange={(e) => setEmployeeForm({ ...employeeForm, manager_id: e.target.value })}><option value="">Chưa gán</option>{employees.filter((item) => item.id !== editingId).map((item) => <option key={item.id} value={item.id}>{item.employee_code} · {item.full_name}</option>)}</select></label>
+          <label>Ngày vào làm<input type="date" value={employeeForm.hire_date} onChange={(e) => setEmployeeForm({ ...employeeForm, hire_date: e.target.value })} /></label>
+          <label>Trạng thái<select value={employeeForm.status} onChange={(e) => setEmployeeForm({ ...employeeForm, status: e.target.value, termination_date: e.target.value === "terminated" ? employeeForm.termination_date : "" })}><option value="active">Đang làm việc</option><option value="on_leave">Đang nghỉ</option><option value="terminated">Đã nghỉ việc</option></select></label>
+          {employeeForm.status === "terminated" && <label>Ngày nghỉ<input type="date" value={employeeForm.termination_date} onChange={(e) => setEmployeeForm({ ...employeeForm, termination_date: e.target.value })} required /></label>}
+          <label className="wide-field">Địa chỉ<textarea value={employeeForm.address} onChange={(e) => setEmployeeForm({ ...employeeForm, address: e.target.value })} /></label>
+          <label className="wide-field">Ghi chú<textarea value={employeeForm.notes} onChange={(e) => setEmployeeForm({ ...employeeForm, notes: e.target.value })} /></label>
+        </div>
+        <div className="modal-actions"><button type="button" className="secondary" onClick={() => setShowEmployeeForm(false)}>Hủy</button><button className="primary" disabled={busy}>{busy ? "Đang lưu…" : "Lưu hồ sơ"}</button></div>
+      </form>
+    </div>}
   </div>;
 }
 
 function defaultScope(scopeType: string) { return scopeType.includes("/") ? scopeType.split("/")[0] : scopeType; }
 function formatDate(value: string | null) { return value ? new Intl.DateTimeFormat("vi-VN").format(new Date(`${value}T00:00:00`)) : "—"; }
 function formatTimestamp(value: string) { return new Intl.DateTimeFormat("vi-VN", { dateStyle: "short", timeStyle: "short" }).format(new Date(value)); }
+function formatMoney(value: string, currency: string) { return `${new Intl.NumberFormat("vi-VN", { maximumFractionDigits: 2 }).format(Number(value))} ${currency}`; }
 function statusLabel(value: string) { return value === "active" ? "Đang làm việc" : value === "on_leave" ? "Đang nghỉ" : "Đã nghỉ việc"; }
 function message(error: unknown) { return error instanceof Error ? error.message : "Đã xảy ra lỗi. Vui lòng thử lại."; }

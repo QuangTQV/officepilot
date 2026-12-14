@@ -67,9 +67,11 @@ class LLMGateway:
     def _provider(self, config: dict[str, Any]) -> LLMProvider:
         provider = config.get("provider")
         model_env = config.get("model_env")
-        model = (os.getenv(model_env, "") if model_env else "") or config.get(
-            "model"
-        ) or os.getenv("LLM_MODEL", "")
+        model = (
+            (os.getenv(model_env, "") if model_env else "")
+            or config.get("model")
+            or os.getenv("LLM_MODEL", "")
+        )
         if provider == "fake":
             return FakeProvider(model=model or "fake")
         if provider == "openai_compat":
@@ -78,9 +80,7 @@ class LLMGateway:
                 endpoint = os.getenv(config.get("endpoint_env", "AZURE_OPENAI_ENDPOINT"), "")
                 if not endpoint:
                     raise ProviderUnavailable("Azure OpenAI endpoint is not configured")
-                base_url = (
-                    f"{endpoint.rstrip('/')}/openai/deployments/{quote(model, safe='')}"
-                )
+                base_url = f"{endpoint.rstrip('/')}/openai/deployments/{quote(model, safe='')}"
                 query_params = {
                     "api-version": os.getenv(
                         config.get("api_version_env", "AZURE_OPENAI_API_VERSION"),
@@ -144,18 +144,12 @@ class LLMGateway:
                 return await self._provider(fallback).chat(request)
             raise
 
-    async def embed(
-        self, texts: list[str], *, sensitivity: str = "normal"
-    ) -> list[list[float]]:
+    async def embed(self, texts: list[str], *, sensitivity: str = "normal") -> list[list[float]]:
         profiles = self._load()
         config = profiles.get("embedding")
         if config is None:
             raise ProviderUnavailable("LLM embedding profile is not configured")
-        if (
-            sensitivity == "high"
-            and self.sensitive_data_local_only
-            and not self._is_local(config)
-        ):
+        if sensitivity == "high" and self.sensitive_data_local_only and not self._is_local(config):
             raise ProviderUnavailable(
                 "Dữ liệu nhạy cảm bị chặn: embedding hiện chỉ được cấu hình qua Azure OpenAI."
             )

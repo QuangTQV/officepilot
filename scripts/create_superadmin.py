@@ -13,7 +13,9 @@ from apps.core.app.services.audit import append_audit
 async def main() -> None:
     username = input("Superadmin username: ").strip().casefold()
     if not re.fullmatch(r"[a-z0-9._-]{3,120}", username):
-        raise SystemExit("Username phải có 3–120 ký tự: chữ thường, số, dấu chấm, gạch ngang hoặc gạch dưới.")
+        raise SystemExit(
+            "Username phải có 3–120 ký tự: chữ thường, số, dấu chấm, gạch ngang hoặc gạch dưới."
+        )
     password = getpass.getpass("Superadmin password (ít nhất 12 ký tự): ")
     confirmation = getpass.getpass("Nhập lại mật khẩu: ")
     if len(password) < 12 or password != confirmation:
@@ -31,9 +33,10 @@ async def main() -> None:
         )
         if existing_admins:
             raise SystemExit("Đã có Superadmin hoạt động. Hãy tạo thêm tài khoản qua Dashboard.")
-        if await session.scalar(
-            select(User.id).where(User.dashboard_username == username)
-        ) is not None:
+        if (
+            await session.scalar(select(User.id).where(User.dashboard_username == username))
+            is not None
+        ):
             raise SystemExit("Tên đăng nhập đã tồn tại.")
         user = User(
             dashboard_username=username,

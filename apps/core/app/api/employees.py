@@ -1,5 +1,7 @@
+import json
 import uuid
-from datetime import UTC, date, datetime
+from datetime import date, datetime
+from decimal import Decimal, InvalidOperation
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, or_, select
@@ -12,9 +14,18 @@ from apps.core.app.db import get_db
 from apps.core.app.models.hr import (
     Department,
     Employee,
+    EmployeeCompensation,
+    EmployeeContract,
     EmployeeHistory,
+    LeaveBalance,
     User,
     UserScopeDepartment,
+)
+from apps.core.app.schemas.employee_details import (
+    EmployeeCompensationResponse,
+    EmployeeContractResponse,
+    EmployeeLeaveBalanceResponse,
+    EmployeeTelegramStatusResponse,
 )
 from apps.core.app.schemas.employees import (
     EmployeeCreate,
@@ -41,7 +52,9 @@ async def list_employees(
 ) -> EmployeeListResponse:
     scope = await require_permission(session, user, "hr.profile.read")
     if employee_status and employee_status not in {"active", "on_leave", "terminated"}:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Trạng thái nhân viên không hợp lệ")
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, "Trạng thái nhân viên không hợp lệ"
+        )
     query = select(Employee)
     count_query = select(func.count(Employee.id))
     if scope == "self":
@@ -178,6 +191,108 @@ async def get_employee_history(
     ]
 
 
+@router.get("/{employee_id}/contracts", response_model=list[EmployeeContractResponse])
+async def get_employee_contracts(
+    employee_id: uuid.UUID,
+    session: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> list[EmployeeContractResponse]:
+    employee = await _employee_in_scope(session, user, employee_id, "hr.contract.read")
+    contracts = list(
+        (
+            await session.scalars(
+                select(EmployeeContract)
+                .where(EmployeeContract.employee_id == employee.id)
+                .order_by(EmployeeContract.start_date.desc(), EmployeeContract.contract_no)
+            )
+        ).all()
+    )
+    await _audit_detail_read(session, user, employee, "employee_contracts_read", len(contracts))
+    await session.commit()
+    return [
+        EmployeeContractResponse(
+            id=contract.id,
+            contract_no=contract.contract_no,
+            contract_type=contract.contract_type,
+            start_date=contract.start_date,
+            end_date=contract.end_date,
+            position=contract.position,
+            status=contract.status,
+            has_file=bool(contract.file_path),
+        )
+        for contract in contracts
+    ]
+
+
+@router.get("/{employee_id}/leave-balances", response_model=list[EmployeeLeaveBalanceResponse])
+async def get_employee_leave_balances(
+    employee_id: uuid.UUID,
+    session: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> list[EmployeeLeaveBalanceResponse]:
+    employee = await _employee_in_scope(session, user, employee_id, "hr.leave.read")
+    balances = list(
+        (
+            await session.scalars(
+                select(LeaveBalance)
+                .where(LeaveBalance.employee_id == employee.id)
+                .order_by(LeaveBalance.year.desc())
+            )
+        ).all()
+    )
+    await _audit_detail_read(session, user, employee, "employee_leave_balances_read", len(balances))
+    await session.commit()
+    return [
+        EmployeeLeaveBalanceResponse(
+            year=balance.year,
+            entitled_days=balance.entitled_days,
+            used_days=balance.used_days,
+            remaining_days=balance.remaining_days,
+        )
+        for balance in balances
+    ]
+
+
+@router.get("/{employee_id}/compensation", response_model=list[EmployeeCompensationResponse])
+async def get_employee_compensation(
+    employee_id: uuid.UUID,
+    session: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> list[EmployeeCompensationResponse]:
+    employee = await _employee_in_scope(session, user, employee_id, "hr.salary.read")
+    rows = list(
+        (
+            await session.scalars(
+                select(EmployeeCompensation)
+                .where(EmployeeCompensation.employee_id == employee.id)
+                .order_by(EmployeeCompensation.effective_from.desc())
+            )
+        ).all()
+    )
+    await _audit_detail_read(session, user, employee, "employee_compensation_read", len(rows))
+    await session.commit()
+    return [_serialize_compensation(row) for row in rows]
+
+
+@router.get("/{employee_id}/telegram-status", response_model=EmployeeTelegramStatusResponse)
+async def get_employee_telegram_status(
+    employee_id: uuid.UUID,
+    session: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> EmployeeTelegramStatusResponse:
+    employee = await _employee_in_scope(session, user, employee_id, "hr.profile.read")
+    linked = await session.scalar(
+        select(User.id)
+        .where(User.employee_id == employee.id, User.telegram_user_id.is_not(None))
+        .limit(1)
+    )
+    await _audit_detail_read(
+        session, user, employee, "employee_telegram_status_read", int(bool(linked))
+    )
+    await session.commit()
+    return EmployeeTelegramStatusResponse(linked=bool(linked))
+
+
 @router.post("", response_model=EmployeeResponse, status_code=status.HTTP_201_CREATED)
 async def create_employee(
     payload: EmployeeCreate,
@@ -191,7 +306,9 @@ async def create_employee(
     employee_code = payload.employee_code.strip()
     full_name = payload.full_name.strip()
     if not employee_code or not full_name:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Mã và tên nhân viên không được để trống")
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, "Mã và tên nhân viên không được để trống"
+        )
     encrypted_national_id = _encrypt_national_id(payload.national_id)
     employee = Employee(
         employee_code=employee_code,
@@ -315,15 +432,15 @@ async def update_employee(
             ip_or_channel="dashboard",
         )
         if old_status != employee.status and employee.status == "terminated":
-            linked_user = await session.scalar(
-                select(User).where(User.employee_id == employee.id)
-            )
+            linked_user = await session.scalar(select(User).where(User.employee_id == employee.id))
             if linked_user is not None:
                 linked_user.is_active = False
         await session.commit()
     except IntegrityError as exc:
         await session.rollback()
-        raise HTTPException(status.HTTP_409_CONFLICT, "Email đã được gán cho nhân viên khác") from exc
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "Email đã được gán cho nhân viên khác"
+        ) from exc
     return _serialize_employee(employee)
 
 
@@ -387,12 +504,96 @@ async def _validate_references(
     current_id: uuid.UUID | None = manager_id
     while current_id is not None:
         if current_id in seen:
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Quản lý không được tạo vòng lặp")
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY, "Quản lý không được tạo vòng lặp"
+            )
         seen.add(current_id)
         manager = await session.get(Employee, current_id)
         if manager is None:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Quản lý không tồn tại")
         current_id = manager.manager_id
+
+
+async def _employee_in_scope(
+    session: AsyncSession,
+    user: User,
+    employee_id: uuid.UUID,
+    permission_code: str,
+) -> Employee:
+    employee = await session.get(Employee, employee_id)
+    if employee is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Không tìm thấy hồ sơ nhân viên")
+    await require_permission(
+        session,
+        user,
+        permission_code,
+        employee_id=employee.id,
+        department_id=employee.department_id,
+    )
+    return employee
+
+
+async def _audit_detail_read(
+    session: AsyncSession,
+    user: User,
+    employee: Employee,
+    action: str,
+    count: int,
+) -> None:
+    await append_audit(
+        session,
+        actor_user_id=user.id,
+        action=action,
+        object_type="employee",
+        object_id=str(employee.id),
+        metadata={"count": count},
+        ip_or_channel="dashboard",
+    )
+
+
+def _serialize_compensation(
+    row: EmployeeCompensation,
+) -> EmployeeCompensationResponse:
+    key = get_settings().field_encryption_key.get_secret_value()
+    try:
+        base_salary = Decimal(decrypt_field(row.base_salary_enc, key))
+        if row.allowances_enc == "{}":
+            allowances_data: object = {}
+        else:
+            allowances_plaintext = decrypt_field(row.allowances_enc, key)
+            allowances_data = json.loads(
+                allowances_plaintext,
+                parse_float=Decimal,
+                parse_int=Decimal,
+                parse_constant=_reject_json_constant,
+            )
+        if not isinstance(allowances_data, dict):
+            raise InvalidOperation("Allowances must be a JSON object")
+        allowances: dict[str, Decimal] = {}
+        for name, value in allowances_data.items():
+            if not isinstance(value, Decimal):
+                raise InvalidOperation("Allowance values must be JSON numbers")
+            allowances[str(name)] = value
+        if not base_salary.is_finite() or any(
+            not amount.is_finite() for amount in allowances.values()
+        ):
+            raise InvalidOperation("Compensation values must be finite numbers")
+    except (EncryptionError, InvalidOperation, ValueError, TypeError) as exc:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "Không thể giải mã dữ liệu lương; kiểm tra FIELD_ENCRYPTION_KEY và dữ liệu đã mã hóa",
+        ) from exc
+    return EmployeeCompensationResponse(
+        id=row.id,
+        base_salary=base_salary,
+        allowances=allowances,
+        currency=row.currency,
+        effective_from=row.effective_from,
+    )
+
+
+def _reject_json_constant(value: str) -> None:
+    raise ValueError(f"Invalid JSON number: {value}")
 
 
 def _normalize_email(value: str | None) -> str | None:

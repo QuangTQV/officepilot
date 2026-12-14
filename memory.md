@@ -25,6 +25,7 @@ Tài liệu này giúp AI agent tiếp tục công việc giữa các phiên. Đ
 - `apps/core/app/models/hr.py`: department, employee, compensation/contract/leave models, roles, permissions, user overrides, department scopes, employee history, dashboard session.
 - `apps/core/app/api/`: auth, employees, departments, RBAC; routers đăng ký trong `main.py` dưới `/api/v1`.
 - `GET /api/v1/employees/{id}/history` kiểm tra scope `hr.profile.read`, phân trang, audit lượt đọc; thay đổi hồ sơ và giá trị khởi tạo được ghi vào `employee_history`, CCCD chỉ lưu dấu `[REDACTED]` trong lịch sử.
+- Chi tiết hồ sơ có các tab Thông tin, Hợp đồng (`hr.contract.read`), Phép (`hr.leave.read`), Lương (`hr.salary.read`, giải mã tại API, audit high-risk), Telegram và Lịch sử; API không trả `file_path` hay Telegram numeric ID.
 - `apps/core/app/rbac/authorize.py`: quyết định quyền thống nhất; deny override ưu tiên, sau đó grant override, sau đó role grant; hỗ trợ scope `self`, `department`, `all` và ghi audit cho từ chối/quyền high-risk.
 - `apps/core/app/rbac/seed.py`, `scripts/seed_rbac.py`: seed vai trò và permission mặc định theo đặc tả. Seed không xóa quyền tùy chỉnh đã có.
 - `scripts/create_superadmin.py`: tạo Superadmin đầu tiên tương tác, băm mật khẩu Argon2, không có mật khẩu mặc định.
@@ -55,8 +56,7 @@ Tài liệu này giúp AI agent tiếp tục công việc giữa các phiên. Đ
 
 - Chưa xác minh khả năng chạy migration trên PostgreSQL, đăng nhập end-to-end, scope RBAC, mã hóa/giải mã, hoặc build/typecheck Dashboard.
 - Tab lịch sử hiện hiển thị tối đa 50 thay đổi gần nhất; API hỗ trợ `page`/`page_size`, nhưng giao diện chưa có điều khiển phân trang.
-- Trang chi tiết đầy đủ theo UC-07 (các tab Hợp đồng, Phép, Lương, Telegram) chưa có; các API nghiệp vụ tương ứng cũng chưa triển khai.
-- Model compensation/contract/leave đã tạo để mở rộng, nhưng API nghiệp vụ tra cứu các dữ liệu này chưa được triển khai.
+- Các tab Hợp đồng, Phép, Lương hiện chỉ đọc dữ liệu đã có; chưa có API nghiệp vụ nhập/cập nhật các bản ghi này. Tab Telegram mới xem linked/unlinked; luồng cấp mã liên kết và liên kết bot thuộc M2.
 - Dashboard mới phân biệt thao tác ghi hồ sơ theo role HR/Superadmin và quản trị RBAC theo Superadmin. API vẫn là ranh giới phân quyền thật; tiếp tục kiểm tra UI/API khi thêm quyền.
 - M1 có thể còn tiêu chí UC-07–09 chưa hoàn tất theo đặc tả. Trước khi bắt đầu M2, đối chiếu Definition of Done ở mục 17 và ghi rõ phần còn thiếu.
 

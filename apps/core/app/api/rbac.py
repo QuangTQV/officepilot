@@ -101,9 +101,11 @@ async def replace_role_permissions(
     if len(codes) != len(set(codes)):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Quyền bị lặp")
     requested = {item.permission_code: item.scope for item in payload.permissions}
-    permissions = list(
-        (await session.scalars(select(Permission).where(Permission.code.in_(codes)))).all()
-    ) if codes else []
+    permissions = (
+        list((await session.scalars(select(Permission).where(Permission.code.in_(codes)))).all())
+        if codes
+        else []
+    )
     by_code = {permission.code: permission for permission in permissions}
     if set(by_code) != set(codes):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Có mã quyền không tồn tại")
@@ -120,9 +122,7 @@ async def replace_role_permissions(
         )
     existing = list(
         (
-            await session.scalars(
-                select(RolePermission).where(RolePermission.role_id == role.id)
-            )
+            await session.scalars(select(RolePermission).where(RolePermission.role_id == role.id))
         ).all()
     )
     permission_by_id = {permission.id: permission.code for permission in permissions}
@@ -153,10 +153,15 @@ async def replace_role_permissions(
         ip_or_channel="dashboard",
     )
     await session.commit()
-    return [RolePermissionEntry(permission_code=code, scope=scope) for code, scope in sorted(requested.items())]
+    return [
+        RolePermissionEntry(permission_code=code, scope=scope)
+        for code, scope in sorted(requested.items())
+    ]
 
 
-@router.post("/roles/{role_id}/permissions/restore-defaults", response_model=list[RolePermissionEntry])
+@router.post(
+    "/roles/{role_id}/permissions/restore-defaults", response_model=list[RolePermissionEntry]
+)
 async def restore_role_permission_defaults(
     role_id: UUID,
     session: AsyncSession = Depends(get_db),
@@ -174,7 +179,9 @@ async def restore_role_permission_defaults(
         for permission in (await session.scalars(select(Permission))).all()
     }
     existing = list(
-        (await session.scalars(select(RolePermission).where(RolePermission.role_id == role.id))).all()
+        (
+            await session.scalars(select(RolePermission).where(RolePermission.role_id == role.id))
+        ).all()
     )
     before = sorted(
         f"{code}:{row.scope}"
@@ -254,14 +261,19 @@ async def create_user(
         await session.flush()
     except IntegrityError as exc:
         await session.rollback()
-        raise HTTPException(status.HTTP_409_CONFLICT, "Tên đăng nhập hoặc nhân viên đã được gán") from exc
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "Tên đăng nhập hoặc nhân viên đã được gán"
+        ) from exc
     await append_audit(
         session,
         actor_user_id=actor.id,
         action="user_created",
         object_type="user",
         object_id=str(target.id),
-        metadata={"role": role.code, "employee_id": str(target.employee_id) if target.employee_id else None},
+        metadata={
+            "role": role.code,
+            "employee_id": str(target.employee_id) if target.employee_id else None,
+        },
         ip_or_channel="dashboard",
     )
     await session.commit()
@@ -331,7 +343,9 @@ async def set_user_active(
     if target is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Không tìm thấy người dùng")
     if target.id == actor.id and not payload.is_active:
-        raise HTTPException(status.HTTP_409_CONFLICT, "Không thể tự vô hiệu hóa tài khoản đang dùng")
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "Không thể tự vô hiệu hóa tài khoản đang dùng"
+        )
     role = await session.get(Role, target.role_id) if target.role_id else None
     if role and role.code == "superadmin" and target.is_active and not payload.is_active:
         count = await session.scalar(
@@ -340,7 +354,9 @@ async def set_user_active(
             .where(Role.code == "superadmin", User.is_active.is_(True))
         )
         if int(count or 0) <= 1:
-            raise HTTPException(status.HTTP_409_CONFLICT, "Không thể vô hiệu hóa Superadmin cuối cùng")
+            raise HTTPException(
+                status.HTTP_409_CONFLICT, "Không thể vô hiệu hóa Superadmin cuối cùng"
+            )
     previous = target.is_active
     target.is_active = payload.is_active
     await append_audit(
@@ -397,11 +413,17 @@ async def set_user_scope_departments(
     if target is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Không tìm thấy người dùng")
     department_ids = list(dict.fromkeys(payload.department_ids))
-    existing_departments = set(
-        (
-            await session.scalars(select(Department.id).where(Department.id.in_(department_ids)))
-        ).all()
-    ) if department_ids else set()
+    existing_departments = (
+        set(
+            (
+                await session.scalars(
+                    select(Department.id).where(Department.id.in_(department_ids))
+                )
+            ).all()
+        )
+        if department_ids
+        else set()
+    )
     if existing_departments != set(department_ids):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Có phòng ban không tồn tại")
     old_ids = list(
@@ -455,18 +477,16 @@ async def set_user_override(
     if payload.effect not in {"grant", "deny"} or not _scope_is_valid(permission, payload.scope):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Override không hợp lệ")
     if payload.expires_at is not None and payload.expires_at <= datetime.now(UTC):
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Thời hạn override phải ở tương lai")
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, "Thời hạn override phải ở tương lai"
+        )
     override = await session.scalar(
         select(UserPermissionOverride).where(
             UserPermissionOverride.user_id == target.id,
             UserPermissionOverride.permission_id == permission.id,
         )
     )
-    old = (
-        {"effect": override.effect, "scope": override.scope}
-        if override is not None
-        else None
-    )
+    old = {"effect": override.effect, "scope": override.scope} if override is not None else None
     if override is None:
         override = UserPermissionOverride(
             user_id=target.id,

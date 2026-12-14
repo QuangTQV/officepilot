@@ -16,8 +16,12 @@ depends_on = None
 
 def _timestamps() -> list[sa.Column]:
     return [
-        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
-        sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+        sa.Column(
+            "created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()
+        ),
+        sa.Column(
+            "updated_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()
+        ),
     ]
 
 
@@ -26,7 +30,11 @@ def upgrade() -> None:
         "departments",
         sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True),
         sa.Column("name", sa.String(200), nullable=False, unique=True),
-        sa.Column("parent_id", postgresql.UUID(as_uuid=True), sa.ForeignKey("departments.id", ondelete="RESTRICT")),
+        sa.Column(
+            "parent_id",
+            postgresql.UUID(as_uuid=True),
+            sa.ForeignKey("departments.id", ondelete="RESTRICT"),
+        ),
         *_timestamps(),
     )
     op.create_table(
@@ -39,9 +47,17 @@ def upgrade() -> None:
         sa.Column("work_email", sa.String(320), nullable=True, unique=True),
         sa.Column("personal_email", sa.String(320), nullable=True),
         sa.Column("phone", sa.String(40), nullable=True),
-        sa.Column("department_id", postgresql.UUID(as_uuid=True), sa.ForeignKey("departments.id", ondelete="RESTRICT")),
+        sa.Column(
+            "department_id",
+            postgresql.UUID(as_uuid=True),
+            sa.ForeignKey("departments.id", ondelete="RESTRICT"),
+        ),
         sa.Column("position", sa.String(200), nullable=True),
-        sa.Column("manager_id", postgresql.UUID(as_uuid=True), sa.ForeignKey("employees.id", ondelete="RESTRICT")),
+        sa.Column(
+            "manager_id",
+            postgresql.UUID(as_uuid=True),
+            sa.ForeignKey("employees.id", ondelete="RESTRICT"),
+        ),
         sa.Column("hire_date", sa.Date(), nullable=True),
         sa.Column("termination_date", sa.Date(), nullable=True),
         sa.Column("status", sa.String(20), nullable=False, server_default="active"),
@@ -71,19 +87,36 @@ def upgrade() -> None:
     op.create_table(
         "role_permissions",
         sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True),
-        sa.Column("role_id", postgresql.UUID(as_uuid=True), sa.ForeignKey("roles.id", ondelete="CASCADE"), nullable=False),
-        sa.Column("permission_id", postgresql.UUID(as_uuid=True), sa.ForeignKey("permissions.id", ondelete="CASCADE"), nullable=False),
+        sa.Column(
+            "role_id",
+            postgresql.UUID(as_uuid=True),
+            sa.ForeignKey("roles.id", ondelete="CASCADE"),
+            nullable=False,
+        ),
+        sa.Column(
+            "permission_id",
+            postgresql.UUID(as_uuid=True),
+            sa.ForeignKey("permissions.id", ondelete="CASCADE"),
+            nullable=False,
+        ),
         sa.Column("scope", sa.String(30), nullable=False, server_default="none"),
         sa.UniqueConstraint("role_id", "permission_id", name="uq_role_permission"),
     )
     op.create_table(
         "users",
         sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True),
-        sa.Column("employee_id", postgresql.UUID(as_uuid=True), sa.ForeignKey("employees.id", ondelete="RESTRICT"), unique=True),
+        sa.Column(
+            "employee_id",
+            postgresql.UUID(as_uuid=True),
+            sa.ForeignKey("employees.id", ondelete="RESTRICT"),
+            unique=True,
+        ),
         sa.Column("telegram_user_id", sa.BigInteger(), unique=True),
         sa.Column("dashboard_username", sa.String(120), unique=True),
         sa.Column("password_hash", sa.Text()),
-        sa.Column("role_id", postgresql.UUID(as_uuid=True), sa.ForeignKey("roles.id", ondelete="RESTRICT")),
+        sa.Column(
+            "role_id", postgresql.UUID(as_uuid=True), sa.ForeignKey("roles.id", ondelete="RESTRICT")
+        ),
         sa.Column("is_active", sa.Boolean(), nullable=False, server_default=sa.true()),
         sa.Column("failed_login_count", sa.Integer(), nullable=False, server_default="0"),
         sa.Column("locked_until", sa.DateTime(timezone=True)),
@@ -92,8 +125,18 @@ def upgrade() -> None:
     op.create_table(
         "user_permission_overrides",
         sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True),
-        sa.Column("user_id", postgresql.UUID(as_uuid=True), sa.ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
-        sa.Column("permission_id", postgresql.UUID(as_uuid=True), sa.ForeignKey("permissions.id", ondelete="CASCADE"), nullable=False),
+        sa.Column(
+            "user_id",
+            postgresql.UUID(as_uuid=True),
+            sa.ForeignKey("users.id", ondelete="CASCADE"),
+            nullable=False,
+        ),
+        sa.Column(
+            "permission_id",
+            postgresql.UUID(as_uuid=True),
+            sa.ForeignKey("permissions.id", ondelete="CASCADE"),
+            nullable=False,
+        ),
         sa.Column("effect", sa.String(10), nullable=False),
         sa.Column("scope", sa.String(30), nullable=False, server_default="none"),
         sa.Column("expires_at", sa.DateTime(timezone=True)),
@@ -104,14 +147,29 @@ def upgrade() -> None:
     op.create_table(
         "user_scope_departments",
         sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True),
-        sa.Column("user_id", postgresql.UUID(as_uuid=True), sa.ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
-        sa.Column("department_id", postgresql.UUID(as_uuid=True), sa.ForeignKey("departments.id", ondelete="CASCADE"), nullable=False),
+        sa.Column(
+            "user_id",
+            postgresql.UUID(as_uuid=True),
+            sa.ForeignKey("users.id", ondelete="CASCADE"),
+            nullable=False,
+        ),
+        sa.Column(
+            "department_id",
+            postgresql.UUID(as_uuid=True),
+            sa.ForeignKey("departments.id", ondelete="CASCADE"),
+            nullable=False,
+        ),
         sa.UniqueConstraint("user_id", "department_id", name="uq_user_scope_department"),
     )
     op.create_table(
         "employee_compensation",
         sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True),
-        sa.Column("employee_id", postgresql.UUID(as_uuid=True), sa.ForeignKey("employees.id", ondelete="CASCADE"), nullable=False),
+        sa.Column(
+            "employee_id",
+            postgresql.UUID(as_uuid=True),
+            sa.ForeignKey("employees.id", ondelete="CASCADE"),
+            nullable=False,
+        ),
         sa.Column("base_salary_enc", sa.Text(), nullable=False),
         sa.Column("allowances_enc", sa.Text(), nullable=False, server_default="{}"),
         sa.Column("currency", sa.String(3), nullable=False, server_default="VND"),
@@ -121,7 +179,12 @@ def upgrade() -> None:
     op.create_table(
         "employee_contracts",
         sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True),
-        sa.Column("employee_id", postgresql.UUID(as_uuid=True), sa.ForeignKey("employees.id", ondelete="CASCADE"), nullable=False),
+        sa.Column(
+            "employee_id",
+            postgresql.UUID(as_uuid=True),
+            sa.ForeignKey("employees.id", ondelete="CASCADE"),
+            nullable=False,
+        ),
         sa.Column("contract_no", sa.String(80), nullable=False, unique=True),
         sa.Column("contract_type", sa.String(30), nullable=False),
         sa.Column("start_date", sa.Date(), nullable=False),
@@ -135,7 +198,12 @@ def upgrade() -> None:
     op.create_table(
         "leave_balances",
         sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True),
-        sa.Column("employee_id", postgresql.UUID(as_uuid=True), sa.ForeignKey("employees.id", ondelete="CASCADE"), nullable=False),
+        sa.Column(
+            "employee_id",
+            postgresql.UUID(as_uuid=True),
+            sa.ForeignKey("employees.id", ondelete="CASCADE"),
+            nullable=False,
+        ),
         sa.Column("year", sa.Integer(), nullable=False),
         sa.Column("entitled_days", sa.Float(), nullable=False, server_default="0"),
         sa.Column("used_days", sa.Float(), nullable=False, server_default="0"),
@@ -146,21 +214,42 @@ def upgrade() -> None:
     op.create_table(
         "employee_history",
         sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True),
-        sa.Column("employee_id", postgresql.UUID(as_uuid=True), sa.ForeignKey("employees.id", ondelete="RESTRICT"), nullable=False),
+        sa.Column(
+            "employee_id",
+            postgresql.UUID(as_uuid=True),
+            sa.ForeignKey("employees.id", ondelete="RESTRICT"),
+            nullable=False,
+        ),
         sa.Column("field_name", sa.String(120), nullable=False),
         sa.Column("old_value", sa.Text()),
         sa.Column("new_value", sa.Text()),
-        sa.Column("changed_by", postgresql.UUID(as_uuid=True), sa.ForeignKey("users.id", ondelete="RESTRICT"), nullable=False),
-        sa.Column("changed_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+        sa.Column(
+            "changed_by",
+            postgresql.UUID(as_uuid=True),
+            sa.ForeignKey("users.id", ondelete="RESTRICT"),
+            nullable=False,
+        ),
+        sa.Column(
+            "changed_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()
+        ),
     )
     op.create_table(
         "dashboard_sessions",
         sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True),
-        sa.Column("user_id", postgresql.UUID(as_uuid=True), sa.ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
+        sa.Column(
+            "user_id",
+            postgresql.UUID(as_uuid=True),
+            sa.ForeignKey("users.id", ondelete="CASCADE"),
+            nullable=False,
+        ),
         sa.Column("token_hash", sa.String(64), nullable=False, unique=True),
         sa.Column("csrf_token", sa.String(128), nullable=False),
-        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
-        sa.Column("last_seen_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+        sa.Column(
+            "created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()
+        ),
+        sa.Column(
+            "last_seen_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()
+        ),
         sa.Column("expires_at", sa.DateTime(timezone=True), nullable=False),
     )
 

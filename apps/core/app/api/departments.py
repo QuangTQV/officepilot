@@ -1,5 +1,3 @@
-import uuid
-
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -22,7 +20,9 @@ async def list_departments(
     await require_permission(session, user, "hr.profile.read")
     departments = list((await session.scalars(select(Department).order_by(Department.name))).all())
     await session.commit()
-    return [DepartmentResponse(id=row.id, name=row.name, parent_id=row.parent_id) for row in departments]
+    return [
+        DepartmentResponse(id=row.id, name=row.name, parent_id=row.parent_id) for row in departments
+    ]
 
 
 @router.post("", response_model=DepartmentResponse, status_code=status.HTTP_201_CREATED)
@@ -36,7 +36,9 @@ async def create_department(
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Phòng ban cha không tồn tại")
     name = payload.name.strip()
     if not name:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Tên phòng ban không được để trống")
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, "Tên phòng ban không được để trống"
+        )
     department = Department(name=name, parent_id=payload.parent_id)
     session.add(department)
     try:
@@ -54,4 +56,6 @@ async def create_department(
         ip_or_channel="dashboard",
     )
     await session.commit()
-    return DepartmentResponse(id=department.id, name=department.name, parent_id=department.parent_id)
+    return DepartmentResponse(
+        id=department.id, name=department.name, parent_id=department.parent_id
+    )

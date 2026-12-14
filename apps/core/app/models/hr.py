@@ -155,7 +155,10 @@ class User(Timestamped, Base):
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     employee_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("employees.id", ondelete="RESTRICT"), nullable=True, unique=True
+        UUID(as_uuid=True),
+        ForeignKey("employees.id", ondelete="RESTRICT"),
+        nullable=True,
+        unique=True,
     )
     telegram_user_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True, unique=True)
     dashboard_username: Mapped[str | None] = mapped_column(String(120), nullable=True, unique=True)
@@ -235,5 +238,3 @@ class DashboardSession(Base):
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-
-

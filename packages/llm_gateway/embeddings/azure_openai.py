@@ -34,12 +34,12 @@ class AzureOpenAIEmbeddingProvider:
         vectors: list[list[float]] = []
         async with httpx.AsyncClient(timeout=self.timeout_s) as client:
             for start in range(0, len(texts), self.batch_size):
-                vectors.extend(await self._embed_batch(client, texts[start : start + self.batch_size]))
+                vectors.extend(
+                    await self._embed_batch(client, texts[start : start + self.batch_size])
+                )
         return vectors
 
-    async def _embed_batch(
-        self, client: httpx.AsyncClient, texts: list[str]
-    ) -> list[list[float]]:
+    async def _embed_batch(self, client: httpx.AsyncClient, texts: list[str]) -> list[list[float]]:
         try:
             response = await client.post(
                 f"{self.endpoint}/openai/v1/embeddings",
@@ -72,10 +72,11 @@ class AzureOpenAIEmbeddingProvider:
                 raise ValueError("Azure embeddings response count mismatch")
             for vector in vectors:
                 if len(vector) != self.dim or not all(
-                    isinstance(value, (int, float)) and math.isfinite(value)
-                    for value in vector
+                    isinstance(value, (int, float)) and math.isfinite(value) for value in vector
                 ):
                     raise ValueError("Azure embeddings returned an invalid vector")
             return [[float(value) for value in vector] for vector in vectors]
         except (KeyError, TypeError, ValueError) as exc:
-            raise ProviderUnavailable("Azure OpenAI embeddings returned an invalid response") from exc
+            raise ProviderUnavailable(
+                "Azure OpenAI embeddings returned an invalid response"
+            ) from exc

@@ -53,9 +53,7 @@ async def authorize(
             await _audit_decision(session, audit_actor or user, permission_code, decision, channel)
             return decision
 
-    permission = await session.scalar(
-        select(Permission).where(Permission.code == permission_code)
-    )
+    permission = await session.scalar(select(Permission).where(Permission.code == permission_code))
     if permission is None:
         decision = Decision(False, "permission_unknown")
         await _audit_decision(session, audit_actor or user, permission_code, decision, channel)
