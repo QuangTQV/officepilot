@@ -117,6 +117,7 @@ class LLMGateway:
                 api_key_prefix=config.get("api_key_prefix", "Bearer "),
                 query_params=query_params,
                 max_tokens_param=config.get("max_tokens_param", "max_tokens"),
+                temperature_param=config.get("temperature_param", "temperature"),
             )
         if provider == "anthropic":
             key = os.getenv(config.get("api_key_env", "ANTHROPIC_API_KEY"), "")

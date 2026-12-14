@@ -1,6 +1,7 @@
 import pytest
 
 from packages.llm_gateway.providers.fake import FakeProvider
+from packages.llm_gateway.providers.openai_compat import OpenAICompatProvider
 from packages.llm_gateway.registry import LLMGateway
 from packages.llm_gateway.types import Block, ChatRequest, ChatResponse, ProviderUnavailable
 
@@ -79,3 +80,19 @@ def test_azure_resource_root_keeps_legacy_deployment_route(
         "https://resource.example/openai/deployments/hr-chat/chat/completions"
         "?api-version=2025-04-01-preview"
     )
+
+
+def test_gpt5_azure_payload_omits_unsupported_temperature() -> None:
+    request = ChatRequest(messages=[], temperature=0.0, max_tokens=400)
+    reasoning_provider = OpenAICompatProvider(
+        base_url="https://resource.example/openai/v1", model="gpt-5.4-mini",
+        api_key="test-key", api_key_header="api-key", api_key_prefix="",
+        max_tokens_param="max_completion_tokens", temperature_param=None,
+    )
+    ordinary_provider = OpenAICompatProvider(
+        base_url="https://resource.example/openai/v1", model="gpt-4.1-mini",
+        api_key="test-key", api_key_header="api-key", api_key_prefix="",
+    )
+
+    assert "temperature" not in reasoning_provider._payload(request)
+    assert ordinary_provider._payload(request)["temperature"] == 0.0
