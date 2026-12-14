@@ -19,9 +19,11 @@ from sqlalchemy import and_, or_, select
 from apps.core.app.config import get_settings
 from apps.core.app.db import SessionLocal
 from apps.core.app.models.email import EmailMessage, VerificationItem
-from apps.core.app.models.hr import Employee, LeaveBalance, LeaveRequest
+from apps.core.app.models.hr import Employee, LeaveBalance, LeaveRequest, User
 from apps.core.app.security.crypto import encrypt_field
+from apps.core.app.services.leave_calendar import count_workdays
 from apps.core.app.services.audit import append_audit
+from apps.workers.heartbeats import heartbeat_loop
 
 load_dotenv(override=False)
 logger = logging.getLogger("officepilot.gmail")
@@ -95,15 +97,7 @@ def _parse_request(body: str):
 
 
 def _workdays(start, end) -> float:
-    from datetime import timedelta
-
-    count = 0
-    current = start
-    while current <= end:
-        if current.weekday() < 5:
-            count += 1
-        current += timedelta(days=1)
-    return float(count)
+    return count_workdays(start, end)
 
 
 def _change_reason(subject: str, body: str) -> str | None:
@@ -217,6 +211,99 @@ async def _auto_approve(
     return True
 
 
+async def notify_pending_leave_requests() -> int:
+    """Send approved leave outcomes through the employee Telegram bot with bounded retries."""
+    token = os.getenv("TELEGRAM_EMP_BOT_TOKEN", "").strip()
+    now = datetime.now(UTC)
+    delivered = 0
+    async with SessionLocal() as session:
+        rows = (await session.execute(
+            select(LeaveRequest, Employee, User.telegram_user_id, User.is_active)
+            .join(Employee, Employee.id == LeaveRequest.employee_id)
+            .outerjoin(User, User.employee_id == Employee.id)
+            .where(
+                LeaveRequest.status.in_(("approved", "cancelled")),
+                LeaveRequest.notification_status == "pending",
+                LeaveRequest.notification_attempts < 3,
+                or_(
+                    LeaveRequest.notification_next_attempt_at.is_(None),
+                    LeaveRequest.notification_next_attempt_at <= now,
+                ),
+            )
+            .order_by(LeaveRequest.start_date, LeaveRequest.id)
+            .limit(100)
+            .with_for_update(skip_locked=True, of=LeaveRequest)
+        )).all()
+        for request, employee, telegram_user_id, user_is_active in rows:
+            if (employee.status != "active" or telegram_user_id is None
+                    or not user_is_active or not token):
+                request.notification_status = "manual"
+                await append_audit(
+                    session,
+                    action="leave_notification_requires_manual_delivery",
+                    object_type="leave_request",
+                    object_id=str(request.id),
+                    metadata={"employee_id": str(employee.id)},
+                    ip_or_channel="gmail_notification_worker",
+                )
+                await session.commit()
+                continue
+            request.notification_attempts += 1
+            if request.status == "cancelled":
+                text = (
+                    f"Đơn nghỉ từ {request.start_date:%d/%m/%Y} đến "
+                    f"{request.end_date:%d/%m/%Y} đã được hủy ({request.days:g} ngày phép đã hoàn). "
+                    f"Mã: LV-{request.id.hex[:8].upper()}. Nếu thông tin chưa đúng, hãy liên hệ HR."
+                )
+            else:
+                text = (
+                    f"Đã ghi nhận nghỉ từ {request.start_date:%d/%m/%Y} "
+                    f"đến {request.end_date:%d/%m/%Y} ({request.days:g} ngày). "
+                    f"Mã: LV-{request.id.hex[:8].upper()}. Nếu thông tin chưa đúng, "
+                    "hãy liên hệ HR để được hỗ trợ."
+                )
+            try:
+                async with httpx.AsyncClient(timeout=15) as http:
+                    response = await http.post(
+                        f"https://api.telegram.org/bot{token}/sendMessage",
+                        json={"chat_id": telegram_user_id, "text": text},
+                    )
+                    response.raise_for_status()
+                    if not response.json().get("ok"):
+                        raise RuntimeError("Telegram did not accept the notification")
+                request.notified_at = datetime.now(UTC)
+                request.notification_status = "sent"
+                request.notification_next_attempt_at = None
+                delivered += 1
+                await append_audit(
+                    session,
+                    action="leave_notification_sent",
+                    object_type="leave_request",
+                    object_id=str(request.id),
+                    metadata={"employee_id": str(employee.id),
+                              "attempt": request.notification_attempts},
+                    ip_or_channel="gmail_notification_worker",
+                )
+            except (httpx.HTTPError, ValueError, RuntimeError):
+                if request.notification_attempts >= 3:
+                    request.notification_status = "failed"
+                    request.notification_next_attempt_at = None
+                else:
+                    delay_minutes = 5 ** (request.notification_attempts - 1)
+                    request.notification_next_attempt_at = now + timedelta(minutes=delay_minutes)
+                await append_audit(
+                    session,
+                    action="leave_notification_failed",
+                    object_type="leave_request",
+                    object_id=str(request.id),
+                    metadata={"attempt": request.notification_attempts,
+                              "final": request.notification_status == "failed"},
+                    ip_or_channel="gmail_notification_worker",
+                )
+            await session.commit()
+    return delivered
+
+
 async def poll_once() -> int:
     settings = get_settings()
     key = settings.field_encryption_key.get_secret_value()
@@ -266,8 +353,9 @@ async def poll_once() -> int:
                 bulk_mail = bool(header_map.get("list-unsubscribe")) or (
                     header_map.get("precedence", "").casefold() == "bulk"
                 )
+                mail_text = f"{subject}\n{body}".casefold()
                 probable_leave = not (auto_submitted or bulk_mail) and any(
-                    term in f"{subject}\n{body}".casefold() for term in LEAVE_TERMS
+                    term in mail_text for term in LEAVE_TERMS + CHANGE_TERMS + CANCEL_TERMS
                 )
                 row = EmailMessage(
                     gmail_message_id=gmail_id,
@@ -329,13 +417,23 @@ async def run() -> None:
     logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
     interval = max(30, int(os.getenv("GMAIL_POLL_SECONDS", "120")))
     logger.info("Gmail watcher started; automatic leave approval is opt-in and policy-limited")
-    while True:
-        try:
-            count = await poll_once()
-            logger.info("Gmail watcher stored %s new messages", count)
-        except Exception:
-            logger.exception("Gmail polling failed")
-        await asyncio.sleep(interval)
+    heartbeat = asyncio.create_task(heartbeat_loop("gmail_watcher"))
+    try:
+        while True:
+            try:
+                count = await poll_once()
+                logger.info("Gmail watcher stored %s new messages", count)
+            except Exception:
+                logger.exception("Gmail polling failed")
+            try:
+                sent = await notify_pending_leave_requests()
+                if sent:
+                    logger.info("Sent %s leave notifications", sent)
+            except Exception:
+                logger.exception("Leave notification processing failed")
+            await asyncio.sleep(interval)
+    finally:
+        heartbeat.cancel()
 
 
 if __name__ == "__main__":

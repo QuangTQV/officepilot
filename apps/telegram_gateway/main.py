@@ -271,6 +271,7 @@ def build_bot(token: str, bot_name: str) -> tuple[Bot, Dispatcher]:
 
 async def main() -> None:
     logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
+    from apps.workers.heartbeats import heartbeat_loop
     from apps.telegram_gateway.discord_gateway import build_discord_client
 
     bot_configs = [
@@ -296,6 +297,7 @@ async def main() -> None:
     try:
         tasks = [dispatcher.start_polling(bot) for bot, dispatcher in bots]
         tasks.extend(client.start(token) for client, token in discord_clients)
+        tasks.append(heartbeat_loop("telegram_gateway"))
         await asyncio.gather(*tasks)
     finally:
         close_tasks = [bot.session.close() for bot, _ in bots]

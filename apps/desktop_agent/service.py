@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import hmac
+import hashlib
 import os
+import re
 import shutil
+import subprocess
+import tempfile
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -37,6 +42,21 @@ DENIED_SUFFIXES = {
 ALLOWED_SUFFIXES = {".md", ".txt", ".csv", ".json", ".xml", ".yaml", ".yml", ".log"}
 app = FastAPI(title="OfficePilot Desktop Agent", docs_url=None, redoc_url=None)
 paused = False
+heartbeat_task = None
+
+
+@app.on_event("startup")
+async def start_heartbeat() -> None:
+    global heartbeat_task
+    from apps.workers.heartbeats import heartbeat_loop
+
+    heartbeat_task = asyncio.create_task(heartbeat_loop("desktop_agent"))
+
+
+@app.on_event("shutdown")
+async def stop_heartbeat() -> None:
+    if heartbeat_task is not None:
+        heartbeat_task.cancel()
 
 
 class ReadRequest(BaseModel):
@@ -55,6 +75,29 @@ class SearchRequest(BaseModel):
     root: str | None = None
     extensions: list[str] = Field(default_factory=list, max_length=20)
     limit: int = Field(default=20, ge=1, le=50)
+    content: bool = False
+    max_files_to_scan: int = Field(default=500, ge=1, le=2000)
+
+
+class OfficeReadRequest(BaseModel):
+    path: str
+    max_chars: int = Field(default=20000, ge=1, le=20000)
+
+
+class DocxFillRequest(BaseModel):
+    template_path: str = Field(min_length=1, max_length=1000)
+    output_name: str = Field(min_length=1, max_length=120)
+    replacements: dict[str, str] = Field(min_length=1, max_length=100)
+
+
+class PrintInspectRequest(BaseModel):
+    path: str = Field(min_length=1, max_length=1000)
+
+
+class PrintRequest(PrintInspectRequest):
+    printer_name: str = Field(min_length=1, max_length=250)
+    copies: int = Field(default=1, ge=1, le=5)
+    expected_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
 def _auth(token: str | None) -> None:
@@ -124,7 +167,10 @@ async def search_files(
         for ext in payload.extensions
     }
     terms = payload.query.casefold().split()
+    if not terms:
+        raise HTTPException(422, "Search query must include a non-space character")
     results = []
+    scanned = 0
     for directory, dirnames, filenames in os.walk(root, followlinks=False):
         dirnames[:] = [
             name
@@ -137,22 +183,358 @@ async def search_files(
             ):
                 continue
             path = _path(str(Path(directory) / filename))
-            if not all(term in filename.casefold() for term in terms):
-                continue
             try:
                 stat = path.stat()
             except OSError:
+                continue
+            name_match = all(term in filename.casefold() for term in terms)
+            content_match = False
+            snippet = ""
+            if payload.content and path.suffix.casefold() in ALLOWED_SUFFIXES and stat.st_size <= 2_000_000:
+                scanned += 1
+                if scanned > payload.max_files_to_scan:
+                    return {"ok": True, "results": results, "truncated": True}
+                try:
+                    content = path.read_text(encoding="utf-8").casefold()
+                except (UnicodeDecodeError, OSError):
+                    content = ""
+                content_match = all(term in content for term in terms)
+                if content_match:
+                    match_at = min(content.find(term) for term in terms)
+                    snippet = content[max(0, match_at - 100) : match_at + 300]
+            if not name_match and not content_match:
                 continue
             results.append(
                 {
                     "path": str(path),
                     "size": stat.st_size,
                     "modified_at": datetime.fromtimestamp(stat.st_mtime, UTC).isoformat(),
+                    "match": "content" if content_match else "name",
+                    "snippet": snippet,
                 }
             )
             if len(results) >= payload.limit:
                 return {"ok": True, "results": results}
     return {"ok": True, "results": results}
+
+
+@app.post("/office/read")
+async def read_office(
+    payload: OfficeReadRequest, x_internal_token: str | None = Header(default=None)
+) -> dict[str, object]:
+    _auth(x_internal_token)
+    path = _path(payload.path)
+    if not path.is_file() or path.stat().st_size > 20_000_000:
+        raise HTTPException(400, "Office/PDF file is missing or exceeds the 20 MB limit")
+    extension = path.suffix.casefold()
+    try:
+        if extension == ".docx":
+            from docx import Document
+
+            document = Document(path)
+            sections = [paragraph.text for paragraph in document.paragraphs if paragraph.text]
+            for table_index, table in enumerate(document.tables, start=1):
+                sections.append(f"[Bảng {table_index}]")
+                sections.extend(" | ".join(cell.text for cell in row.cells) for row in table.rows)
+            for section in document.sections:
+                sections.extend(
+                    paragraph.text
+                    for paragraph in [*section.header.paragraphs, *section.footer.paragraphs]
+                    if paragraph.text
+                )
+            content = "\n".join(sections)
+            metadata = {"paragraphs": len(document.paragraphs), "tables": len(document.tables)}
+        elif extension == ".xlsx":
+            from openpyxl import load_workbook
+
+            workbook = load_workbook(path, read_only=True, data_only=False, keep_links=False)
+            sections = []
+            cell_count = 0
+            for sheet in workbook.worksheets:
+                sections.append(f"[Sheet: {sheet.title}]")
+                for row in sheet.iter_rows():
+                    values = [str(cell.value) for cell in row if cell.value is not None]
+                    cell_count += len(values)
+                    if values:
+                        sections.append(" | ".join(values))
+                    if cell_count >= 10000:
+                        sections.append("[Đã giới hạn 10.000 ô]")
+                        break
+                if cell_count >= 10000:
+                    break
+            sheet_count = len(workbook.worksheets)
+            workbook.close()
+            content = "\n".join(sections)
+            metadata = {"sheets": sheet_count, "cells_read": min(cell_count, 10000)}
+        elif extension == ".pdf":
+            from pypdf import PdfReader
+
+            reader = PdfReader(path, strict=False)
+            pages = reader.pages[:200]
+            extracted_pages = []
+            ocr_pages = 0
+            for index, page in enumerate(pages):
+                page_text = page.extract_text() or ""
+                if not page_text.strip() and ocr_pages < 20:
+                    from pdf2image import convert_from_path
+                    import pytesseract
+
+                    rendered = convert_from_path(
+                        str(path), first_page=index + 1, last_page=index + 1,
+                        dpi=150, poppler_path=os.getenv("POPPLER_PATH") or None,
+                    )
+                    if rendered:
+                        page_text = pytesseract.image_to_string(
+                            rendered[0], lang=os.getenv("OCR_LANGUAGES", "vie+eng")
+                        )
+                        ocr_pages += 1
+                extracted_pages.append(f"[Trang {index + 1}]\n{page_text}")
+            content = "\n".join(extracted_pages)
+            metadata = {"pages": len(reader.pages), "pages_read": len(pages)}
+            metadata["ocr_pages"] = ocr_pages
+        elif extension in {".png", ".jpg", ".jpeg"}:
+            from io import BytesIO
+
+            from PIL import Image
+            import pytesseract
+
+            image = Image.open(BytesIO(path.read_bytes()))
+            content = pytesseract.image_to_string(
+                image, lang=os.getenv("OCR_LANGUAGES", "vie+eng")
+            )
+            metadata = {"image_ocr": True}
+        else:
+            raise HTTPException(415, "Chỉ hỗ trợ DOCX, XLSX, PDF, PNG, JPG và JPEG")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(422, "Không thể trích xuất nội dung tệp Office/PDF") from exc
+    return {
+        "ok": True,
+        "path": str(path),
+        "format": extension[1:],
+        "content": content[: payload.max_chars],
+        "truncated": len(content) > payload.max_chars,
+        "metadata": metadata,
+    }
+
+
+@app.post("/office/docx/fill")
+async def fill_docx_template(
+    payload: DocxFillRequest, x_internal_token: str | None = Header(default=None)
+) -> dict[str, object]:
+    _auth(x_internal_token)
+    template = _path(payload.template_path)
+    if template.suffix.casefold() != ".docx" or not template.is_file():
+        raise HTTPException(415, "Mẫu phải là tệp DOCX có thể đọc")
+    if template.stat().st_size > 20_000_000:
+        raise HTTPException(413, "Mẫu DOCX vượt quá 20 MB")
+    output_name = Path(payload.output_name).name
+    if output_name != payload.output_name or not output_name.casefold().endswith(".docx"):
+        raise HTTPException(422, "Tên tệp kết quả phải là một tên DOCX, không chứa đường dẫn")
+    if any(char in output_name for char in '<>:"/\\|?*') or output_name.startswith("."):
+        raise HTTPException(422, "Tên tệp kết quả không hợp lệ")
+    output_dir = ROOT / "HR_AI" / "contracts"
+    try:
+        output_dir.resolve(strict=False).relative_to(ROOT)
+    except ValueError as exc:
+        raise HTTPException(403, "Thư mục hợp đồng không được phép") from exc
+    output_dir.mkdir(parents=True, exist_ok=True)
+    destination = output_dir / output_name
+    if destination.exists():
+        raise HTTPException(409, "Tệp kết quả đã tồn tại; hãy dùng tên khác")
+    try:
+        from docx import Document
+
+        document = Document(template)
+        unresolved: set[str] = set()
+
+        def replace_in_paragraph(paragraph) -> None:
+            runs = paragraph.runs
+            combined = "".join(run.text for run in runs)
+            owners = [index for index, run in enumerate(runs) for _ in run.text]
+            if not owners:
+                unresolved.update(re.findall(r"\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}", combined))
+                return
+            matches = list(re.finditer(r"\{\{([A-Za-z0-9_.-]+)\}\}", combined))
+            new_runs = [""] * len(runs)
+
+            def append_segment(segment: str, offset: int) -> None:
+                for position, character in enumerate(segment, start=offset):
+                    new_runs[owners[position]] += character
+
+            cursor = 0
+            for match in matches:
+                append_segment(combined[cursor:match.start()], cursor)
+                key = match.group(1)
+                if key in payload.replacements:
+                    new_runs[owners[match.start()]] += payload.replacements[key]
+                else:
+                    append_segment(match.group(0), match.start())
+                cursor = match.end()
+            append_segment(combined[cursor:], cursor)
+            for index, run in enumerate(runs):
+                run.text = new_runs[index]
+            unresolved.update(re.findall(r"\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}", paragraph.text))
+
+        def visit_paragraphs(paragraphs) -> None:
+            for paragraph in paragraphs:
+                replace_in_paragraph(paragraph)
+
+        def visit_tables(tables) -> None:
+            for table in tables:
+                for row in table.rows:
+                    for cell in row.cells:
+                        visit_paragraphs(cell.paragraphs)
+                        visit_tables(cell.tables)
+
+        visit_paragraphs(document.paragraphs)
+        visit_tables(document.tables)
+        for section in document.sections:
+            visit_paragraphs(section.header.paragraphs)
+            visit_tables(section.header.tables)
+            visit_paragraphs(section.footer.paragraphs)
+            visit_tables(section.footer.tables)
+        if unresolved:
+            raise HTTPException(
+                422,
+                "Mẫu còn placeholder chưa được điền: " + ", ".join(sorted(unresolved)[:30]),
+            )
+        document.save(destination)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(422, "Không thể tạo bản hợp đồng từ mẫu DOCX") from exc
+    office_path = os.getenv("LIBREOFFICE_PATH", "")
+    office = Path(office_path) if office_path else None
+    if office is None or not office.is_file():
+        destination.unlink(missing_ok=True)
+        raise HTTPException(503, "Cần cấu hình LibreOffice để xuất PDF hợp đồng")
+    pdf_destination = destination.with_suffix(".pdf")
+    if pdf_destination.exists():
+        destination.unlink(missing_ok=True)
+        raise HTTPException(409, "Tệp PDF cùng tên đã tồn tại; hãy dùng tên hợp đồng khác")
+    temporary = tempfile.TemporaryDirectory(prefix="contract-pdf-", dir=output_dir)
+    try:
+        converted = subprocess.run(
+            [str(office), "--headless", "--convert-to", "pdf", "--outdir", temporary, str(destination)],
+            capture_output=True, timeout=120, check=False,
+        )
+        pdf_temporary = Path(temporary) / pdf_destination.name
+        if converted.returncode != 0 or not pdf_temporary.is_file():
+            destination.unlink(missing_ok=True)
+            raise HTTPException(502, "Không xuất được bản PDF hợp đồng")
+        shutil.move(str(pdf_temporary), str(pdf_destination))
+    except subprocess.TimeoutExpired as exc:
+        destination.unlink(missing_ok=True)
+        raise HTTPException(504, "Hết thời gian chờ xuất PDF") from exc
+    finally:
+        temporary.cleanup()
+    return {"ok": True, "path": str(destination), "pdf_path": str(pdf_destination),
+            "bytes": destination.stat().st_size}
+
+
+def _printable_path(raw: str) -> Path:
+    path = _path(raw)
+    allowed = [ROOT / "HR_AI" / "contracts", ROOT / "HR_AI" / "workspace"]
+    if not any(path == base or base in path.parents for base in allowed):
+        raise HTTPException(403, "Tệp không nằm trong thư mục được phép in")
+    if not path.is_file() or path.stat().st_size > 50_000_000:
+        raise HTTPException(404, "Không tìm thấy tệp hoặc tệp vượt giới hạn 50 MB")
+    if path.suffix.casefold() not in {".pdf", ".docx"}:
+        raise HTTPException(415, "Chỉ hỗ trợ PDF và DOCX")
+    return path
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+@app.post("/print/inspect")
+async def inspect_print_file(
+    payload: PrintInspectRequest, x_internal_token: str | None = Header(default=None)
+) -> dict[str, object]:
+    _auth(x_internal_token)
+    path = _printable_path(payload.path)
+    return {"ok": True, "sha256": _sha256(path), "name": path.name, "size_bytes": path.stat().st_size}
+
+
+@app.get("/print/printers")
+async def list_printers(x_internal_token: str | None = Header(default=None)) -> dict[str, object]:
+    _auth(x_internal_token)
+    try:
+        import win32print
+
+        printers = sorted({item[2] for item in win32print.EnumPrinters(2)})
+    except ImportError as exc:
+        raise HTTPException(503, "Tính năng in chỉ hoạt động trên Windows") from exc
+    except Exception as exc:
+        raise HTTPException(503, "Không đọc được danh sách máy in") from exc
+    return {"printers": printers}
+
+
+@app.post("/print/send")
+async def send_to_printer(
+    payload: PrintRequest, x_internal_token: str | None = Header(default=None)
+) -> dict[str, object]:
+    _auth(x_internal_token)
+    path = _printable_path(payload.path)
+    if not hmac.compare_digest(_sha256(path), payload.expected_sha256):
+        raise HTTPException(409, "Tệp đã thay đổi sau khi xác nhận")
+    try:
+        import win32print
+
+        printers = {item[2] for item in win32print.EnumPrinters(2)}
+    except ImportError as exc:
+        raise HTTPException(503, "Tính năng in chỉ hoạt động trên Windows") from exc
+    except Exception as exc:
+        raise HTTPException(503, "Không đọc được danh sách máy in") from exc
+    if payload.printer_name not in printers:
+        raise HTTPException(422, "Không tìm thấy máy in đã chọn")
+    printable = path
+    temporary = None
+    if path.suffix.casefold() == ".docx":
+        office_path = os.getenv("LIBREOFFICE_PATH", "")
+        office = Path(office_path) if office_path else None
+        if office is None or not office.is_file():
+            raise HTTPException(503, "Cần cấu hình LibreOffice để chuyển DOCX sang PDF")
+        workspace = ROOT / "HR_AI" / "workspace"
+        workspace.mkdir(parents=True, exist_ok=True)
+        temporary = tempfile.TemporaryDirectory(prefix="print-convert-", dir=workspace)
+        pdf_path = Path(temporary.name) / path.with_suffix(".pdf").name
+        try:
+            conversion = subprocess.run(
+                [str(office), "--headless", "--convert-to", "pdf", "--outdir", temporary.name, str(path)],
+                capture_output=True, timeout=90, check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            temporary.cleanup()
+            raise HTTPException(504, "Hết thời gian chờ chuyển PDF") from exc
+        if conversion.returncode != 0 or not pdf_path.is_file():
+            temporary.cleanup()
+            raise HTTPException(502, "Không chuyển được DOCX sang PDF")
+        printable = pdf_path
+    try:
+        sumatra_path = os.getenv("SUMATRA_PDF_PATH", "")
+        sumatra = Path(sumatra_path) if sumatra_path else None
+        if sumatra is None or not sumatra.is_file():
+            raise HTTPException(503, "Cần cấu hình SumatraPDF để gửi lệnh in")
+        result = subprocess.run(
+            [str(sumatra), "-print-to", payload.printer_name, "-print-settings", f"{payload.copies}x", str(printable)],
+            capture_output=True, timeout=60, check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise HTTPException(504, "Hết thời gian chờ máy in") from exc
+    finally:
+        if temporary is not None:
+            temporary.cleanup()
+    if result.returncode != 0:
+        raise HTTPException(502, "Không gửi được lệnh in")
+    return {"ok": True, "status": "sent", "message": "Đã gửi lệnh in; chưa xác nhận giấy đã được in."}
 
 
 @app.post("/fs/write")
@@ -169,7 +551,7 @@ async def write_file(
         backup = (
             VERSIONS
             / relative.parent
-            / f"{relative.name}.{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}"
+            / f"{relative.name}.{datetime.now(UTC).strftime('%Y%m%dT%H%M%S.%fZ')}.{time.time_ns()}"
         )
         backup.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(path, backup)

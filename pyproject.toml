@@ -23,8 +23,12 @@ dependencies = [
   "PyYAML>=6,<7",
   "python-multipart>=0.0.20,<1",
   "python-docx>=1.1,<2",
+  "openpyxl>=3.1,<4",
   "pypdf>=5,<7",
   "playwright>=1.50,<2",
+  "mcp>=1.9,<2",
+  "pgvector>=0.3,<1",
+  "pywin32>=306; platform_system == 'Windows'",
 ]
 
 [project.optional-dependencies]

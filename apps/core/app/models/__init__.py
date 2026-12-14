@@ -1,6 +1,13 @@
 from apps.core.app.models.email import EmailMessage, VerificationItem
 from apps.core.app.models.audit import AuditLog
-from apps.core.app.models.documents import Document, DocumentChunk
+from apps.core.app.models.documents import (
+    Document,
+    DocumentChunk,
+    DocumentConflict,
+    DocumentConflictDecision,
+    WikiPage,
+    WikiPageVersion,
+)
 from apps.core.app.models.hr import (
     DashboardSession,
     Department,
@@ -19,6 +26,18 @@ from apps.core.app.models.hr import (
     UserScopeDepartment,
 )
 from apps.core.app.models.jobs import Job
+from apps.core.app.models.operations import (
+    BackupRun,
+    ComponentHeartbeat,
+    ContractTemplate,
+    ContractGenerationDraft,
+    ImportBatch,
+    Incident,
+    MCPServer,
+    MCPTool,
+    PrintJob,
+    SystemSetting,
+)
 
 __all__ = [
     "AuditLog",
@@ -26,6 +45,10 @@ __all__ = [
     "VerificationItem",
     "Document",
     "DocumentChunk",
+    "DocumentConflict",
+    "DocumentConflictDecision",
+    "WikiPage",
+    "WikiPageVersion",
     "Job",
     "DashboardSession",
     "Department",
@@ -42,4 +65,14 @@ __all__ = [
     "UserPermissionOverride",
     "UserScopeDepartment",
     "TelegramLinkCode",
+    "BackupRun",
+    "ComponentHeartbeat",
+    "ContractTemplate",
+    "ContractGenerationDraft",
+    "ImportBatch",
+    "Incident",
+    "MCPServer",
+    "MCPTool",
+    "PrintJob",
+    "SystemSetting",
 ]

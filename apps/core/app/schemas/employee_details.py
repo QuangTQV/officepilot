@@ -33,6 +33,7 @@ class EmployeeLeaveRequestResponse(BaseModel):
     reason: str | None
     status: str
     created_by: str
+    notification_status: str
     notified_at: datetime | None
 
 

@@ -1,0 +1,322 @@
+import logging
+from typing import Any, Literal
+from urllib.parse import urlsplit
+
+import httpx
+from fastapi import APIRouter, Depends, Header, HTTPException, status
+from pydantic import BaseModel, Field, model_validator
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from apps.core.app.config import get_settings
+from apps.core.app.api.dependencies import get_current_user
+from apps.core.app.db import get_db
+from apps.core.app.models.hr import Employee, User
+from apps.core.app.rbac.authorize import authorize
+from apps.core.app.security.internal import internal_token_matches
+from apps.core.app.services.audit import append_audit
+
+logger = logging.getLogger("officepilot.desktop_proxy")
+router = APIRouter(prefix="/desktop", tags=["desktop-agent"])
+Platform = Literal["telegram", "discord"]
+
+
+class DesktopIdentity(BaseModel):
+    platform: Platform
+    telegram_user_id: int | None = Field(default=None, gt=0)
+    discord_user_id: int | None = Field(default=None, gt=0)
+
+    @model_validator(mode="after")
+    def require_platform_identity(self):
+        if self.platform == "telegram" and self.telegram_user_id is None:
+            raise ValueError("telegram_user_id is required")
+        if self.platform == "discord" and self.discord_user_id is None:
+            raise ValueError("discord_user_id is required")
+        if self.platform == "telegram" and self.discord_user_id is not None:
+            raise ValueError("discord_user_id must be omitted for Telegram calls")
+        if self.platform == "discord" and self.telegram_user_id is not None:
+            raise ValueError("telegram_user_id must be omitted for Discord calls")
+        return self
+
+    @property
+    def platform_user_id(self) -> int:
+        value = self.telegram_user_id if self.platform == "telegram" else self.discord_user_id
+        assert value is not None
+        return value
+
+
+class FileSearchRequest(DesktopIdentity):
+    query: str = Field(min_length=1, max_length=200)
+    root: str | None = Field(default=None, max_length=1000)
+    extensions: list[str] = Field(default_factory=list, max_length=20)
+    limit: int = Field(default=20, ge=1, le=50)
+    content: bool = False
+    max_files_to_scan: int = Field(default=500, ge=1, le=2000)
+
+
+class FileReadRequest(DesktopIdentity):
+    path: str = Field(min_length=1, max_length=1000)
+    max_chars: int = Field(default=20000, ge=1, le=20000)
+
+
+class BrowserReadRequest(DesktopIdentity):
+    url: str = Field(min_length=9, max_length=2048)
+    max_chars: int = Field(default=12000, ge=1, le=12000)
+
+
+class BrowserPlanRequest(DesktopIdentity):
+    url: str = Field(min_length=9, max_length=2048)
+    action: Literal["fill", "click", "press", "select", "submit"]
+    selector: str = Field(min_length=1, max_length=500)
+    value: str | None = Field(default=None, max_length=2000)
+
+
+class BrowserConfirmRequest(DesktopIdentity):
+    code: str = Field(pattern=r"^[A-Z0-9]{8}$")
+
+
+class DocxFillAuthorizedRequest(BaseModel):
+    template_path: str = Field(min_length=1, max_length=1000)
+    output_name: str = Field(min_length=1, max_length=120)
+    replacements: dict[str, str] = Field(min_length=1, max_length=100)
+    confirmed: bool
+
+
+async def _user_for_request(
+    session: AsyncSession, payload: DesktopIdentity, permission_code: str
+) -> User:
+    field = f"{payload.platform}_user_id"
+    user = await session.scalar(select(User).where(getattr(User, field) == payload.platform_user_id))
+    if user is None or not user.is_active:
+        await append_audit(
+            session,
+            action="desktop_unlinked_or_inactive_access",
+            object_type=f"{payload.platform}_identity",
+            metadata={"permission": permission_code, "platform": payload.platform},
+            ip_or_channel=f"{payload.platform}_gateway",
+        )
+        await session.commit()
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Tài khoản chưa được liên kết hoặc không hoạt động")
+    if user.employee_id is not None:
+        employee_status = await session.scalar(
+            select(Employee.status).where(Employee.id == user.employee_id)
+        )
+        if employee_status == "terminated":
+            await append_audit(
+                session, actor_user_id=user.id, action="desktop_access_denied",
+                object_type="user", object_id=str(user.id),
+                metadata={"permission": permission_code, "reason": "employee_terminated"},
+                ip_or_channel=f"{payload.platform}_desktop_proxy",
+            )
+            await session.commit()
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Tài khoản nhân viên không hoạt động")
+    decision = await authorize(
+        session, user, permission_code, channel=f"{payload.platform}_desktop_proxy"
+    )
+    if not decision.allowed:
+        await session.commit()
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Bạn chưa được cấp quyền thao tác Desktop Agent")
+    return user
+
+
+async def _call_desktop(
+    session: AsyncSession,
+    user: User,
+    endpoint: str,
+    body: dict[str, Any],
+    *,
+    action: str,
+    object_type: str,
+    object_id: str | None = None,
+) -> dict[str, Any]:
+    settings = get_settings()
+    token = settings.desktop_agent_token.get_secret_value()
+    if not token:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Desktop Agent chưa được cấu hình")
+    try:
+        async with httpx.AsyncClient(timeout=45) as client:
+            response = await client.post(
+                f"{settings.desktop_agent_url.rstrip('/')}{endpoint}",
+                headers={"X-Internal-Token": token},
+                json=body,
+            )
+        response.raise_for_status()
+        result = response.json()
+    except httpx.HTTPStatusError as exc:
+        await append_audit(
+            session, actor_user_id=user.id, action=f"{action}_denied",
+            object_type=object_type, object_id=object_id,
+            metadata={"status_code": exc.response.status_code},
+            ip_or_channel="core_desktop_proxy",
+        )
+        await session.commit()
+        mapped_status = (
+            exc.response.status_code
+            if exc.response.status_code in {400, 403, 404, 409, 410, 413, 415, 422}
+            else status.HTTP_502_BAD_GATEWAY
+        )
+        raise HTTPException(
+            mapped_status,
+            "Desktop Agent từ chối hoặc không thực hiện được thao tác.",
+        ) from exc
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.warning("Desktop Agent request failed: endpoint=%s", endpoint)
+        await append_audit(
+            session, actor_user_id=user.id, action=f"{action}_failed",
+            object_type=object_type, object_id=object_id,
+            metadata={"reason": "unavailable_or_invalid_response"},
+            ip_or_channel="core_desktop_proxy",
+        )
+        await session.commit()
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Desktop Agent hiện không khả dụng") from exc
+    await append_audit(
+        session, actor_user_id=user.id, action=action, object_type=object_type,
+        object_id=object_id, metadata={"endpoint": endpoint}, ip_or_channel="core_desktop_proxy",
+    )
+    await session.commit()
+    return result
+
+
+def _safe_host(url: str) -> str:
+    return urlsplit(url).hostname or "unknown"
+
+
+def _payload_body(payload: BaseModel, *, omit_identity: bool = True) -> dict[str, Any]:
+    values = payload.model_dump(exclude_none=True)
+    if omit_identity:
+        values.pop("platform", None)
+        values.pop("telegram_user_id", None)
+        values.pop("discord_user_id", None)
+    return values
+
+
+def _require_internal(token: str | None) -> None:
+    if not internal_token_matches(token):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Không xác thực được Gateway")
+
+
+@router.post("/fs/search")
+async def search_files(
+    payload: FileSearchRequest,
+    token: str | None = Header(default=None, alias="X-Internal-Token"),
+    session: AsyncSession = Depends(get_db),
+):
+    _require_internal(token)
+    user = await _user_for_request(session, payload, "desktop.files.read")
+    return await _call_desktop(
+        session, user, "/fs/search", _payload_body(payload), action="desktop_file_search",
+        object_type="desktop_file_query",
+    )
+
+
+@router.post("/fs/read")
+async def read_file(
+    payload: FileReadRequest,
+    token: str | None = Header(default=None, alias="X-Internal-Token"),
+    session: AsyncSession = Depends(get_db),
+):
+    _require_internal(token)
+    user = await _user_for_request(session, payload, "desktop.files.read")
+    return await _call_desktop(
+        session, user, "/fs/read", _payload_body(payload), action="desktop_file_read",
+        object_type="desktop_file", object_id=payload.path,
+    )
+
+
+@router.post("/office/read")
+async def read_office_file(
+    payload: FileReadRequest,
+    token: str | None = Header(default=None, alias="X-Internal-Token"),
+    session: AsyncSession = Depends(get_db),
+):
+    _require_internal(token)
+    user = await _user_for_request(session, payload, "desktop.office.process")
+    return await _call_desktop(
+        session, user, "/office/read", _payload_body(payload), action="desktop_office_read",
+        object_type="desktop_file", object_id=payload.path,
+    )
+
+
+@router.post("/browser/read")
+async def read_browser_page(
+    payload: BrowserReadRequest,
+    token: str | None = Header(default=None, alias="X-Internal-Token"),
+    session: AsyncSession = Depends(get_db),
+):
+    _require_internal(token)
+    user = await _user_for_request(session, payload, "desktop.web.operate")
+    return await _call_desktop(
+        session, user, "/browser/read", _payload_body(payload), action="desktop_browser_read",
+        object_type="web_page", object_id=_safe_host(payload.url),
+    )
+
+
+@router.post("/browser/plan")
+async def plan_browser_action(
+    payload: BrowserPlanRequest,
+    token: str | None = Header(default=None, alias="X-Internal-Token"),
+    session: AsyncSession = Depends(get_db),
+):
+    _require_internal(token)
+    user = await _user_for_request(session, payload, "desktop.web.operate")
+    body = _payload_body(payload)
+    body.update({"platform": payload.platform, "platform_user_id": payload.platform_user_id})
+    return await _call_desktop(
+        session, user, "/browser/plan", body, action="desktop_browser_plan",
+        object_type="browser_action_plan", object_id=_safe_host(payload.url),
+    )
+
+
+@router.post("/browser/confirm")
+async def confirm_browser_action(
+    payload: BrowserConfirmRequest,
+    token: str | None = Header(default=None, alias="X-Internal-Token"),
+    session: AsyncSession = Depends(get_db),
+):
+    _require_internal(token)
+    user = await _user_for_request(session, payload, "desktop.web.operate")
+    body = {"platform": payload.platform, "platform_user_id": payload.platform_user_id,
+            "code": payload.code}
+    return await _call_desktop(
+        session, user, "/browser/confirm", body, action="desktop_browser_confirm",
+        object_type="browser_action_plan",
+    )
+
+
+@router.post("/browser/confirm-latest")
+async def confirm_latest_browser_action(
+    payload: DesktopIdentity,
+    token: str | None = Header(default=None, alias="X-Internal-Token"),
+    session: AsyncSession = Depends(get_db),
+):
+    _require_internal(token)
+    user = await _user_for_request(session, payload, "desktop.web.operate")
+    body = {"platform": payload.platform, "platform_user_id": payload.platform_user_id}
+    return await _call_desktop(
+        session, user, "/browser/confirm-latest", body,
+        action="desktop_browser_confirm_latest", object_type="browser_action_plan",
+    )
+
+
+@router.post("/office/docx/fill")
+async def fill_docx_template(
+    payload: DocxFillAuthorizedRequest,
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+):
+    if not payload.confirmed:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Cần xác nhận trước khi tạo tệp")
+    for permission_code in ("desktop.office.process", "desktop.files.write"):
+        decision = await authorize(session, user, permission_code, channel="dashboard")
+        if not decision.allowed:
+            await session.commit()
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Bạn chưa được cấp quyền tạo tệp Office")
+    return await _call_desktop(
+        session,
+        user,
+        "/office/docx/fill",
+        payload.model_dump(exclude={"confirmed"}),
+        action="desktop_docx_template_filled",
+        object_type="desktop_file",
+        object_id=payload.output_name,
+    )

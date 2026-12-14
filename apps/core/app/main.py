@@ -1,19 +1,42 @@
+import asyncio
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from apps.core.app.api.auth import router as auth_router
+from apps.core.app.api.contracts import router as contracts_router
 from apps.core.app.api.departments import router as departments_router
+from apps.core.app.api.desktop import router as desktop_router
 from apps.core.app.api.documents import router as documents_router
 from apps.core.app.api.employees import router as employees_router
+from apps.core.app.api.imports import router as imports_router
 from apps.core.app.api.jobs import router as jobs_router
+from apps.core.app.api.mcp import router as mcp_router
+from apps.core.app.api.operations import router as operations_router
 from apps.core.app.api.rbac import router as rbac_router
 from apps.core.app.api.telegram import router as telegram_router
 from apps.core.app.api.verification import router as verification_router
+from apps.core.app.api.wiki import router as wiki_router
 from apps.core.app.logging import configure_logging
 
 configure_logging()
 app = FastAPI(title="HR AI Agent Core API", version="0.1.0")
+_operations_monitor_task: asyncio.Task[None] | None = None
+
+
+@app.on_event("startup")
+async def start_operations_monitor() -> None:
+    global _operations_monitor_task
+    from apps.workers.ops_monitor import monitor_stale_components
+
+    _operations_monitor_task = asyncio.create_task(monitor_stale_components())
+
+
+@app.on_event("shutdown")
+async def stop_operations_monitor() -> None:
+    if _operations_monitor_task is not None:
+        _operations_monitor_task.cancel()
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
@@ -28,13 +51,19 @@ app.add_middleware(
 )
 
 app.include_router(auth_router, prefix="/api/v1")
+app.include_router(contracts_router, prefix="/api/v1")
 app.include_router(departments_router, prefix="/api/v1")
+app.include_router(desktop_router, prefix="/api/v1")
 app.include_router(documents_router, prefix="/api/v1")
 app.include_router(employees_router, prefix="/api/v1")
+app.include_router(imports_router, prefix="/api/v1")
 app.include_router(jobs_router, prefix="/api/v1")
+app.include_router(mcp_router, prefix="/api/v1")
+app.include_router(operations_router, prefix="/api/v1")
 app.include_router(rbac_router, prefix="/api/v1")
 app.include_router(telegram_router, prefix="/api/v1")
 app.include_router(verification_router, prefix="/api/v1")
+app.include_router(wiki_router, prefix="/api/v1")
 
 
 @app.get("/health", tags=["health"])

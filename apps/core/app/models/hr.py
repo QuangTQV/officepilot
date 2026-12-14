@@ -98,8 +98,13 @@ class EmployeeContract(Timestamped, Base):
     end_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     position: Mapped[str | None] = mapped_column(String(200), nullable=True)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="draft")
+    contract_type_label: Mapped[str | None] = mapped_column(String(100), nullable=True)
     template_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     file_path: Mapped[str | None] = mapped_column(Text, nullable=True)
+    pdf_path: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
 
 
 class LeaveBalance(Timestamped, Base):
@@ -145,6 +150,9 @@ class LeaveRequest(Base):
     )
     created_by: Mapped[str] = mapped_column(String(120), nullable=False)
     notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    notification_status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending")
+    notification_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    notification_next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class Role(Timestamped, Base):

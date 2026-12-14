@@ -1,6 +1,6 @@
 # HR AI Agent
 
-HR AI Agent theo lộ trình trong đặc tả. Repository có nền M0/M1, Telegram/Discord, queue/worker nền tảng, read-only HR tools, ingest/search tài liệu và nền Desktop Agent/browser. Các tính năng chưa hoàn tất được ghi trong `memory.md` và `docs/ASSUMPTIONS.md`; chưa xác minh end-to-end.
+HR AI Agent theo lộ trình trong đặc tả. Repository hiện có các luồng lõi cho HR/RBAC, Telegram/Discord, queue, tài liệu/Wiki, nghỉ phép qua Gmail, Desktop Agent, hợp đồng/in, import CSV, vận hành/sao lưu và MCP. Đây chưa phải trạng thái hoàn tất: nhiều tiêu chí DoD còn thiếu hoặc chưa được kiểm chứng; xem `memory.md` và `docs/ASSUMPTIONS.md` trước khi triển khai.
 
 ## Yêu cầu
 
@@ -76,4 +76,16 @@ Không commit `.env`, token, khóa mã hóa hoặc dữ liệu nhân sự. Xem [
 
 ## Gmail watcher (thư cần HR xác minh)
 
-Watcher đọc query/label được cấu hình trong `GMAIL_QUERY` (mặc định `label:HR-AI is:unread`), cần `GOOGLE_OAUTH_CLIENT_FILE`, `GOOGLE_OAUTH_TOKEN_FILE` và `FIELD_ENCRYPTION_KEY`. Khởi chạy bằng `python -m apps.workers.gmail_watcher`. Mặc định thư nghỉ vào hàng HR xác minh. HR có thể mở email, nhập mã nhân viên và ngày đã đối chiếu, rồi chọn **Xác minh & tạo đơn nghỉ**; hệ thống kiểm tra nhân viên active, số dư, trùng ngày và tạo đơn approved trong cùng transaction. Chỉ bật tự duyệt bằng `GMAIL_LEAVE_AUTO_APPROVE_ENABLED=true` kèm `GMAIL_LEAVE_AUTO_APPROVE_MAX_DAYS` để watcher duyệt email có cấu trúc rõ (mã nhân viên và đúng hai ngày), nhân viên active, đủ phép và không trùng kỳ. Email mơ hồ vẫn cần HR; luồng này không dùng LLM để đoán dữ liệu. Số ngày tính theo thứ Hai–Thứ Sáu, chưa trừ ngày lễ.
+Watcher đọc query/label được cấu hình trong `GMAIL_QUERY` (mặc định `label:HR-AI is:unread`), cần `GOOGLE_OAUTH_CLIENT_FILE`, `GOOGLE_OAUTH_TOKEN_FILE` và `FIELD_ENCRYPTION_KEY`. Khởi chạy bằng `python -m apps.workers.gmail_watcher`. Mặc định thư nghỉ vào hàng HR xác minh. HR có thể mở email, nhập mã nhân viên, ngày và buổi nghỉ đã đối chiếu để tạo, hủy hoặc thay thế đơn nghỉ; hệ thống kiểm tra đơn cũ duy nhất, nhân viên active, số dư và trùng buổi trong transaction. Email trùng không tạo đơn lần hai. Chỉ bật tự duyệt bằng `GMAIL_LEAVE_AUTO_APPROVE_ENABLED=true` kèm `GMAIL_LEAVE_AUTO_APPROVE_MAX_DAYS`; watcher yêu cầu mã/ngày tường minh, email người gửi đã đăng ký và xác thực SPF/DKIM hoặc DMARC, nhân viên active, đủ phép và không trùng kỳ. Email mơ hồ vẫn cần HR; luồng này không dùng LLM để đoán dữ liệu. Lịch làm việc cấu hình qua `WORKING_DAYS` và `HR_HOLIDAYS`.
+
+Đơn được duyệt/hủy sẽ được thông báo qua Telegram Employee Bot nếu nhân viên có liên kết đang hoạt động. Cấu hình `TELEGRAM_EMP_BOT_TOKEN`; lỗi gửi được retry tối đa 3 lần. Chưa liên kết bot sẽ hiển thị trạng thái cần báo thủ công trên hồ sơ nhân viên.
+
+## Import, hợp đồng, vận hành và MCP
+
+- Tab **Import hồ sơ** nhận CSV UTF-8 hoặc đọc vùng ô Google Sheets bằng OAuth đến 10 MB/10.000 dòng. Import chỉ tạo mã nhân viên mới, có bước kiểm tra và xác nhận đúng snapshot; không ghi đè hồ sơ. Hàng tiêu đề phải dùng tên trường API hỗ trợ; mapping cấu hình chưa có. Google OAuth cần quyền đọc Spreadsheet.
+- Tab **Hợp đồng** đăng ký mẫu DOCX đã đặt trong `HR_AI/templates/contracts/` trên máy Desktop Agent. Tạo hợp đồng cần chuẩn bị/xem tóm tắt rồi xác nhận; hệ thống lưu DOCX và PDF nháp. Cần cấu hình `LIBREOFFICE_PATH`. Đánh dấu đã ký là thao tác riêng của HR. In yêu cầu Windows, `pywin32`, LibreOffice và `SUMATRA_PDF_PATH`; chỉ in DOCX/PDF thuộc thư mục hợp đồng/workspace, sau xác nhận theo hash nội dung.
+- Tab **Vận hành** hiển thị heartbeat, sự cố và các lần backup. Sự cố mới gửi một lượt cảnh báo qua Executive Bot cho Superadmin/CEO đang hoạt động, đã liên kết Telegram và có quyền dùng bot; lỗi gửi hiện không được retry. Chạy worker backup riêng bằng `python -m apps.workers.backup_worker`. Backup cần `BACKUP_ENCRYPTION_KEY` (khóa AES-256, lưu ngoài máy), `BACKUP_DRIVE_FOLDER_ID`, OAuth Google có scope `drive.file` cho backup, `spreadsheets.readonly` cho import và `gmail.readonly` cho Gmail, cùng `pg_dump` và `pg_restore`. Khôi phục thủ công vào DB được chỉ định bằng `python scripts/restore.py <backup.opb> --database-url <URL> --data-root <thư-mục>`; script yêu cầu nhập `RESTORE`.
+- HR ngày làm việc mặc định thứ Hai–thứ Sáu. Có thể đặt `WORKING_DAYS=MON,TUE,WED,THU,FRI,SAT` và `HR_HOLIDAYS=YYYY-MM-DD,YYYY-MM-DD` trong `.env`. API xác minh hỗ trợ buổi nghỉ AM/PM; email tự động vẫn chỉ duyệt những khoảng ngày đầy đủ, tường minh.
+- MCP mặc định tắt. Superadmin thêm server trong tab **MCP**, khám phá rồi duyệt từng tool và cấp quyền trong ma trận RBAC. Runtime hiện chỉ đưa vào các tool được duyệt như chỉ đọc và không yêu cầu xác nhận; MCP có tác dụng phụ bị chặn cho tới khi có luồng xác nhận bền vững. stdio chỉ chạy command trong `MCP_ALLOWED_COMMANDS`; bí mật chỉ tham chiếu qua tên biến môi trường.
+
+Các module trên đã có migration mới. Chạy `alembic upgrade head` sau khi sao lưu DB. Các luồng chưa được kiểm thử end-to-end; cần cấu hình thiết bị/tài khoản bên ngoài trước khi sử dụng thật.

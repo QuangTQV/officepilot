@@ -17,6 +17,7 @@ from apps.core.app.db import SessionLocal
 from apps.core.app.models.hr import User
 from apps.core.app.models.jobs import Job
 from apps.core.app.services.audit import append_audit
+from apps.workers.heartbeats import heartbeat_loop
 from apps.core.app.services.job_queue import claim_next_job
 from packages.llm_gateway import Block, ChatRequest, LLMGateway, Message
 
@@ -125,7 +126,9 @@ async def _process(job_id: Any, llm: LLMGateway) -> None:
                                 ip_or_channel="agent_runtime",
                             )
                             tool_name = call.name or ""
-                            args = validate_tool_arguments(tool_name, call.input or {})
+                            args = await validate_tool_arguments(
+                                tool_name, call.input or {}, tool_session
+                            )
                             result = await execute_hr_tool(tool_session, user, tool_name, args)
                             results.append(
                                 Block("tool_result", text=str(result), tool_use_id=call.tool_use_id)
@@ -216,7 +219,10 @@ async def run() -> None:
     )
     await recover_stale_jobs()
     logger.info("Queue worker started")
-    await asyncio.gather(*(_worker_loop(llm) for _ in range(settings.max_concurrent_jobs)))
+    await asyncio.gather(
+        *(_worker_loop(llm) for _ in range(settings.max_concurrent_jobs)),
+        heartbeat_loop("queue_worker"),
+    )
 
 
 if __name__ == "__main__":

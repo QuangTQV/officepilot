@@ -433,6 +433,7 @@ async def get_employee_leave_requests(
             reason=request.reason,
             status=request.status,
             created_by=request.created_by,
+            notification_status=request.notification_status,
             notified_at=request.notified_at,
         )
         for request in requests

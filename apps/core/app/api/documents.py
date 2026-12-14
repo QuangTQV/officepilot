@@ -2,17 +2,23 @@ import hashlib
 import math
 import re
 import uuid
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, UploadFile, status
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from apps.core.app.api.dependencies import get_current_user
 from apps.core.app.config import get_settings
 from apps.core.app.db import get_db
-from apps.core.app.models.documents import Document, DocumentChunk
+from apps.core.app.models.documents import (
+    Document,
+    DocumentChunk,
+    DocumentConflict,
+    DocumentConflictDecision,
+    WikiPage,
+)
 from apps.core.app.models.hr import User
 from apps.core.app.rbac.authorize import authorize
 from apps.core.app.schemas.documents import (
@@ -86,12 +92,29 @@ async def ingest_document(
     if existing:
         return {"id": str(existing.id), "duplicate": True, "chunks": 0}
 
+    normalized_title = payload.title.strip().casefold()
+    conflict_candidate = await session.scalar(
+        select(Document)
+        .where(
+            Document.status == "active",
+            or_(
+                func.lower(Document.document_no) == payload.document_no.casefold()
+                if payload.document_no
+                else False,
+                func.lower(Document.title) == normalized_title,
+            ),
+        )
+        .order_by(Document.created_at.desc())
+        .limit(1)
+        .with_for_update()
+    )
+
     parts = _chunks(payload.content)
     document = Document(
         title=payload.title.strip(),
         document_no=payload.document_no,
         version=payload.version,
-        status="pending",
+        status="disputed" if conflict_candidate else "pending",
         access_level=payload.access_level,
         effective_from=payload.effective_from,
         effective_to=payload.effective_to,
@@ -102,6 +125,41 @@ async def ingest_document(
     )
     session.add(document)
     await session.flush()
+    conflict = None
+    if conflict_candidate:
+        conflict = DocumentConflict(
+            document_a_id=conflict_candidate.id,
+            document_b_id=document.id,
+            status="open",
+            differences={
+                "match_basis": "document_no" if payload.document_no else "exact_title",
+                "document_no": payload.document_no,
+                "previous_version": conflict_candidate.version,
+                "new_version": payload.version,
+                "previous_effective_from": (
+                    conflict_candidate.effective_from.isoformat()
+                    if conflict_candidate.effective_from
+                    else None
+                ),
+                "new_effective_from": (
+                    payload.effective_from.isoformat() if payload.effective_from else None
+                ),
+                "comparison_required": True,
+            },
+        )
+        session.add(conflict)
+        await session.flush()
+        await append_audit(
+            session,
+            actor_user_id=user.id,
+            action="document_conflict_detected",
+            object_type="document_conflict",
+            object_id=str(conflict.id),
+            metadata={"document_a_id": str(conflict_candidate.id),
+                      "document_b_id": str(document.id),
+                      "match_basis": conflict.differences["match_basis"]},
+            ip_or_channel=f"{payload.platform}_gateway",
+        )
     gateway = LLMGateway(
         get_settings().llm_config_file,
         sensitive_data_local_only=get_settings().sensitive_data_local_only,
@@ -140,6 +198,8 @@ async def ingest_document(
         "duplicate": False,
         "chunks": len(parts),
         "embedded": all(v is not None for v in embeddings),
+        "conflict_id": str(conflict.id) if conflict else None,
+        "status": document.status,
     }
 
 
@@ -158,16 +218,13 @@ async def search_documents(
     if not decision.allowed:
         await session.commit()
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Bạn chưa được cấp quyền đọc tài liệu")
-    rows = (
-        await session.execute(
-            select(DocumentChunk, Document)
-            .join(Document, Document.id == DocumentChunk.document_id)
-            .where(Document.status == "active", Document.access_level.in_(["public", "internal"]))
-            .where((Document.effective_from.is_(None)) | (Document.effective_from <= date.today()))
-            .where((Document.effective_to.is_(None)) | (Document.effective_to >= date.today()))
-            .limit(5000)
-        )
-    ).all()
+    base_query = (
+        select(DocumentChunk, Document)
+        .join(Document, Document.id == DocumentChunk.document_id)
+        .where(Document.status == "active", Document.access_level.in_(["public", "internal"]))
+        .where((Document.effective_from.is_(None)) | (Document.effective_from <= date.today()))
+        .where((Document.effective_to.is_(None)) | (Document.effective_to >= date.today()))
+    )
     query_words = {word.casefold() for word in payload.query.split() if len(word) > 1}
     query_vector = None
     try:
@@ -179,6 +236,26 @@ async def search_documents(
         )[0]
     except Exception:
         pass
+    if query_vector:
+        vector_rows = (
+            await session.execute(
+                base_query.where(DocumentChunk.embedding.is_not(None))
+                .order_by(DocumentChunk.embedding.cosine_distance(query_vector))
+                .limit(100)
+            )
+        ).all()
+        lexical_terms = [word for word in payload.query.split() if len(word) > 1][:12]
+        lexical_rows = (
+            await session.execute(
+                base_query.where(
+                    or_(*(DocumentChunk.content.ilike(f"%{word}%") for word in lexical_terms))
+                ).limit(100)
+            )
+        ).all() if lexical_terms else []
+        unique_rows = {(chunk.id, document.id): (chunk, document) for chunk, document in [*vector_rows, *lexical_rows]}
+        rows = list(unique_rows.values())
+    else:
+        rows = (await session.execute(base_query.limit(5000))).all()
     ranked = []
     for chunk, document in rows:
         words = {word.casefold() for word in chunk.content.split()}
@@ -234,8 +311,8 @@ async def upload_document(
 ) -> dict[str, object]:
     filename = (file.filename or "").strip()
     suffix = filename.rsplit(".", 1)[-1].casefold() if "." in filename else ""
-    if suffix not in {"txt", "md", "docx", "pdf"}:
-        raise HTTPException(415, "Chỉ nhận TXT, Markdown, DOCX hoặc PDF")
+    if suffix not in {"txt", "md", "docx", "xlsx", "pdf"}:
+        raise HTTPException(415, "Chỉ nhận TXT, Markdown, DOCX, XLSX hoặc PDF")
     raw = await file.read(20_000_001)
     if len(raw) > 20_000_000:
         raise HTTPException(413, "File vượt quá giới hạn 20 MB")
@@ -253,6 +330,28 @@ async def upload_document(
                 " | ".join(cell.text for row in table.rows for cell in row.cells)
                 for table in word.tables
             )
+        elif suffix == "xlsx":
+            from io import BytesIO
+
+            from openpyxl import load_workbook
+
+            workbook = load_workbook(BytesIO(raw), read_only=True, data_only=False, keep_links=False)
+            sheets = []
+            cell_count = 0
+            for sheet in workbook.worksheets:
+                sheets.append(f"[Sheet: {sheet.title}]")
+                for row in sheet.iter_rows():
+                    values = [str(cell.value) for cell in row if cell.value is not None]
+                    cell_count += len(values)
+                    if values:
+                        sheets.append(" | ".join(values))
+                    if cell_count >= 20000:
+                        sheets.append("[Nội dung đã giới hạn 20.000 ô]")
+                        break
+                if cell_count >= 20000:
+                    break
+            workbook.close()
+            content = "\n".join(sheets)
         else:
             from io import BytesIO
 
@@ -288,6 +387,18 @@ class DocumentReviewRequest(BaseModel):
     status: str = Field(pattern=r"^(active|disputed|superseded)$")
 
 
+class DocumentConflictDecisionRequest(BaseModel):
+    choice: str = Field(pattern=r"^(apply_a|apply_b|reject_b)$")
+    note: str | None = Field(default=None, max_length=1000)
+
+
+async def _require_document_decision(session: AsyncSession, user: User) -> None:
+    decision = await authorize(session, user, "docs.conflict.decide", channel="dashboard")
+    if not decision.allowed:
+        await session.commit()
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Bạn không có quyền xem hoặc quyết định xung đột tài liệu")
+
+
 @router.get("")
 async def list_documents(
     status_filter: str | None = Query(default=None, alias="status"),
@@ -295,10 +406,7 @@ async def list_documents(
     user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_db),
 ) -> list[dict[str, object]]:
-    decision = await authorize(session, user, "docs.conflict.decide", channel="dashboard")
-    if not decision.allowed:
-        await session.commit()
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "Bạn không có quyền duyệt tài liệu")
+    await _require_document_decision(session, user)
     statement = select(Document).order_by(Document.created_at.desc()).limit(limit)
     if status_filter:
         statement = statement.where(Document.status == status_filter)
@@ -334,10 +442,7 @@ async def get_document_for_review(
     user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, object]:
-    decision = await authorize(session, user, "docs.conflict.decide", channel="dashboard")
-    if not decision.allowed:
-        await session.commit()
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "Bạn không có quyền xem tài liệu chờ duyệt")
+    await _require_document_decision(session, user)
     try:
         document_uuid = uuid.UUID(document_id)
     except ValueError as exc:
@@ -360,10 +465,7 @@ async def review_document(
     user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, str]:
-    decision = await authorize(session, user, "docs.conflict.decide", channel="dashboard")
-    if not decision.allowed:
-        await session.commit()
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "Bạn không có quyền duyệt tài liệu")
+    await _require_document_decision(session, user)
     try:
         document_uuid = uuid.UUID(document_id)
     except ValueError as exc:
@@ -373,6 +475,21 @@ async def review_document(
     )
     if document is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Không tìm thấy tài liệu")
+    if payload.status == "active":
+        open_conflict = await session.scalar(
+            select(DocumentConflict.id).where(
+                DocumentConflict.status == "open",
+                or_(
+                    DocumentConflict.document_a_id == document.id,
+                    DocumentConflict.document_b_id == document.id,
+                ),
+            ).limit(1)
+        )
+        if open_conflict:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "Tài liệu đang có xung đột; hãy xử lý quyết định xung đột trước",
+            )
     previous_status = document.status
     document.status = payload.status
     await append_audit(
@@ -386,3 +503,187 @@ async def review_document(
     )
     await session.commit()
     return {"id": str(document.id), "status": document.status}
+
+
+@router.get("/conflicts/list")
+async def list_document_conflicts(
+    status_filter: str = Query(default="open", alias="status", pattern=r"^(open|resolved|all)$"),
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+) -> list[dict[str, object]]:
+    await _require_document_decision(session, user)
+    statement = select(DocumentConflict).order_by(DocumentConflict.created_at.desc()).limit(100)
+    if status_filter != "all":
+        statement = statement.where(DocumentConflict.status == status_filter)
+    conflicts = (await session.scalars(statement)).all()
+    result = []
+    for conflict in conflicts:
+        document_a = await session.get(Document, conflict.document_a_id)
+        document_b = await session.get(Document, conflict.document_b_id)
+        if document_a is None or document_b is None:
+            continue
+        result.append({
+            "id": str(conflict.id),
+            "status": conflict.status,
+            "created_at": conflict.created_at.isoformat(),
+            "differences": conflict.differences,
+            "document_a": {"id": str(document_a.id), "title": document_a.title,
+                           "document_no": document_a.document_no, "version": document_a.version,
+                           "status": document_a.status},
+            "document_b": {"id": str(document_b.id), "title": document_b.title,
+                           "document_no": document_b.document_no, "version": document_b.version,
+                           "status": document_b.status},
+            "resolution": conflict.resolution,
+        })
+    await append_audit(
+        session, actor_user_id=user.id, action="document_conflict_list_read",
+        object_type="document_conflict", metadata={"count": len(result)}, ip_or_channel="dashboard",
+    )
+    await session.commit()
+    return result
+
+
+@router.get("/conflicts/{conflict_id}")
+async def get_document_conflict(
+    conflict_id: uuid.UUID,
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, object]:
+    await _require_document_decision(session, user)
+    conflict = await session.get(DocumentConflict, conflict_id)
+    if conflict is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Không tìm thấy xung đột tài liệu")
+    document_a = await session.get(Document, conflict.document_a_id)
+    document_b = await session.get(Document, conflict.document_b_id)
+    if document_a is None or document_b is None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Thiếu tài liệu nguồn của xung đột")
+    await append_audit(
+        session, actor_user_id=user.id, action="document_conflict_content_read",
+        object_type="document_conflict", object_id=str(conflict.id),
+        metadata={"document_a_id": str(document_a.id), "document_b_id": str(document_b.id)},
+        ip_or_channel="dashboard",
+    )
+    await session.commit()
+    return {
+        "id": str(conflict.id), "status": conflict.status,
+        "differences": conflict.differences,
+        "document_a": {"id": str(document_a.id), "title": document_a.title,
+                       "document_no": document_a.document_no, "version": document_a.version,
+                       "effective_from": document_a.effective_from.isoformat() if document_a.effective_from else None,
+                       "content": document_a.content_text},
+        "document_b": {"id": str(document_b.id), "title": document_b.title,
+                       "document_no": document_b.document_no, "version": document_b.version,
+                       "effective_from": document_b.effective_from.isoformat() if document_b.effective_from else None,
+                       "content": document_b.content_text},
+    }
+
+
+@router.post("/conflicts/{conflict_id}/decision")
+async def decide_document_conflict(
+    conflict_id: uuid.UUID,
+    payload: DocumentConflictDecisionRequest,
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, str]:
+    await _require_document_decision(session, user)
+    conflict = await session.scalar(
+        select(DocumentConflict).where(DocumentConflict.id == conflict_id).with_for_update()
+    )
+    if conflict is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Không tìm thấy xung đột tài liệu")
+    if conflict.status != "open":
+        raise HTTPException(status.HTTP_409_CONFLICT, "Xung đột này đã có người quyết định")
+    document_a = await session.scalar(
+        select(Document).where(Document.id == conflict.document_a_id).with_for_update()
+    )
+    document_b = await session.scalar(
+        select(Document).where(Document.id == conflict.document_b_id).with_for_update()
+    )
+    if document_a is None or document_b is None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Thiếu tài liệu nguồn của xung đột")
+    if payload.choice == "apply_a":
+        winner, loser = document_a, document_b
+    else:
+        winner, loser = document_b, document_a
+    winner.status = "active"
+    loser.status = "superseded"
+    if payload.choice == "reject_b":
+        winner, loser = document_a, document_b
+        winner.status = "active"
+        loser.status = "superseded"
+    conflict.status = "resolved"
+    conflict.resolution = payload.choice
+    conflict.resolved_by = user.id
+    conflict.resolved_at = datetime.now(UTC)
+    session.add(DocumentConflictDecision(
+        conflict_id=conflict.id, decided_by=user.id, choice=payload.choice,
+        note=(payload.note or "").strip()[:1000] or None,
+    ))
+    await append_audit(
+        session, actor_user_id=user.id, action="document_conflict_decided",
+        object_type="document_conflict", object_id=str(conflict.id),
+        metadata={"choice": payload.choice, "winner_document_id": str(winner.id),
+                  "loser_document_id": str(loser.id)}, ip_or_channel="dashboard",
+    )
+    affected_wiki_pages = list((await session.scalars(
+        select(WikiPage).where(WikiPage.source_document_ids.contains([str(loser.id)]))
+        .with_for_update()
+    )).all())
+    for page in affected_wiki_pages:
+        page.status = "needs_review"
+        await append_audit(
+            session, actor_user_id=user.id, action="wiki_page_marked_needs_review",
+            object_type="wiki_page", object_id=str(page.id),
+            metadata={"slug": page.slug, "source_document_id": str(loser.id),
+                      "conflict_id": str(conflict.id)}, ip_or_channel="dashboard",
+        )
+    await session.commit()
+    return {"id": str(conflict.id), "status": conflict.status, "resolution": payload.choice}
+
+
+@router.post("/conflicts/{conflict_id}/reopen")
+async def reopen_document_conflict(
+    conflict_id: uuid.UUID,
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, str]:
+    await _require_document_decision(session, user)
+    conflict = await session.scalar(
+        select(DocumentConflict).where(DocumentConflict.id == conflict_id).with_for_update()
+    )
+    if conflict is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Không tìm thấy xung đột tài liệu")
+    if conflict.status != "resolved" or conflict.resolved_at is None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Chỉ có thể mở lại xung đột đã quyết định")
+    if datetime.now(UTC) - conflict.resolved_at > timedelta(days=30):
+        raise HTTPException(status.HTTP_409_CONFLICT, "Đã quá 30 ngày để mở lại xung đột")
+    document_a = await session.scalar(
+        select(Document).where(Document.id == conflict.document_a_id).with_for_update()
+    )
+    document_b = await session.scalar(
+        select(Document).where(Document.id == conflict.document_b_id).with_for_update()
+    )
+    if document_a is None or document_b is None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Thiếu tài liệu nguồn của xung đột")
+    previous_resolution = conflict.resolution
+    if previous_resolution in {"apply_a", "reject_b"}:
+        document_a.status = "active"
+        document_b.status = "disputed"
+    else:
+        document_b.status = "active"
+        document_a.status = "disputed"
+    conflict.status = "open"
+    conflict.resolution = None
+    conflict.resolved_by = None
+    conflict.resolved_at = None
+    session.add(DocumentConflictDecision(
+        conflict_id=conflict.id, decided_by=user.id, choice="reopened",
+        note="Được mở lại trong thời hạn 30 ngày",
+    ))
+    await append_audit(
+        session, actor_user_id=user.id, action="document_conflict_reopened",
+        object_type="document_conflict", object_id=str(conflict.id),
+        metadata={"previous_resolution": previous_resolution}, ip_or_channel="dashboard",
+    )
+    await session.commit()
+    return {"id": str(conflict.id), "status": conflict.status}

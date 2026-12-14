@@ -35,7 +35,7 @@ type EmployeeContract = {
   end_date: string | null; position: string | null; status: string; has_file: boolean;
 };
 type LeaveBalance = { year: number; entitled_days: number; used_days: number; remaining_days: number };
-type LeaveRequestRecord = { id: string; start_date: string; end_date: string; start_session: string; end_session: string; days: number; reason: string | null; status: string; created_by: string; notified_at: string | null };
+type LeaveRequestRecord = { id: string; start_date: string; end_date: string; start_session: string; end_session: string; days: number; reason: string | null; status: string; created_by: string; notification_status: string; notified_at: string | null };
 type Compensation = {
   id: string; base_salary: string; allowances: Record<string, string>; currency: string; effective_from: string;
 };
@@ -55,7 +55,29 @@ type EffectivePermission = { permission_code: string; allowed: boolean; reason: 
 type TelegramLinkCode = { code: string; expires_at: string };
 type VerificationRecord = { id: string; reason_code: string; subject: string; from_address: string; received_at: string; created_at: string };
 type VerificationDetail = { id: string; status: string; reason_code: string; subject: string; from_address: string; received_at: string; body_text: string };
+type VerificationLeaveDraft = { employee_code: string; start_date: string; end_date: string; start_session?: string; end_session?: string; previous_start_date: string; previous_end_date: string; previous_start_session?: string; previous_end_session?: string };
 type DocumentRecord = { id: string; title: string; document_no: string | null; version: string | null; status: string; source_name: string; effective_from: string | null; effective_to: string | null; created_at: string };
+type DocumentConflictRecord = { id: string; status: string; created_at: string; differences: Record<string, unknown>; document_a: { id: string; title: string; document_no: string | null; version: string | null; status: string }; document_b: { id: string; title: string; document_no: string | null; version: string | null; status: string } };
+type DocumentConflictDetail = { id: string; status: string; differences: Record<string, unknown>; document_a: { id: string; title: string; document_no: string | null; version: string | null; effective_from: string | null; content: string }; document_b: { id: string; title: string; document_no: string | null; version: string | null; effective_from: string | null; content: string } };
+
+type ImportPreview = { row: string; message: string };
+
+function encodeBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  let binary = "";
+  for (let offset = 0; offset < bytes.length; offset += 32_768) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + 32_768));
+  }
+  return btoa(binary);
+}
+type ComponentState = { component: string; status: string; last_seen_at: string | null; details: Record<string, unknown> };
+type IncidentRecord = { id: string; component: string; severity: string; title: string; details: string | null; status: string; occurrence_count: number; last_seen_at: string };
+type BackupRecord = { id: string; status: string; size_bytes: number | null; error_code: string | null; started_at: string; finished_at: string | null };
+type MCPServerRecord = { id: string; name: string; transport: string; data_policy: string; enabled: boolean; status: string };
+type MCPToolRecord = { id: string; local_name: string; remote_name: string; description: string; enabled: boolean; approved: boolean; required_permission: string; risk_level: string; sensitivity: string; requires_confirmation: boolean; read_only: boolean };
+type ContractTemplateRecord = { id: string; name: string; contract_type: string; version: number; placeholders: string[]; is_active: boolean };
+type ContractRecord = { id: string; employee_id: string; employee_name: string; contract_no: string; contract_type: string; start_date: string; end_date: string | null; status: string; has_file: boolean };
+type ContractDraftInfo = { draft_id: string; confirmation_hash: string; employee: string; contract_no: string; contract_type: string; start_date: string; end_date: string | null; expires_at: string; confirmation_required: boolean };
 
 const emptyEmployee = {
   employee_code: "", full_name: "", dob: "", gender: "", work_email: "",
@@ -113,9 +135,32 @@ export default function App() {
   const [scopeDepartmentIds, setScopeDepartmentIds] = useState<string[]>([]);
   const [documents, setDocuments] = useState<DocumentRecord[]>([]);
   const [documentPreview, setDocumentPreview] = useState<{ title: string; content: string } | null>(null);
+  const [documentConflicts, setDocumentConflicts] = useState<DocumentConflictRecord[]>([]);
+  const [documentConflictDetail, setDocumentConflictDetail] = useState<DocumentConflictDetail | null>(null);
   const [verificationItems, setVerificationItems] = useState<VerificationRecord[]>([]);
   const [verificationDetail, setVerificationDetail] = useState<VerificationDetail | null>(null);
-  const [verificationLeave, setVerificationLeave] = useState({ employee_code: "", start_date: "", end_date: "" });
+  const [verificationLeave, setVerificationLeave] = useState<VerificationLeaveDraft>({ employee_code: "", start_date: "", end_date: "", start_session: "full", end_session: "full", previous_start_date: "", previous_end_date: "", previous_start_session: "full", previous_end_session: "full" });
+  const [docxTemplatePath, setDocxTemplatePath] = useState("");
+  const [docxOutputName, setDocxOutputName] = useState("");
+  const [docxReplacements, setDocxReplacements] = useState("{\n  \"full_name\": \"\"\n}");
+  const [createdDocxPath, setCreatedDocxPath] = useState("");
+  const [importFile, setImportFile] = useState<File | null>(null);
+  const [importContentB64, setImportContentB64] = useState("");
+  const [sheetSource, setSheetSource] = useState({ spreadsheet_id: "", range: "" });
+  const [importPreview, setImportPreview] = useState<{ batch_id: string; valid_rows: number; total_rows: number; errors: ImportPreview[]; preview: { employee_code: string; full_name: string }[]; confirmation_hash: string | null; duplicate?: boolean } | null>(null);
+  const [components, setComponents] = useState<ComponentState[]>([]);
+  const [incidents, setIncidents] = useState<IncidentRecord[]>([]);
+  const [backups, setBackups] = useState<BackupRecord[]>([]);
+  const [mcpServers, setMcpServers] = useState<MCPServerRecord[]>([]);
+  const [mcpTools, setMcpTools] = useState<MCPToolRecord[]>([]);
+  const [mcpForm, setMcpForm] = useState({ name: "", transport: "streamable_http", data_policy: "local_only", config: '{\n  "url": "http://127.0.0.1:9100/mcp"\n}' });
+  const [contractTemplates, setContractTemplates] = useState<ContractTemplateRecord[]>([]);
+  const [contractRows, setContractRows] = useState<ContractRecord[]>([]);
+  const [contractForm, setContractForm] = useState({ employee_id: "", template_id: "", start_date: "", end_date: "" });
+  const [templateForm, setTemplateForm] = useState({ name: "", contract_type: "probation", version: 1, file_name: "", placeholders: "full_name,employee_code,position,department,start_date,end_date,contract_no" });
+  const [contractDraft, setContractDraft] = useState<ContractDraftInfo | null>(null);
+  const [printers, setPrinters] = useState<string[]>([]);
+  const [selectedPrinter, setSelectedPrinter] = useState("");
 
   const api = useCallback(async <T,>(path: string, init: RequestInit = {}): Promise<T> => {
     const headers = new Headers(init.headers);
@@ -180,8 +225,11 @@ export default function App() {
 
   useEffect(() => {
     if (!user || tab !== "documents") return;
-    api<DocumentRecord[]>("/documents?status=pending")
-      .then(setDocuments)
+    Promise.all([
+      api<DocumentRecord[]>("/documents?status=pending"),
+      api<DocumentConflictRecord[]>("/documents/conflicts/list?status=open"),
+    ])
+      .then(([pendingDocuments, conflicts]) => { setDocuments(pendingDocuments); setDocumentConflicts(conflicts); })
       .catch((cause: unknown) => setError(message(cause)));
   }, [api, tab, user]);
 
@@ -192,18 +240,45 @@ export default function App() {
       .catch((cause: unknown) => setError(message(cause)));
   }, [api, tab, user]);
 
-  async function resolveVerification(itemId: string, status: "resolved" | "rejected", createLeaveRequest = false, cancelLeaveRequest = false) {
+  useEffect(() => {
+    if (!user || tab !== "operations") return;
+    Promise.all([
+      api<ComponentState[]>("/system/components"),
+      api<IncidentRecord[]>("/incidents"),
+      api<BackupRecord[]>("/backups"),
+    ]).then(([componentRows, incidentRows, backupRows]) => {
+      setComponents(componentRows); setIncidents(incidentRows); setBackups(backupRows);
+    }).catch((cause: unknown) => setError(message(cause)));
+  }, [api, tab, user]);
+
+  useEffect(() => {
+    if (!user || tab !== "mcp") return;
+    Promise.all([api<MCPServerRecord[]>("/mcp/servers"), api<MCPToolRecord[]>("/mcp/tools")])
+      .then(([servers, tools]) => { setMcpServers(servers); setMcpTools(tools); })
+      .catch((cause: unknown) => setError(message(cause)));
+  }, [api, tab, user]);
+
+  useEffect(() => {
+    if (!user || tab !== "contracts") return;
+    Promise.all([api<ContractTemplateRecord[]>("/contract-templates"), api<ContractRecord[]>("/contracts")])
+      .then(([templates, records]) => { setContractTemplates(templates); setContractRows(records); })
+      .catch((cause: unknown) => setError(message(cause)));
+  }, [api, tab, user]);
+
+  async function resolveVerification(itemId: string, status: "resolved" | "rejected", createLeaveRequest = false, cancelLeaveRequest = false, replaceLeaveRequest = false, note = "") {
     try {
       await api(`/verification-items/${itemId}`, {
         method: "PATCH",
         body: JSON.stringify({ status, create_leave_request: createLeaveRequest,
           cancel_leave_request: cancelLeaveRequest,
-          ...(createLeaveRequest || cancelLeaveRequest ? verificationLeave : {}) }),
+          replace_leave_request: replaceLeaveRequest,
+          note,
+          ...(createLeaveRequest || cancelLeaveRequest || replaceLeaveRequest ? verificationLeave : {}) }),
       });
       setVerificationItems((items) => items.filter((item) => item.id !== itemId));
       setVerificationDetail(null);
-      setVerificationLeave({ employee_code: "", start_date: "", end_date: "" });
-      setNotice(createLeaveRequest ? "Đã xác minh email và tạo đơn nghỉ đã duyệt, đồng thời cập nhật số dư phép." : cancelLeaveRequest ? "Đã hủy đơn nghỉ khớp email và hoàn số dư phép." : status === "resolved" ? "Đã đánh dấu email đã được HR xác minh." : "Đã đánh dấu email không hợp lệ.");
+      setVerificationLeave({ employee_code: "", start_date: "", end_date: "", start_session: "full", end_session: "full", previous_start_date: "", previous_end_date: "", previous_start_session: "full", previous_end_session: "full" });
+      setNotice(createLeaveRequest ? "Đã xác minh email và tạo đơn nghỉ đã duyệt, đồng thời cập nhật số dư phép." : cancelLeaveRequest ? "Đã hủy đơn nghỉ khớp email và hoàn số dư phép." : replaceLeaveRequest ? "Đã thay thế đơn nghỉ cũ và cập nhật số dư phép." : status === "resolved" ? "Đã đánh dấu email đã được HR xác minh." : "Đã đánh dấu email không hợp lệ.");
     } catch (cause) {
       setError(message(cause));
     }
@@ -220,6 +295,45 @@ export default function App() {
     } catch (cause) {
       setError(message(cause));
     }
+  }
+
+  async function decideDocumentConflict(conflictId: string, choice: "apply_a" | "apply_b" | "reject_b") {
+    try {
+      await api(`/documents/conflicts/${conflictId}/decision`, {
+        method: "POST", body: JSON.stringify({ choice }),
+      });
+      setDocumentConflicts((items) => items.filter((item) => item.id !== conflictId));
+      setDocumentConflictDetail(null);
+      setNotice(choice === "reject_b" ? "Đã từ chối tài liệu mới; tài liệu cũ tiếp tục hiệu lực." : "Đã ghi nhận tài liệu được chọn và lưu quyết định.");
+    } catch (cause) { setError(message(cause)); }
+  }
+
+  async function fillDocxTemplate(event: FormEvent) {
+    event.preventDefault();
+    setError("");
+    setCreatedDocxPath("");
+    let replacements: Record<string, string>;
+    try {
+      const value: unknown = JSON.parse(docxReplacements);
+      if (!value || typeof value !== "object" || Array.isArray(value)
+          || !Object.values(value).every((item) => typeof item === "string")) {
+        throw new Error("Nhập một JSON object gồm placeholder và chuỗi thay thế.");
+      }
+      replacements = value as Record<string, string>;
+    } catch (cause) {
+      setError(message(cause));
+      return;
+    }
+    if (!window.confirm(`Tạo bản DOCX mới “${docxOutputName}” từ mẫu đã chọn? Tệp được lưu trong thư mục HR_AI/contracts và không ghi đè tệp cũ.`)) return;
+    try {
+      const result = await api<{ path: string }>("/desktop/office/docx/fill", {
+        method: "POST",
+        body: JSON.stringify({ template_path: docxTemplatePath, output_name: docxOutputName,
+          replacements, confirmed: true }),
+      });
+      setCreatedDocxPath(result.path);
+      setNotice("Đã tạo bản DOCX mới từ mẫu.");
+    } catch (cause) { setError(message(cause)); }
   }
 
   useEffect(() => {
@@ -499,6 +613,158 @@ export default function App() {
     } catch (cause) { setError(message(cause)); }
   }
 
+  async function inspectImport(event: FormEvent) {
+    event.preventDefault();
+    if (!importFile) return;
+    try {
+      const form = new FormData();
+      form.set("file", importFile);
+      const response = await fetch("/api/v1/imports/inspect", {
+        method: "POST", body: form, credentials: "same-origin",
+        headers: csrf ? { "X-CSRF-Token": csrf } : {},
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail ?? `Yêu cầu lỗi (${response.status})`);
+      setImportContentB64(encodeBase64(await importFile.arrayBuffer()));
+      setImportPreview(data);
+      setNotice(data.duplicate ? "Tệp này đã được import trước đó; hệ thống không tạo hồ sơ trùng." : "Đã kiểm tra tệp. Hãy rà bản xem trước và xác nhận.");
+    } catch (cause) { setError(message(cause)); }
+  }
+
+  async function inspectGoogleSheet(event: FormEvent) {
+    event.preventDefault();
+    try {
+      const data = await api<{ content_b64?: string; batch_id: string; duplicate?: boolean; valid_rows: number; total_rows: number; errors: ImportPreview[]; preview: { employee_code: string; full_name: string }[]; confirmation_hash: string | null }>("/imports/google-sheets/inspect", {
+        method: "POST", body: JSON.stringify(sheetSource),
+      });
+      setImportContentB64(data.content_b64 ?? "");
+      setImportPreview(data);
+      setNotice(data.duplicate ? "Phạm vi Google Sheet này đã được import trước đó." : "Đã đọc Google Sheet. Hãy rà bản xem trước và xác nhận.");
+    } catch (cause) { setError(message(cause)); }
+  }
+
+  async function commitImport() {
+    if (!importContentB64 || !importPreview?.confirmation_hash) return;
+    if (!window.confirm(`Xác nhận import ${importPreview.valid_rows} hồ sơ mới? Hồ sơ trùng sẽ bị từ chối, không ghi đè.`)) return;
+    try {
+      await api(`/imports/${importPreview.batch_id}/commit`, {
+        method: "POST",
+        body: JSON.stringify({ confirmation_hash: importPreview.confirmation_hash, content_b64: importContentB64 }),
+      });
+      setImportPreview(null);
+      setImportFile(null);
+      setImportContentB64("");
+      setNotice("Đã import hồ sơ nhân viên.");
+      await loadEmployees(1);
+    } catch (cause) { setError(message(cause)); }
+  }
+
+  async function requestBackup() {
+    try {
+      await api("/backups/run", { method: "POST" });
+      setNotice("Đã thêm yêu cầu sao lưu vào worker.");
+      setBackups(await api<BackupRecord[]>("/backups"));
+    } catch (cause) { setError(message(cause)); }
+  }
+
+  async function setIncidentStatus(id: string, status: "acknowledged" | "resolved") {
+    try {
+      await api(`/incidents/${id}`, { method: "PATCH", body: JSON.stringify({ status }) });
+      setIncidents(await api<IncidentRecord[]>("/incidents"));
+    } catch (cause) { setError(message(cause)); }
+  }
+
+  async function addMcpServer(event: FormEvent) {
+    event.preventDefault();
+    try {
+      const config: unknown = JSON.parse(mcpForm.config);
+      await api("/mcp/servers", { method: "POST", body: JSON.stringify({ ...mcpForm, config }) });
+      setMcpServers(await api<MCPServerRecord[]>("/mcp/servers"));
+      setNotice("Đã thêm MCP server ở trạng thái tắt. Khám phá tool rồi duyệt từng tool trước khi bật.");
+    } catch (cause) { setError(message(cause)); }
+  }
+
+  async function discoverMcp(id: string) {
+    try {
+      await api(`/mcp/servers/${id}/discover`, { method: "POST" });
+      setMcpTools(await api<MCPToolRecord[]>("/mcp/tools"));
+      setNotice("Đã cập nhật danh sách tool. Tool mới vẫn tắt cho tới khi được duyệt.");
+    } catch (cause) { setError(message(cause)); }
+  }
+
+  async function toggleMcpServer(server: MCPServerRecord) {
+    try {
+      const enabled = !server.enabled;
+      if (enabled && !window.confirm(`Bật kết nối MCP ${server.name}? Chỉ tool đã duyệt mới được gọi.`)) return;
+      await api(`/mcp/servers/${server.id}`, { method: "PATCH", body: JSON.stringify({ enabled }) });
+      setMcpServers(await api<MCPServerRecord[]>("/mcp/servers"));
+    } catch (cause) { setError(message(cause)); }
+  }
+
+  async function approveMcpTool(tool: MCPToolRecord, enabled: boolean) {
+    const readOnly = enabled && window.confirm(`Duyệt ${tool.local_name} như một tool chỉ đọc? Nếu tool có tác dụng phụ, hãy chọn Cancel để giữ tool tắt.`);
+    if (enabled && !readOnly) return;
+    try {
+      await api(`/mcp/tools/${tool.id}/approval`, {
+        method: "PUT",
+        body: JSON.stringify({ enabled, required_permission: tool.required_permission,
+          risk_level: "high", sensitivity: "high", requires_confirmation: !readOnly,
+          read_only: readOnly }),
+      });
+      setMcpTools(await api<MCPToolRecord[]>("/mcp/tools"));
+    } catch (cause) { setError(message(cause)); }
+  }
+
+  async function registerContractTemplate(event: FormEvent) {
+    event.preventDefault();
+    try {
+      await api("/contract-templates", { method: "POST", body: JSON.stringify({ ...templateForm, placeholders: templateForm.placeholders.split(",").map((value) => value.trim()).filter(Boolean) }) });
+      setContractTemplates(await api<ContractTemplateRecord[]>("/contract-templates"));
+      setNotice("Đã đăng ký mẫu. Hãy đặt đúng tệp DOCX trong HR_AI/templates/contracts trên máy Desktop Agent.");
+    } catch (cause) { setError(message(cause)); }
+  }
+
+  async function prepareContract(event: FormEvent) {
+    event.preventDefault();
+    try {
+      const draft = await api<ContractDraftInfo>("/contracts/prepare", {
+        method: "POST", body: JSON.stringify({ ...contractForm, end_date: contractForm.end_date || null }),
+      });
+      setContractDraft(draft);
+    } catch (cause) { setError(message(cause)); }
+  }
+
+  async function confirmContract() {
+    if (!contractDraft) return;
+    if (!window.confirm(`Xác nhận tạo hợp đồng nháp ${contractDraft.contract_no} cho ${contractDraft.employee}?`)) return;
+    try {
+      await api(`/contracts/${contractDraft.draft_id}/confirm`, { method: "POST", body: JSON.stringify({ confirmation_hash: contractDraft.confirmation_hash }) });
+      setContractDraft(null);
+      setContractRows(await api<ContractRecord[]>("/contracts"));
+      setNotice("Đã tạo hợp đồng nháp từ mẫu. Hệ thống không tự đánh dấu hợp đồng đã ký.");
+    } catch (cause) { setError(message(cause)); }
+  }
+
+  async function markSigned(contract: ContractRecord) {
+    if (!window.confirm(`Xác nhận HR đã đối chiếu hợp đồng ${contract.contract_no} đã ký bên ngoài hệ thống?`)) return;
+    try {
+      await api(`/contracts/${contract.id}/mark-signed`, { method: "POST", body: JSON.stringify({ confirmed: true }) });
+      setContractRows(await api<ContractRecord[]>("/contracts"));
+    } catch (cause) { setError(message(cause)); }
+  }
+
+  async function printContract(contract: ContractRecord) {
+    if (!selectedPrinter) { setError("Chọn máy in trước."); return; }
+    try {
+      const prepared = await api<{ print_job_id: string; confirmation_hash: string; contract_no: string; printer_name: string; copies: number; message: string }>("/print/prepare", {
+        method: "POST", body: JSON.stringify({ contract_id: contract.id, printer_name: selectedPrinter, copies: 1 }),
+      });
+      if (!window.confirm(`In 1 bản ${prepared.contract_no} bằng ${prepared.printer_name}? ${prepared.message}`)) return;
+      await api(`/print/${prepared.print_job_id}/confirm`, { method: "POST", body: JSON.stringify({ confirmation_hash: prepared.confirmation_hash }) });
+      setNotice("Đã gửi lệnh in; hệ thống chưa xác nhận giấy đã được in.");
+    } catch (cause) { setError(message(cause)); }
+  }
+
   if (!user) return <main className="login-screen"><form className="login-card" onSubmit={login}>
     <div className="brand-mark">HR</div><p className="eyebrow">LOCAL HR SYSTEM</p><h1>Đăng nhập</h1>
     <p className="muted">Bảng điều khiển nhân sự nội bộ</p>
@@ -518,12 +784,17 @@ export default function App() {
       <button className={tab === "employees" ? "nav active" : "nav"} onClick={() => setTab("employees")}>◫ <span>Nhân viên</span></button>
       {user.role === "superadmin" && <button className={tab === "access" ? "nav active" : "nav"} onClick={() => setTab("access")}>⌘ <span>Vai trò & quyền</span></button>}
       <button className={tab === "departments" ? "nav active" : "nav"} onClick={() => setTab("departments")}>▦ <span>Phòng ban</span></button>
+      {["superadmin", "hr"].includes(user.role ?? "") && <button className={tab === "imports" ? "nav active" : "nav"} onClick={() => setTab("imports")}>⇧ <span>Import hồ sơ</span></button>}
+      {user.role === "superadmin" && <button className={tab === "operations" ? "nav active" : "nav"} onClick={() => setTab("operations")}>◷ <span>Vận hành</span></button>}
+      {user.role === "superadmin" && <button className={tab === "mcp" ? "nav active" : "nav"} onClick={() => setTab("mcp")}>⌘ <span>MCP</span></button>}
+      {["superadmin", "hr", "ceo"].includes(user.role ?? "") && <button className={tab === "contracts" ? "nav active" : "nav"} onClick={() => setTab("contracts")}>▧ <span>Hợp đồng</span></button>}
+      {["superadmin", "hr", "ceo"].includes(user.role ?? "") && <button className={tab === "desktop" ? "nav active" : "nav"} onClick={() => setTab("desktop")}>▣ <span>Tài liệu máy HR</span></button>}
       {["ceo", "deputy_director"].includes(user.role ?? "") && <button className={tab === "documents" ? "nav active" : "nav"} onClick={() => setTab("documents")}>▤ <span>Duyệt tài liệu</span></button>}
       {["superadmin", "hr"].includes(user.role ?? "") && <button className={tab === "verification" ? "nav active" : "nav"} onClick={() => setTab("verification")}>✉ <span>Xác minh email</span></button>}
       <div className="sidebar-foot"><span className="avatar">{user.username.slice(0, 1).toUpperCase()}</span><div className="user-meta"><strong>{user.username}</strong><small>{user.role ?? "Quản trị"}</small></div><button className="icon-button" title="Đăng xuất" onClick={logout}>↗</button></div>
     </aside>
     <main className="main">
-      <header className="topbar"><div><p className="eyebrow">HR CORE / LOCAL DASHBOARD</p><h1>{tab === "employees" ? "Hồ sơ nhân viên" : tab === "access" ? "Vai trò & quyền" : tab === "documents" ? "Duyệt tài liệu" : tab === "verification" ? "Xác minh email" : "Phòng ban"}</h1></div><div className="topbar-right"><span className="local-pill"><i /> Chạy cục bộ</span><span className="today">{new Intl.DateTimeFormat("vi-VN", { dateStyle: "medium" }).format(new Date())}</span></div></header>
+      <header className="topbar"><div><p className="eyebrow">HR CORE / LOCAL DASHBOARD</p><h1>{tab === "employees" ? "Hồ sơ nhân viên" : tab === "access" ? "Vai trò & quyền" : tab === "documents" ? "Duyệt tài liệu" : tab === "verification" ? "Xác minh email" : tab === "desktop" ? "Tài liệu máy HR" : tab === "imports" ? "Import hồ sơ" : tab === "operations" ? "Vận hành hệ thống" : tab === "mcp" ? "Tích hợp MCP" : tab === "contracts" ? "Hợp đồng" : "Phòng ban"}</h1></div><div className="topbar-right"><span className="local-pill"><i /> Chạy cục bộ</span><span className="today">{new Intl.DateTimeFormat("vi-VN", { dateStyle: "medium" }).format(new Date())}</span></div></header>
       {(error || notice) && <div className={error ? "flash error" : "flash success"}>{error || notice}<button onClick={() => { setError(""); setNotice(""); }}>×</button></div>}
       {tab === "employees" && <section>
         <div className="stats-row"><article className="stat-card"><span>Tổng nhân viên</span><strong>{employeeTotal}</strong><small>Hồ sơ trong hệ thống</small></article><article className="stat-card"><span>Đang làm việc</span><strong>{employees.filter((e) => e.status === "active").length}</strong><small>Trong trang hiện tại</small></article><article className="stat-card"><span>Phòng ban</span><strong>{departments.length}</strong><small>Đơn vị đã thiết lập</small></article></div>
@@ -567,9 +838,13 @@ export default function App() {
       {tab === "documents" && <section className="panel">
         <div className="panel-head">
           <div><h2>Tài liệu chờ duyệt</h2><p className="muted">Chỉ tài liệu đã duyệt mới xuất hiện trong tra cứu HR.</p></div>
-          <button className="secondary" onClick={() => api<DocumentRecord[]>("/documents?status=pending").then(setDocuments).catch((cause: unknown) => setError(message(cause)))}>Làm mới</button>
+          <button className="secondary" onClick={() => Promise.all([api<DocumentRecord[]>("/documents?status=pending"), api<DocumentConflictRecord[]>("/documents/conflicts/list?status=open")]).then(([pendingDocuments, conflicts]) => { setDocuments(pendingDocuments); setDocumentConflicts(conflicts); }).catch((cause: unknown) => setError(message(cause)))}>Làm mới</button>
         </div>
         {documentPreview && <div className="history-panel"><div className="panel-head"><h3>{documentPreview.title}</h3><button className="secondary" onClick={() => setDocumentPreview(null)}>Đóng</button></div><pre className="document-preview">{documentPreview.content}</pre></div>}
+        <h2>Xung đột phiên bản tài liệu</h2><p className="muted">Tự động phát hiện cùng số hiệu hoặc tiêu đề chính xác. Hệ thống không tự chọn tài liệu hiệu lực; người có quyền phải xem nội dung và quyết định.</p>
+        {documentConflictDetail && <div className="history-panel"><div className="panel-head"><h3>So sánh nội dung tài liệu</h3><button className="secondary" onClick={() => setDocumentConflictDetail(null)}>Đóng</button></div><div className="conflict-columns"><article><h4>{documentConflictDetail.document_a.title} · {documentConflictDetail.document_a.version ?? "chưa có phiên bản"}</h4><p className="muted">Hiệu lực từ {formatDate(documentConflictDetail.document_a.effective_from)}</p><pre className="document-preview">{documentConflictDetail.document_a.content}</pre></article><article><h4>{documentConflictDetail.document_b.title} · {documentConflictDetail.document_b.version ?? "chưa có phiên bản"}</h4><p className="muted">Hiệu lực từ {formatDate(documentConflictDetail.document_b.effective_from)}</p><pre className="document-preview">{documentConflictDetail.document_b.content}</pre></article></div><div className="button-row"><button className="primary" onClick={() => { if (window.confirm("Xác nhận áp dụng tài liệu A và đưa tài liệu B thành superseded?")) void decideDocumentConflict(documentConflictDetail.id, "apply_a"); }}>Áp dụng tài liệu A</button><button className="primary" onClick={() => { if (window.confirm("Xác nhận áp dụng tài liệu B và đưa tài liệu A thành superseded?")) void decideDocumentConflict(documentConflictDetail.id, "apply_b"); }}>Áp dụng tài liệu B</button><button className="danger-link" onClick={() => { if (window.confirm("Xác nhận từ chối tài liệu B mới?")) void decideDocumentConflict(documentConflictDetail.id, "reject_b"); }}>Từ chối tài liệu B</button></div></div>}
+        <div className="table-wrap"><table><thead><tr><th>SỐ HIỆU / TIÊU ĐỀ</th><th>TÀI LIỆU ĐANG HIỆU LỰC</th><th>TÀI LIỆU MỚI</th><th>PHÁT HIỆN</th><th></th></tr></thead><tbody>{documentConflicts.map((conflict) => <tr key={conflict.id}><td>{conflict.document_a.document_no ?? conflict.document_a.title}</td><td>{conflict.document_a.version ?? "—"} · {conflict.document_a.status}</td><td>{conflict.document_b.version ?? "—"} · {conflict.document_b.status}</td><td>{formatDate(conflict.created_at)}</td><td><button onClick={() => api<DocumentConflictDetail>(`/documents/conflicts/${conflict.id}`).then(setDocumentConflictDetail).catch((cause: unknown) => setError(message(cause)))}>So sánh</button></td></tr>)}{!documentConflicts.length && <tr><td colSpan={5} className="empty">Không có xung đột chờ quyết định.</td></tr>}</tbody></table></div>
+        <h2>Tài liệu chờ duyệt</h2>
         <div className="table-wrap"><table><thead><tr><th>TÀI LIỆU</th><th>NGUỒN</th><th>NGÀY TẢI</th><th>HIỆU LỰC</th><th>THAO TÁC</th></tr></thead>
           <tbody>{documents.map((document) => <tr key={document.id}>
             <td><strong>{document.title}</strong><small>{[document.document_no, document.version].filter(Boolean).join(" · ")}</small></td>
@@ -579,11 +854,40 @@ export default function App() {
           </tr>)}{!documents.length && <tr><td colSpan={5} className="empty">Không có tài liệu chờ duyệt.</td></tr>}</tbody>
         </table></div>
       </section>}
+      {tab === "contracts" && <section className="panel">
+        <div className="panel-head"><div><h2>Mẫu hợp đồng</h2><p className="muted">Chỉ điền dữ liệu từ hồ sơ đã có. Không tự sinh điều khoản. Mẫu phải là DOCX do HR cung cấp.</p></div></div>
+        <form className="form-grid" onSubmit={registerContractTemplate}><label>Tên mẫu<input value={templateForm.name} onChange={(e) => setTemplateForm({ ...templateForm, name: e.target.value })} required /></label><label>Loại<select value={templateForm.contract_type} onChange={(e) => setTemplateForm({ ...templateForm, contract_type: e.target.value })}><option value="probation">Thử việc</option><option value="fixed_term">Có thời hạn</option><option value="indefinite">Không xác định thời hạn</option></select></label><label>Phiên bản<input type="number" min={1} value={templateForm.version} onChange={(e) => setTemplateForm({ ...templateForm, version: Number(e.target.value) })} /></label><label>Tên tệp DOCX<input value={templateForm.file_name} onChange={(e) => setTemplateForm({ ...templateForm, file_name: e.target.value })} placeholder="mau_thu_viec.docx" pattern="[A-Za-z0-9._-]+\\.docx" required /></label><label className="wide-field">Placeholder bắt buộc, phân tách bằng dấu phẩy<textarea value={templateForm.placeholders} onChange={(e) => setTemplateForm({ ...templateForm, placeholders: e.target.value })} /></label><button className="primary">Đăng ký mẫu</button></form>
+        <div className="table-wrap"><table><thead><tr><th>MẪU</th><th>LOẠI</th><th>PHIÊN BẢN</th><th>PLACEHOLDER</th></tr></thead><tbody>{contractTemplates.map((item) => <tr key={item.id}><td>{item.name}</td><td>{item.contract_type}</td><td>{item.version}</td><td>{item.placeholders.join(", ")}</td></tr>)}{!contractTemplates.length && <tr><td colSpan={4} className="empty">Chưa đăng ký mẫu.</td></tr>}</tbody></table></div>
+        <h2>Tạo hợp đồng nháp</h2><form className="form-grid" onSubmit={prepareContract}><label>Nhân viên<select value={contractForm.employee_id} onChange={(e) => setContractForm({ ...contractForm, employee_id: e.target.value })} required><option value="">Chọn nhân viên…</option>{employees.filter((e) => e.status === "active").map((employee) => <option key={employee.id} value={employee.id}>{employee.employee_code} · {employee.full_name}</option>)}</select></label><label>Mẫu<select value={contractForm.template_id} onChange={(e) => setContractForm({ ...contractForm, template_id: e.target.value })} required><option value="">Chọn mẫu…</option>{contractTemplates.filter((item) => item.is_active).map((item) => <option key={item.id} value={item.id}>{item.name} · v{item.version}</option>)}</select></label><label>Ngày bắt đầu<input type="date" value={contractForm.start_date} onChange={(e) => setContractForm({ ...contractForm, start_date: e.target.value })} required /></label><label>Ngày kết thúc<input type="date" value={contractForm.end_date} onChange={(e) => setContractForm({ ...contractForm, end_date: e.target.value })} /></label><button className="primary">Tạo bản xem trước</button></form>
+        {contractDraft && <div className="history-panel"><h3>Xác nhận hợp đồng</h3><p>{contractDraft.contract_no} · {contractDraft.employee} · {contractDraft.contract_type}</p><p>{formatDate(contractDraft.start_date)} – {formatDate(contractDraft.end_date)}</p><p className="muted">Payload này đã lưu, hết hạn {formatTimestamp(contractDraft.expires_at)}. Xác nhận sẽ sinh tệp DOCX đúng theo dữ liệu đã xem trước.</p><button className="primary" onClick={confirmContract}>Xác nhận & tạo DOCX</button><button className="secondary" onClick={() => setContractDraft(null)}>Hủy</button></div>}
+        <div className="panel-head"><div><h2>Hợp đồng đã ghi nhận</h2><p className="muted">Đánh dấu active chỉ sau khi HR xác nhận đã ký ngoài hệ thống.</p></div><div className="button-row"><button className="secondary" onClick={() => api<string[]>("/print/printers").then((items) => { setPrinters(items); setSelectedPrinter(items[0] ?? ""); }).catch((cause: unknown) => setError(message(cause)))}>Nạp máy in</button><select value={selectedPrinter} onChange={(e) => setSelectedPrinter(e.target.value)}><option value="">Chọn máy in</option>{printers.map((name) => <option key={name}>{name}</option>)}</select></div></div>
+        <div className="table-wrap"><table><thead><tr><th>SỐ HỢP ĐỒNG</th><th>NHÂN VIÊN</th><th>LOẠI</th><th>THỜI HẠN</th><th>TRẠNG THÁI</th><th></th></tr></thead><tbody>{contractRows.map((item) => <tr key={item.id}><td>{item.contract_no}</td><td>{item.employee_name}</td><td>{item.contract_type}</td><td>{formatDate(item.start_date)} – {formatDate(item.end_date)}</td><td>{item.status}</td><td>{item.status === "draft" && <button onClick={() => markSigned(item)}>Xác nhận đã ký</button>}{item.has_file && <button onClick={() => printContract(item)}>In…</button>}</td></tr>)}{!contractRows.length && <tr><td colSpan={6} className="empty">Chưa có hợp đồng.</td></tr>}</tbody></table></div>
+      </section>}
+      {tab === "imports" && <section className="panel">
+        <div className="panel-head"><div><h2>Nhập dữ liệu nhân viên</h2><p className="muted">CSV hoặc Google Sheets, tối đa 10 MB và 10.000 dòng. Chỉ tạo hồ sơ mới; không ghi đè dữ liệu hiện có.</p></div></div>
+        <form className="inline-form" onSubmit={inspectImport}><input type="file" accept=".csv,text/csv" onChange={(event) => { setImportFile(event.target.files?.[0] ?? null); setImportPreview(null); setImportContentB64(""); }} required /><button className="primary" disabled={!importFile}>Kiểm tra CSV</button></form>
+        <form className="form-grid" onSubmit={inspectGoogleSheet}><label>ID Google Spreadsheet<input value={sheetSource.spreadsheet_id} onChange={(event) => { setSheetSource({ ...sheetSource, spreadsheet_id: event.target.value }); setImportPreview(null); setImportContentB64(""); }} pattern="[A-Za-z0-9_-]{20,100}" required /></label><label>Phạm vi ô<input value={sheetSource.range} onChange={(event) => { setSheetSource({ ...sheetSource, range: event.target.value }); setImportPreview(null); setImportContentB64(""); }} placeholder="NhanSu!A1:O10000" required /></label><button className="secondary">Đọc Sheet & xem trước</button></form>
+        <p className="muted">Cột bắt buộc: <code>employee_code</code>, <code>full_name</code>. OAuth Google cần quyền đọc Spreadsheet; dòng tiêu đề phải dùng tên trường được hỗ trợ.</p>
+        {importPreview && !importPreview.duplicate && <div className="history-panel"><h3>{importPreview.valid_rows} dòng hợp lệ / {importPreview.total_rows} dòng</h3><div className="table-wrap"><table><thead><tr><th>MÃ NHÂN VIÊN</th><th>HỌ TÊN</th></tr></thead><tbody>{importPreview.preview.map((row, index) => <tr key={`${row.employee_code}-${index}`}><td>{row.employee_code}</td><td>{row.full_name}</td></tr>)}</tbody></table></div>{importPreview.errors.length > 0 && <><h3>Dòng cần sửa</h3><ul>{importPreview.errors.map((item, index) => <li key={`${item.row}-${index}`}>Dòng {item.row}: {item.message}</li>)}</ul></>}{importPreview.valid_rows > 0 && importPreview.errors.length === 0 && <button className="primary" onClick={commitImport}>Xác nhận import {importPreview.valid_rows} hồ sơ</button>}</div>}
+      </section>}
+      {tab === "operations" && <section className="panel">
+        <div className="panel-head"><div><h2>Tình trạng dịch vụ</h2><p className="muted">Heartbeat quá 2 phút được đánh dấu không khả dụng. Thành phần chưa gửi heartbeat hiện là chưa rõ trạng thái.</p></div><div className="button-row"><button className="secondary" onClick={() => Promise.all([api<ComponentState[]>("/system/components"), api<IncidentRecord[]>("/incidents"), api<BackupRecord[]>("/backups")]).then(([c, i, b]) => { setComponents(c); setIncidents(i); setBackups(b); }).catch((cause: unknown) => setError(message(cause)))}>Làm mới</button><button className="primary" onClick={requestBackup}>Sao lưu ngay</button></div></div>
+        <div className="stats-row">{components.map((item) => <article className="stat-card" key={item.component}><span>{item.component.replaceAll("_", " ")}</span><strong>{item.status}</strong><small>{item.last_seen_at ? formatTimestamp(item.last_seen_at) : "Chưa có heartbeat"}</small></article>)}</div>
+        <h2>Sự cố</h2><div className="table-wrap"><table><thead><tr><th>MỨC ĐỘ</th><th>DỊCH VỤ</th><th>SỰ CỐ</th><th>TRẠNG THÁI</th><th></th></tr></thead><tbody>{incidents.map((item) => <tr key={item.id}><td>{item.severity}</td><td>{item.component}</td><td>{item.title}<small>{item.details ?? ""}</small></td><td>{item.status} · {item.occurrence_count} lần</td><td>{item.status === "open" ? <button onClick={() => setIncidentStatus(item.id, "acknowledged")}>Đã nhận</button> : item.status === "acknowledged" ? <button onClick={() => setIncidentStatus(item.id, "resolved")}>Đã xử lý</button> : null}</td></tr>)}{!incidents.length && <tr><td colSpan={5} className="empty">Chưa ghi nhận sự cố.</td></tr>}</tbody></table></div>
+        <h2>Lịch sử sao lưu</h2><div className="table-wrap"><table><thead><tr><th>BẮT ĐẦU</th><th>TRẠNG THÁI</th><th>DUNG LƯỢNG</th><th>MÃ LỖI</th></tr></thead><tbody>{backups.map((item) => <tr key={item.id}><td>{formatTimestamp(item.started_at)}</td><td>{item.status}</td><td>{item.size_bytes ? `${Math.round(item.size_bytes / 1024 / 1024)} MB` : "—"}</td><td>{item.error_code ?? "—"}</td></tr>)}{!backups.length && <tr><td colSpan={4} className="empty">Chưa có bản sao lưu.</td></tr>}</tbody></table></div>
+      </section>}
+      {tab === "mcp" && <section className="panel">
+        <div className="panel-head"><div><h2>MCP server</h2><p className="muted">Mặc định tắt. Chỉ dùng endpoint nội bộ/được tin cậy; không nhập token trực tiếp vào cấu hình.</p></div></div>
+        <form className="form-grid" onSubmit={addMcpServer}><label>Tên server<input value={mcpForm.name} onChange={(e) => setMcpForm({ ...mcpForm, name: e.target.value })} pattern="[A-Za-z0-9_-]{2,100}" required /></label><label>Transport<select value={mcpForm.transport} onChange={(e) => setMcpForm({ ...mcpForm, transport: e.target.value })}><option value="streamable_http">Streamable HTTP</option><option value="sse">SSE</option><option value="stdio">stdio (chỉ command allowlist)</option></select></label><label>Chính sách dữ liệu<select value={mcpForm.data_policy} onChange={(e) => setMcpForm({ ...mcpForm, data_policy: e.target.value })}><option value="local_only">local_only</option><option value="allow_cloud">allow_cloud</option></select></label><label className="wide-field">Cấu hình JSON<textarea rows={6} value={mcpForm.config} onChange={(e) => setMcpForm({ ...mcpForm, config: e.target.value })} /></label><button className="primary">Thêm server tắt</button></form>
+        <div className="table-wrap"><table><thead><tr><th>SERVER</th><th>TRANSPORT</th><th>DATA POLICY</th><th>TRẠNG THÁI</th><th></th></tr></thead><tbody>{mcpServers.map((server) => <tr key={server.id}><td>{server.name}</td><td>{server.transport}</td><td>{server.data_policy}</td><td>{server.status}</td><td><button onClick={() => discoverMcp(server.id)}>Khám phá</button><button onClick={() => toggleMcpServer(server)}>{server.enabled ? "Tắt" : "Bật"}</button></td></tr>)}{!mcpServers.length && <tr><td colSpan={5} className="empty">Chưa cấu hình MCP server.</td></tr>}</tbody></table></div>
+        <h2>Duyệt từng tool</h2><p className="muted">Định nghĩa thay đổi sẽ tự thu hồi duyệt. Tool chỉ được đưa vào Agent Runtime khi đã bật server, cấp quyền trong ma trận RBAC và được xác nhận chỉ đọc.</p><div className="table-wrap"><table><thead><tr><th>TOOL</th><th>MÔ TẢ</th><th>QUYỀN</th><th>TRẠNG THÁI</th><th></th></tr></thead><tbody>{mcpTools.map((tool) => <tr key={tool.id}><td><code>{tool.local_name}</code></td><td>{tool.description}</td><td><code>{tool.required_permission}</code></td><td>{tool.approved ? "Đã duyệt" : "Chờ duyệt"} · {tool.enabled ? "Bật" : "Tắt"}</td><td><button onClick={() => approveMcpTool(tool, !tool.enabled)}>{tool.enabled ? "Thu hồi" : "Duyệt chỉ đọc & bật"}</button></td></tr>)}{!mcpTools.length && <tr><td colSpan={5} className="empty">Chưa khám phá tool nào.</td></tr>}</tbody></table></div>
+      </section>}
       {tab === "verification" && <section className="panel">
         <div className="panel-head"><div><h2>Email cần xác minh</h2><p className="muted">Email không đáp ứng điều kiện tự động sẽ chờ HR đối chiếu. HR xác nhận nội dung và dữ liệu nghỉ trước khi tạo đơn.</p></div></div>
-        {verificationDetail && <div className="history-panel"><div className="panel-head"><div><h3>{verificationDetail.subject}</h3><p className="muted">{verificationDetail.from_address} · {formatDate(verificationDetail.received_at)}</p></div><button className="secondary" onClick={() => setVerificationDetail(null)}>Đóng</button></div><pre className="document-preview">{verificationDetail.body_text}</pre><div className="form-grid"><label>Mã nhân viên<input value={verificationLeave.employee_code} onChange={(e) => setVerificationLeave({ ...verificationLeave, employee_code: e.target.value })} placeholder="VD: NV001" /></label><label>Từ ngày<input type="date" value={verificationLeave.start_date} onChange={(e) => setVerificationLeave({ ...verificationLeave, start_date: e.target.value })} /></label><label>Đến ngày<input type="date" value={verificationLeave.end_date} onChange={(e) => setVerificationLeave({ ...verificationLeave, end_date: e.target.value })} /></label></div><p className="muted">Tạo đơn sẽ duyệt ngay và trừ số dư theo ngày làm việc thứ Hai–Thứ Sáu. Hãy đối chiếu nội dung email trước khi xác nhận.</p><div className="button-row">{!new Set(["LEAVE_CANCELLATION_REQUIRES_HR", "LEAVE_CHANGE_REQUIRES_HR"]).has(verificationDetail.reason_code) && <button className="primary" disabled={!verificationLeave.employee_code || !verificationLeave.start_date || !verificationLeave.end_date} onClick={() => { if (window.confirm("Xác nhận tạo đơn nghỉ đã duyệt và cập nhật số dư phép cho nhân viên này?")) void resolveVerification(verificationDetail.id, "resolved", true); }}>Xác minh & tạo đơn nghỉ</button>}{verificationDetail.reason_code === "LEAVE_CANCELLATION_REQUIRES_HR" && <button className="danger-link" disabled={!verificationLeave.employee_code || !verificationLeave.start_date || !verificationLeave.end_date} onClick={() => { if (window.confirm("Xác nhận hủy đơn nghỉ khớp chính xác và hoàn số dư phép?")) void resolveVerification(verificationDetail.id, "resolved", false, true); }}>Xác minh & hủy đơn nghỉ</button>}<button className="secondary" onClick={() => resolveVerification(verificationDetail.id, "resolved")}>Đã xác minh, không tạo đơn</button><button className="danger-link" onClick={() => resolveVerification(verificationDetail.id, "rejected")}>Không hợp lệ</button></div></div>}
-        <div className="table-wrap"><table><thead><tr><th>TIÊU ĐỀ</th><th>NGƯỜI GỬI</th><th>LÝ DO</th><th>NHẬN LÚC</th><th></th></tr></thead><tbody>{verificationItems.map((item) => <tr key={item.id}><td>{item.subject}</td><td>{item.from_address}</td><td>{item.reason_code.replaceAll("_", " ").toLowerCase()}</td><td>{formatDate(item.received_at)}</td><td><button onClick={() => api<VerificationDetail>(`/verification-items/${item.id}`).then(setVerificationDetail).catch((cause: unknown) => setError(message(cause)))}>Mở</button></td></tr>)}{!verificationItems.length && <tr><td colSpan={5} className="empty">Không có email chờ xác minh.</td></tr>}</tbody></table></div>
+        {verificationDetail && <div className="history-panel"><div className="panel-head"><div><h3>{verificationDetail.subject}</h3><p className="muted">{verificationDetail.from_address} · {formatDate(verificationDetail.received_at)}</p></div><button className="secondary" onClick={() => setVerificationDetail(null)}>Đóng</button></div><pre className="document-preview">{verificationDetail.body_text}</pre><div className="form-grid"><label>Mã nhân viên<input value={verificationLeave.employee_code} onChange={(e) => setVerificationLeave({ ...verificationLeave, employee_code: e.target.value })} placeholder="VD: NV001" /></label><label>{verificationDetail.reason_code === "LEAVE_CHANGE_REQUIRES_HR" ? "Kỳ nghỉ mới – từ ngày" : "Từ ngày"}<input type="date" value={verificationLeave.start_date} onChange={(e) => setVerificationLeave({ ...verificationLeave, start_date: e.target.value })} /></label><label>{verificationDetail.reason_code === "LEAVE_CHANGE_REQUIRES_HR" ? "Kỳ nghỉ mới – đến ngày" : "Đến ngày"}<input type="date" value={verificationLeave.end_date} onChange={(e) => setVerificationLeave({ ...verificationLeave, end_date: e.target.value })} /></label><label>{verificationDetail.reason_code === "LEAVE_CHANGE_REQUIRES_HR" ? "Kỳ nghỉ mới – buổi bắt đầu" : "Buổi bắt đầu"}<select value={verificationLeave.start_session ?? "full"} onChange={(e) => setVerificationLeave({ ...verificationLeave, start_session: e.target.value })}><option value="full">Cả ngày</option><option value="am">Buổi sáng</option><option value="pm">Buổi chiều</option></select></label><label>{verificationDetail.reason_code === "LEAVE_CHANGE_REQUIRES_HR" ? "Kỳ nghỉ mới – buổi kết thúc" : "Buổi kết thúc"}<select value={verificationLeave.end_session ?? "full"} onChange={(e) => setVerificationLeave({ ...verificationLeave, end_session: e.target.value })}><option value="full">Cả ngày</option><option value="am">Buổi sáng</option><option value="pm">Buổi chiều</option></select></label>{verificationDetail.reason_code === "LEAVE_CHANGE_REQUIRES_HR" && <><label>Kỳ nghỉ cũ – từ ngày<input type="date" value={verificationLeave.previous_start_date} onChange={(e) => setVerificationLeave({ ...verificationLeave, previous_start_date: e.target.value })} /></label><label>Kỳ nghỉ cũ – đến ngày<input type="date" value={verificationLeave.previous_end_date} onChange={(e) => setVerificationLeave({ ...verificationLeave, previous_end_date: e.target.value })} /></label><label>Kỳ nghỉ cũ – buổi bắt đầu<select value={verificationLeave.previous_start_session ?? "full"} onChange={(e) => setVerificationLeave({ ...verificationLeave, previous_start_session: e.target.value })}><option value="full">Cả ngày</option><option value="am">Buổi sáng</option><option value="pm">Buổi chiều</option></select></label><label>Kỳ nghỉ cũ – buổi kết thúc<select value={verificationLeave.previous_end_session ?? "full"} onChange={(e) => setVerificationLeave({ ...verificationLeave, previous_end_session: e.target.value })}><option value="full">Cả ngày</option><option value="am">Buổi sáng</option><option value="pm">Buổi chiều</option></select></label></>}</div><p className="muted">{verificationDetail.reason_code === "LEAVE_CHANGE_REQUIRES_HR" ? "Đối chiếu đúng đơn cũ và ngày mới. Hệ thống kiểm tra đơn duy nhất, số dư và ngày trùng trước khi cập nhật." : "Hãy đối chiếu nội dung email và các ngày trước khi xác nhận."}</p><div className="button-row">{!new Set(["LEAVE_CANCELLATION_REQUIRES_HR", "LEAVE_CHANGE_REQUIRES_HR"]).has(verificationDetail.reason_code) && <button className="primary" disabled={!verificationLeave.employee_code || !verificationLeave.start_date || !verificationLeave.end_date} onClick={() => { if (window.confirm("Xác nhận tạo đơn nghỉ đã duyệt và cập nhật số dư phép cho nhân viên này?")) void resolveVerification(verificationDetail.id, "resolved", true); }}>Xác minh & tạo đơn nghỉ</button>}{verificationDetail.reason_code === "LEAVE_CHANGE_REQUIRES_HR" && <button className="primary" disabled={!verificationLeave.employee_code || !verificationLeave.start_date || !verificationLeave.end_date || !verificationLeave.previous_start_date || !verificationLeave.previous_end_date} onClick={() => { if (window.confirm("Xác nhận thay thế đơn nghỉ cũ bằng kỳ nghỉ mới và cập nhật số dư?")) void resolveVerification(verificationDetail.id, "resolved", false, false, true); }}>Xác minh & đổi ngày</button>}{verificationDetail.reason_code === "LEAVE_CANCELLATION_REQUIRES_HR" && <button className="danger-link" disabled={!verificationLeave.employee_code || !verificationLeave.start_date || !verificationLeave.end_date} onClick={() => { if (window.confirm("Xác nhận hủy đơn nghỉ khớp chính xác và hoàn số dư phép?")) void resolveVerification(verificationDetail.id, "resolved", false, true); }}>Xác minh & hủy đơn nghỉ</button>}<button className="secondary" onClick={() => resolveVerification(verificationDetail.id, "resolved")}>Đã xác minh, không tạo đơn</button><button className="danger-link" onClick={() => { const reason = window.prompt("Lý do đánh dấu email không hợp lệ:"); if (reason?.trim()) void resolveVerification(verificationDetail.id, "rejected", false, false, false, reason.trim()); }}>Không hợp lệ</button></div></div>}
+        <div className="table-wrap"><table><thead><tr><th>TIÊU ĐỀ</th><th>NGƯỜI GỬI</th><th>LÝ DO</th><th>NHẬN LÚC</th><th></th></tr></thead><tbody>{verificationItems.map((item) => <tr key={item.id}><td>{item.subject}</td><td>{item.from_address}</td><td>{item.reason_code.replaceAll("_", " ").toLowerCase()}</td><td>{formatDate(item.received_at)}</td><td><button onClick={() => api<VerificationDetail>(`/verification-items/${item.id}`).then((detail) => { setVerificationLeave({ employee_code: "", start_date: "", end_date: "", previous_start_date: "", previous_end_date: "" }); setVerificationDetail(detail); }).catch((cause: unknown) => setError(message(cause)))}>Mở</button></td></tr>)}{!verificationItems.length && <tr><td colSpan={5} className="empty">Không có email chờ xác minh.</td></tr>}</tbody></table></div>
       </section>}
+      {tab === "desktop" && <section className="panel"><div className="panel-head"><div><h2>Điền mẫu DOCX</h2><p className="muted">Thay placeholder trên bản sao mới. Hệ thống không sửa mẫu nguồn và không tự soạn điều khoản hợp đồng.</p></div></div><form className="modal" onSubmit={fillDocxTemplate}><label>Đường dẫn mẫu DOCX trên máy HR<input value={docxTemplatePath} onChange={(e) => setDocxTemplatePath(e.target.value)} placeholder="D:/HR_AI/templates/contracts/mau.docx" required /></label><label>Tên tệp kết quả<input value={docxOutputName} onChange={(e) => setDocxOutputName(e.target.value)} placeholder="HDLD_NV001_2027.docx" required /></label><label>Giá trị placeholder (JSON)<textarea value={docxReplacements} onChange={(e) => setDocxReplacements(e.target.value)} rows={10} required /></label><p className="muted">Dùng khóa như <code>full_name</code> cho placeholder <code>{"{{full_name}}"}</code>. Placeholder chưa được điền sẽ làm thao tác thất bại. Kết quả được lưu trong <code>D:/HR_AI/contracts/</code>.</p><div className="button-row"><button className="primary" disabled={!docxTemplatePath || !docxOutputName}>Xác nhận và tạo bản DOCX</button></div></form>{createdDocxPath && <div className="link-code"><strong>Đã tạo</strong><span>{createdDocxPath}</span></div>}</section>}
       {tab === "departments" && <section className="panel"><div className="panel-head"><div><h2>Cơ cấu phòng ban</h2><p className="muted">Danh mục phòng ban dùng trong hồ sơ nhân viên</p></div></div>{canWriteEmployees && <form className="inline-form" onSubmit={addDepartment}><input placeholder="Tên phòng ban mới" value={newDepartment} onChange={(e) => setNewDepartment(e.target.value)} required /><button className="primary">Thêm phòng ban</button></form>}<div className="department-list">{departments.map((d) => <div key={d.id}><span className="department-icon">▦</span><strong>{d.name}</strong><code>{d.id}</code></div>)}{!departments.length && <p className="empty">Chưa có phòng ban.</p>}</div></section>}
     </main>
     {showEmployeeForm && <div className="modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) setShowEmployeeForm(false); }}>

@@ -14,6 +14,7 @@ from apps.core.app.models.email import EmailMessage, VerificationItem
 from apps.core.app.models.hr import Employee, LeaveBalance, LeaveRequest, User
 from apps.core.app.rbac.authorize import authorize
 from apps.core.app.security.crypto import decrypt_field
+from apps.core.app.services.leave_calendar import count_workdays, day_slots
 from apps.core.app.services.audit import append_audit
 
 router = APIRouter(prefix="/verification-items", tags=["verification"])
@@ -24,18 +25,36 @@ class VerificationDecision(BaseModel):
     note: str | None = None
     create_leave_request: bool = False
     cancel_leave_request: bool = False
+    replace_leave_request: bool = False
     employee_code: str | None = None
     start_date: date | None = None
     end_date: date | None = None
+    start_session: Literal["full", "am", "pm"] = "full"
+    end_session: Literal["full", "am", "pm"] = "full"
+    previous_start_date: date | None = None
+    previous_end_date: date | None = None
+    previous_start_session: Literal["full", "am", "pm"] = "full"
+    previous_end_session: Literal["full", "am", "pm"] = "full"
 
 
-def _workdays(start: date, end: date) -> float:
-    count = 0
-    current = start
-    while current <= end:
-        count += current.weekday() < 5
+def _day_slots(start: date, end: date, start_session: str, end_session: str, day: date) -> set[str]:
+    return day_slots(start, end, start_session, end_session, day)
+
+
+def _workdays(start: date, end: date, start_session: str = "full", end_session: str = "full") -> float:
+    return count_workdays(start, end, start_session, end_session)
+
+
+def _periods_overlap(first: LeaveRequest, start: date, end: date, start_session: str, end_session: str) -> bool:
+    current = max(first.start_date, start)
+    last = min(first.end_date, end)
+    while current <= last:
+        first_slots = _day_slots(first.start_date, first.end_date, first.start_session, first.end_session, current)
+        second_slots = _day_slots(start, end, start_session, end_session, current)
+        if first_slots & second_slots:
+            return True
         current += timedelta(days=1)
-    return float(count)
+    return False
 
 
 async def _require_verification_permission(session: AsyncSession, user: User) -> None:
@@ -119,10 +138,15 @@ async def resolve_verification_item(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Không tìm thấy mục xác minh")
     if item.status != "open":
         raise HTTPException(status.HTTP_409_CONFLICT, "Mục xác minh đã được xử lý")
+    if payload.status == "rejected" and not (payload.note or "").strip():
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Cần ghi lý do khi đánh dấu email không hợp lệ")
     leave_request = None
     cancelled_request = None
-    if payload.cancel_leave_request and payload.create_leave_request:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Không thể tạo và hủy đơn trong cùng quyết định")
+    replaced_request = None
+    requested_actions = sum((payload.create_leave_request, payload.cancel_leave_request,
+                             payload.replace_leave_request))
+    if requested_actions > 1:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Chỉ được chọn một thao tác nghỉ phép")
     if payload.cancel_leave_request:
         if payload.status != "resolved" or item.reason_code != "LEAVE_CANCELLATION_REQUIRES_HR":
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Email này không phải yêu cầu hủy nghỉ đã được phân loại")
@@ -142,6 +166,8 @@ async def resolve_verification_item(
                 LeaveRequest.status == "approved",
                 LeaveRequest.start_date == payload.start_date,
                 LeaveRequest.end_date == payload.end_date,
+                LeaveRequest.start_session == payload.start_session,
+                LeaveRequest.end_session == payload.end_session,
             ).with_for_update()
         )).all())
         if len(candidates) != 1:
@@ -158,6 +184,95 @@ async def resolve_verification_item(
         cancelled_request.status = "cancelled"
         balance.used_days -= cancelled_request.days
         balance.remaining_days += cancelled_request.days
+        cancelled_request.notification_status = "pending"
+        cancelled_request.notification_attempts = 0
+        cancelled_request.notification_next_attempt_at = None
+        cancelled_request.notified_at = None
+    if payload.replace_leave_request:
+        if payload.status != "resolved" or item.reason_code != "LEAVE_CHANGE_REQUIRES_HR":
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Email này không phải yêu cầu đổi ngày đã được phân loại")
+        if (not payload.employee_code or payload.start_date is None or payload.end_date is None
+                or payload.previous_start_date is None or payload.previous_end_date is None):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Cần mã nhân viên, kỳ nghỉ cũ và kỳ nghỉ mới")
+        if payload.end_date < payload.start_date or payload.start_date.year != payload.end_date.year:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Khoảng nghỉ mới phải hợp lệ và nằm trong cùng năm")
+        if payload.start_date == payload.end_date and payload.start_session != payload.end_session:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Nghỉ nửa ngày cần chọn cùng buổi bắt đầu và kết thúc")
+        if (payload.start_date, payload.end_date) == (
+            payload.previous_start_date, payload.previous_end_date
+        ):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Khoảng nghỉ mới phải khác đơn cũ")
+        employee = await session.scalar(
+            select(Employee).where(
+                Employee.employee_code == payload.employee_code.strip().upper(),
+                Employee.status == "active",
+            ).with_for_update()
+        )
+        if employee is None:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Không tìm thấy nhân viên đang hoạt động với mã này")
+        old_candidates = list((await session.scalars(
+            select(LeaveRequest).where(
+                LeaveRequest.employee_id == employee.id,
+                LeaveRequest.status == "approved",
+                LeaveRequest.start_date == payload.previous_start_date,
+                LeaveRequest.end_date == payload.previous_end_date,
+                LeaveRequest.start_session == payload.previous_start_session,
+                LeaveRequest.end_session == payload.previous_end_session,
+            ).with_for_update()
+        )).all())
+        if len(old_candidates) != 1:
+            raise HTTPException(status.HTTP_409_CONFLICT, "Không tìm thấy đúng một đơn nghỉ cũ khớp ngày")
+        replaced_request = old_candidates[0]
+        new_days = _workdays(payload.start_date, payload.end_date, payload.start_session, payload.end_session)
+        if new_days < 1:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Khoảng ngày mới không có ngày làm việc")
+        overlaps = list((await session.scalars(
+            select(LeaveRequest).where(
+                LeaveRequest.employee_id == employee.id,
+                LeaveRequest.status == "approved",
+                LeaveRequest.id != replaced_request.id,
+                LeaveRequest.start_date <= payload.end_date,
+                LeaveRequest.end_date >= payload.start_date,
+            )
+        )).all())
+        if any(_periods_overlap(existing, payload.start_date, payload.end_date,
+                                payload.start_session, payload.end_session) for existing in overlaps):
+            raise HTTPException(status.HTTP_409_CONFLICT, "Khoảng nghỉ mới trùng với một đơn đã duyệt khác")
+        year_values = sorted({replaced_request.start_date.year, payload.start_date.year})
+        balances = list((await session.scalars(
+            select(LeaveBalance).where(
+                LeaveBalance.employee_id == employee.id,
+                LeaveBalance.year.in_(year_values),
+            ).order_by(LeaveBalance.year).with_for_update()
+        )).all())
+        balance_by_year = {balance.year: balance for balance in balances}
+        old_balance = balance_by_year.get(replaced_request.start_date.year)
+        new_balance = balance_by_year.get(payload.start_date.year)
+        if old_balance is None or new_balance is None or old_balance.used_days < replaced_request.days:
+            raise HTTPException(status.HTTP_409_CONFLICT, "Không đủ dữ liệu số dư để thay thế đơn nghỉ")
+        available_for_new = new_balance.remaining_days
+        if new_balance is old_balance:
+            available_for_new += replaced_request.days
+        if available_for_new < new_days:
+            raise HTTPException(status.HTTP_409_CONFLICT, "Số dư phép không đủ cho khoảng nghỉ mới")
+        old_balance.used_days -= replaced_request.days
+        old_balance.remaining_days += replaced_request.days
+        new_balance.used_days += new_days
+        new_balance.remaining_days -= new_days
+        replaced_request.status = "superseded"
+        replaced_request.notification_status = "superseded"
+        email = await session.scalar(select(EmailMessage).where(EmailMessage.id == item.ref_id))
+        if email is None:
+            raise HTTPException(status.HTTP_409_CONFLICT, "Không tìm thấy email nguồn")
+        leave_request = LeaveRequest(
+            employee_id=employee.id, start_date=payload.start_date, end_date=payload.end_date,
+            start_session=payload.start_session, end_session=payload.end_session, days=new_days,
+            reason=f"Thay thế đơn {replaced_request.id} theo email: {email.subject}"[:500],
+            status="approved", source_email_id=email.id,
+            supersedes_id=replaced_request.id, created_by=str(user.id),
+        )
+        session.add(leave_request)
+        await session.flush()
     if payload.create_leave_request:
         if payload.status != "resolved":
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Chỉ email đã xác minh mới tạo được đơn nghỉ")
@@ -171,7 +286,9 @@ async def resolve_verification_item(
         start, end = payload.start_date, payload.end_date
         if end < start or start.year != end.year:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Khoảng nghỉ phải hợp lệ và nằm trong cùng năm")
-        days = _workdays(start, end)
+        if start == end and payload.start_session != payload.end_session:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Nghỉ nửa ngày cần chọn cùng buổi bắt đầu và kết thúc")
+        days = _workdays(start, end, payload.start_session, payload.end_session)
         if days < 1:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Khoảng ngày không có ngày làm việc")
         employee = await session.scalar(
@@ -188,22 +305,22 @@ async def resolve_verification_item(
         )
         if balance is None or balance.remaining_days < days:
             raise HTTPException(status.HTTP_409_CONFLICT, "Không có số dư phép phù hợp hoặc số dư không đủ")
-        overlap = await session.scalar(
-            select(LeaveRequest.id).where(
+        overlaps = list((await session.scalars(
+            select(LeaveRequest).where(
                 LeaveRequest.employee_id == employee.id,
                 LeaveRequest.status == "approved",
                 LeaveRequest.start_date <= end,
                 LeaveRequest.end_date >= start,
-            ).limit(1)
-        )
-        if overlap:
+            )
+        )).all())
+        if any(_periods_overlap(existing, start, end, payload.start_session, payload.end_session) for existing in overlaps):
             raise HTTPException(status.HTTP_409_CONFLICT, "Nhân viên đã có đơn nghỉ được duyệt trùng ngày")
         email = await session.scalar(select(EmailMessage).where(EmailMessage.id == item.ref_id))
         if email is None:
             raise HTTPException(status.HTTP_409_CONFLICT, "Không tìm thấy email nguồn")
         leave_request = LeaveRequest(
             employee_id=employee.id, start_date=start, end_date=end,
-            start_session="full", end_session="full", days=days,
+            start_session=payload.start_session, end_session=payload.end_session, days=days,
             reason=f"Xác minh từ email: {email.subject}"[:500], status="approved",
             source_email_id=email.id, created_by=str(user.id),
         )
@@ -220,6 +337,7 @@ async def resolve_verification_item(
         metadata={"decision": payload.status, "note": (payload.note or "")[:500],
                   "leave_request_id": str(leave_request.id) if leave_request else None,
                   "cancelled_leave_request_id": str(cancelled_request.id) if cancelled_request else None,
+                  "superseded_leave_request_id": str(replaced_request.id) if replaced_request else None,
                   "employee_code": payload.employee_code if leave_request or cancelled_request else None,
                   "leave_days": leave_request.days if leave_request else None},
         ip_or_channel="dashboard",
@@ -227,4 +345,5 @@ async def resolve_verification_item(
     await session.commit()
     return {"id": str(item.id), "status": item.status,
             "leave_request_id": str(leave_request.id) if leave_request else "",
-            "cancelled_leave_request_id": str(cancelled_request.id) if cancelled_request else ""}
+            "cancelled_leave_request_id": str(cancelled_request.id) if cancelled_request else "",
+            "superseded_leave_request_id": str(replaced_request.id) if replaced_request else ""}
