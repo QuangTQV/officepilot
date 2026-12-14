@@ -1,9 +1,10 @@
 import os
+from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol, runtime_checkable
 from urllib.parse import quote
 
-import yaml
+import yaml  # type: ignore[import-untyped]
 from dotenv import load_dotenv
 
 from packages.llm_gateway.base import LLMProvider
@@ -12,6 +13,16 @@ from packages.llm_gateway.providers.anthropic import AnthropicProvider
 from packages.llm_gateway.providers.fake import FakeProvider
 from packages.llm_gateway.providers.openai_compat import OpenAICompatProvider
 from packages.llm_gateway.types import ChatRequest, ChatResponse, ProviderUnavailable
+
+
+@runtime_checkable
+class _StreamingProvider(Protocol):
+    async def chat_stream(
+        self,
+        req: ChatRequest,
+        *,
+        on_text_delta: Callable[[str], Awaitable[None]] | None = None,
+    ) -> ChatResponse: ...
 
 
 class LLMGateway:
@@ -67,11 +78,12 @@ class LLMGateway:
     def _provider(self, config: dict[str, Any]) -> LLMProvider:
         provider = config.get("provider")
         model_env = config.get("model_env")
-        model = (
+        raw_model = (
             (os.getenv(model_env, "") if model_env else "")
             or config.get("model")
             or os.getenv("LLM_MODEL", "")
         )
+        model = str(raw_model or "")
         if provider == "fake":
             return FakeProvider(model=model or "fake")
         if provider == "openai_compat":
@@ -111,7 +123,12 @@ class LLMGateway:
             )
         raise ValueError(f"Unsupported LLM provider: {provider}")
 
-    async def chat(self, profile: str, request: ChatRequest) -> ChatResponse:
+    async def _call_with_fallback(
+        self,
+        profile: str,
+        request: ChatRequest,
+        invoke: Callable[[LLMProvider], Awaitable[ChatResponse]],
+    ) -> ChatResponse:
         profiles = self._load()
         if profile not in profiles:
             raise ProviderUnavailable(f"LLM profile is not configured: {profile}")
@@ -129,7 +146,7 @@ class LLMGateway:
             config = candidates[0]
         request.timeout_s = min(request.timeout_s, int(config.get("timeout_s", request.timeout_s)))
         try:
-            return await self._provider(config).chat(request)
+            return await invoke(self._provider(config))
         except (ProviderUnavailable, TimeoutError):
             for fallback_name in config.get("fallback", []):
                 fallback = profiles.get(fallback_name)
@@ -141,8 +158,32 @@ class LLMGateway:
                     and not self._is_local(fallback)
                 ):
                     continue
-                return await self._provider(fallback).chat(request)
+                return await invoke(self._provider(fallback))
             raise
+
+    async def chat(self, profile: str, request: ChatRequest) -> ChatResponse:
+        return await self._call_with_fallback(
+            profile, request, lambda provider: provider.chat(request)
+        )
+
+    async def chat_stream(
+        self,
+        profile: str,
+        request: ChatRequest,
+        *,
+        on_text_delta: Callable[[str], Awaitable[None]] | None = None,
+    ) -> ChatResponse:
+        async def _invoke(provider: LLMProvider) -> ChatResponse:
+            if isinstance(provider, _StreamingProvider):
+                return await provider.chat_stream(request, on_text_delta=on_text_delta)
+            response = await provider.chat(request)
+            if on_text_delta is not None:
+                for block in response.content:
+                    if block.type == "text" and block.text:
+                        await on_text_delta(block.text)
+            return response
+
+        return await self._call_with_fallback(profile, request, _invoke)
 
     async def embed(self, texts: list[str], *, sensitivity: str = "normal") -> list[list[float]]:
         profiles = self._load()

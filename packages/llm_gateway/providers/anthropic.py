@@ -66,13 +66,14 @@ class AnthropicProvider:
                         }
                     )
                 elif block.type == "tool_result":
-                    content.append(
-                        {
-                            "type": "tool_result",
-                            "tool_use_id": block.tool_use_id,
-                            "content": block.text or "",
-                        }
-                    )
+                    tool_result: dict[str, Any] = {
+                        "type": "tool_result",
+                        "tool_use_id": block.tool_use_id,
+                        "content": block.text or "",
+                    }
+                    if block.is_error:
+                        tool_result["is_error"] = True
+                    content.append(tool_result)
             messages.append({"role": msg.role, "content": content})
         payload: dict[str, Any] = {
             "model": self.model,
