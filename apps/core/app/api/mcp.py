@@ -1,20 +1,32 @@
+from __future__ import annotations
+
 import hashlib
 import json
 import re
 import uuid
+from datetime import UTC, datetime
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends, Header, HTTPException, status
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from apps.core.app.api.dependencies import get_current_user, require_permission
 from apps.core.app.db import get_db
+from apps.core.app.config import get_settings
 from apps.core.app.models.hr import Permission, User
-from apps.core.app.models.operations import MCPServer, MCPTool
+from apps.core.app.models.operations import MCPServer, MCPTool, MCPToolConfirmation
+from apps.core.app.rbac.authorize import authorize
+from apps.core.app.security.crypto import decrypt_field
+from apps.core.app.security.internal import internal_token_matches
 from apps.core.app.services.audit import append_audit
-from packages.mcp_bridge.client import _safe_config, discover
+from apps.core.app.services.mcp_confirmations import (
+    canonical_arguments,
+    confirmation_code_hash,
+    verify_confirmation_hash,
+)
+from packages.mcp_bridge.client import _safe_config, call_tool, discover
 
 router = APIRouter(prefix="/mcp", tags=["mcp"])
 
@@ -38,6 +50,27 @@ class MCPToolApproval(BaseModel):
     requires_confirmation: bool = True
     read_only: bool = False
 
+    @model_validator(mode="after")
+    def require_safety_for_side_effects(self) -> MCPToolApproval:
+        if not self.read_only and (not self.requires_confirmation or self.risk_level != "high"):
+            raise ValueError("MCP tool có tác dụng phụ phải rủi ro cao và luôn yêu cầu xác nhận")
+        return self
+
+
+class MCPConfirmationRequest(BaseModel):
+    platform: Literal["telegram", "discord"]
+    telegram_user_id: int | None = Field(default=None, gt=0)
+    discord_user_id: int | None = Field(default=None, gt=0)
+    code: str = Field(pattern=r"^[A-HJ-NP-Z2-9]{8}$")
+
+    @model_validator(mode="after")
+    def match_platform_identity(self) -> MCPConfirmationRequest:
+        if self.platform == "telegram" and (self.telegram_user_id is None or self.discord_user_id is not None):
+            raise ValueError("Telegram confirmation needs only a Telegram identity")
+        if self.platform == "discord" and (self.discord_user_id is None or self.telegram_user_id is not None):
+            raise ValueError("Discord confirmation needs only a Discord identity")
+        return self
+
 
 def _tool_name(server_name: str, remote_name: str) -> str:
     prefix = re.sub(r"[^a-z0-9]+", "_", server_name.casefold()).strip("_")
@@ -52,6 +85,113 @@ def _definition_hash(name: str, description: str, schema: dict[str, Any]) -> str
         sort_keys=True, separators=(",", ":"), ensure_ascii=False,
     )
     return hashlib.sha256(encoded.encode()).hexdigest()
+
+
+@router.post("/confirm")
+async def confirm_mcp_tool(
+    payload: MCPConfirmationRequest,
+    x_internal_token: str | None = Header(default=None),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    if not internal_token_matches(x_internal_token):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Gateway không được xác thực")
+    platform_user_id = payload.telegram_user_id if payload.platform == "telegram" else payload.discord_user_id
+    field = f"{payload.platform}_user_id"
+    user = await session.scalar(select(User).where(getattr(User, field) == platform_user_id))
+    if user is None or not user.is_active:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Tài khoản chưa được liên kết")
+    try:
+        code_hash = confirmation_code_hash(payload.code)
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Chưa cấu hình khóa xác nhận MCP") from exc
+    row = await session.scalar(select(MCPToolConfirmation).where(
+        MCPToolConfirmation.code_hash == code_hash,
+        MCPToolConfirmation.user_id == user.id,
+        MCPToolConfirmation.platform == payload.platform,
+        MCPToolConfirmation.platform_user_id == platform_user_id,
+    ).with_for_update())
+    if row is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Không có yêu cầu MCP phù hợp")
+    if row.status != "pending":
+        raise HTTPException(status.HTTP_409_CONFLICT, "Yêu cầu MCP đã được xử lý")
+    now = datetime.now(UTC)
+    if row.expires_at <= now:
+        row.status = "expired"
+        await session.commit()
+        raise HTTPException(status.HTTP_410_GONE, "Mã xác nhận MCP đã hết hạn")
+    if not verify_confirmation_hash(row):
+        row.status = "failed"
+        await session.commit()
+        raise HTTPException(status.HTTP_409_CONFLICT, "Payload xác nhận không còn hợp lệ")
+    tool = await session.get(MCPTool, row.tool_id)
+    server = await session.get(MCPServer, tool.server_id) if tool else None
+    if (tool is None or server is None or not server.enabled or not tool.enabled
+            or tool.read_only or not tool.requires_confirmation or tool.risk_level != "high"
+            or tool.approved_hash != tool.definition_hash
+            or tool.definition_hash != row.definition_hash):
+        row.status = "revoked"
+        await append_audit(
+            session, actor_user_id=user.id, action="mcp_confirmation_revoked",
+            object_type="mcp_tool_confirmation", object_id=str(row.id),
+            metadata={"tool_id": str(row.tool_id)}, ip_or_channel=f"{payload.platform}_gateway",
+        )
+        await session.commit()
+        raise HTTPException(status.HTTP_409_CONFLICT, "MCP tool đã bị tắt hoặc cần duyệt lại")
+    decision = await authorize(session, user, tool.required_permission, channel="mcp_confirmation")
+    if not decision.allowed:
+        row.status = "revoked"
+        await session.commit()
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Bạn không còn quyền dùng MCP tool này")
+    if get_settings().sensitive_data_local_only and server.data_policy != "local_only":
+        row.status = "revoked"
+        await session.commit()
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Chính sách dữ liệu không cho phép gọi MCP server này")
+    try:
+        raw_arguments = decrypt_field(
+            row.arguments_enc, get_settings().field_encryption_key.get_secret_value()
+        )
+        arguments = json.loads(raw_arguments)
+        encoded, digest = canonical_arguments(arguments)
+        if digest != row.arguments_hash or encoded != raw_arguments:
+            raise ValueError("Argument hash mismatch")
+        from apps.agent_runtime.hr_tools import validate_tool_arguments
+
+        validated = await validate_tool_arguments(tool.local_name, arguments, session)
+    except Exception as exc:
+        row.status = "failed"
+        await session.commit()
+        raise HTTPException(status.HTTP_409_CONFLICT, "Payload MCP không vượt qua xác thực") from exc
+    row.status = "executing"
+    row.confirmed_at = now
+    await append_audit(
+        session, actor_user_id=user.id, action="mcp_confirmation_accepted",
+        object_type="mcp_tool_confirmation", object_id=str(row.id),
+        metadata={"tool_id": str(tool.id), "definition_hash": tool.definition_hash},
+        ip_or_channel=f"{payload.platform}_gateway",
+    )
+    await session.commit()
+    try:
+        result = await call_tool(server, tool.remote_name, validated, max_chars=8000)
+    except Exception as exc:
+        row.status = "failed"
+        await append_audit(
+            session, actor_user_id=user.id, action="mcp_tool_call_failed",
+            object_type="mcp_tool_confirmation", object_id=str(row.id),
+            metadata={"tool_id": str(tool.id), "reason": type(exc).__name__},
+            ip_or_channel=f"{payload.platform}_gateway",
+        )
+        await session.commit()
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "MCP server không xác nhận kết quả thao tác") from exc
+    row.status = "succeeded"
+    await append_audit(
+        session, actor_user_id=user.id, action="mcp_tool_side_effect_completed",
+        object_type="mcp_tool_confirmation", object_id=str(row.id),
+        metadata={"tool_id": str(tool.id), "result_chars": len(result)},
+        ip_or_channel=f"{payload.platform}_gateway",
+    )
+    await session.commit()
+    return {"status": row.status, "tool": tool.local_name,
+            "untrusted_result": f'<untrusted_content source="mcp:{server.name}">\n{result}\n</untrusted_content>'}
 
 
 @router.get("/servers")

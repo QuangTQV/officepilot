@@ -12,6 +12,7 @@ from dotenv import load_dotenv
 from apps.telegram_gateway.job_api import (
     confirm_browser_action,
     confirm_latest_browser_action,
+    confirm_mcp_tool,
     format_job_status,
     post_document_upload,
     post_job_api,
@@ -168,6 +169,17 @@ def build_bot(token: str, bot_name: str) -> tuple[Bot, Dispatcher]:
             await message.answer("Gửi /confirm để xác nhận thao tác đang chờ.")
             return
         if len(parts) == 2:
+            mcp_response = await confirm_mcp_tool("telegram", message.from_user.id, parts[1])
+            if mcp_response is not None and mcp_response.status_code != 404:
+                if mcp_response.is_success:
+                    result = mcp_response.json()
+                    await message.answer(
+                        "Đã thực hiện thao tác MCP đã xác nhận.\n"
+                        + str(result.get("untrusted_result", "MCP server đã hoàn tất."))[:3500]
+                    )
+                else:
+                    await message.answer("Không thể thực hiện: yêu cầu đã hết hạn, bị thu hồi hoặc dữ liệu không còn hợp lệ.")
+                return
             response = await confirm_browser_action("telegram", message.from_user.id, parts[1])
         else:
             response = await confirm_latest_browser_action("telegram", message.from_user.id)

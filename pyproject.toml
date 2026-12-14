@@ -33,6 +33,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8.3,<9", "pytest-asyncio>=0.24,<1", "ruff>=0.8,<1", "mypy>=1.13,<2"]
+desktop = ["Pillow>=11,<13; platform_system == 'Windows'", "pdf2image>=1.17,<2; platform_system == 'Windows'", "pytesseract>=0.3.13,<1; platform_system == 'Windows'"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["apps", "packages"]

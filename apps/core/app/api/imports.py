@@ -7,12 +7,12 @@ import json
 import os
 import re
 import uuid
-from datetime import UTC, date, datetime
+from datetime import date
 from pathlib import Path
 from urllib.parse import quote
 
 import httpx
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -22,7 +22,7 @@ from apps.core.app.api.dependencies import get_current_user, require_permission
 from apps.core.app.config import get_settings
 from apps.core.app.db import get_db
 from apps.core.app.models.hr import Department, Employee, EmployeeHistory, User
-from apps.core.app.models.operations import ImportBatch
+from apps.core.app.models.operations import ImportBatch, ImportMapping
 from apps.core.app.security.crypto import encrypt_field
 from apps.core.app.services.audit import append_audit
 
@@ -45,9 +45,29 @@ class ImportCommitPayload(BaseModel):
 class GoogleSheetsImportRequest(BaseModel):
     spreadsheet_id: str = Field(pattern=r"^[A-Za-z0-9_-]{20,100}$")
     range: str = Field(min_length=1, max_length=150)
+    column_mapping: dict[str, str] = Field(default_factory=dict, max_length=32)
 
 
-def _parse_csv(raw: bytes) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+class ImportMappingPayload(BaseModel):
+    name: str = Field(pattern=r"^[\w -]{2,120}$")
+    mapping: dict[str, str] = Field(min_length=2, max_length=32)
+
+
+def _validate_mapping(mapping: dict[str, str]) -> dict[str, str]:
+    normalized = {source.strip(): target.strip() for source, target in mapping.items()}
+    if any(not source or len(source) > 100 for source in normalized):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Tên cột nguồn không hợp lệ")
+    targets = list(normalized.values())
+    if len(set(targets)) != len(targets) or set(targets) - ALLOWED_COLUMNS:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Mapping có trường đích trùng hoặc không hỗ trợ")
+    if not REQUIRED_COLUMNS.issubset(targets):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Mapping phải có employee_code và full_name")
+    return normalized
+
+
+def _parse_csv(
+    raw: bytes, column_mapping: dict[str, str] | None = None
+) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
     try:
         text = raw.decode("utf-8-sig")
         reader = csv.DictReader(io.StringIO(text))
@@ -56,21 +76,31 @@ def _parse_csv(raw: bytes) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
     if not reader.fieldnames:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "CSV thiếu hàng tiêu đề")
     fields = {name.strip() for name in reader.fieldnames if name}
-    missing = REQUIRED_COLUMNS - fields
-    unknown = fields - ALLOWED_COLUMNS
-    if missing or unknown:
-        raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_ENTITY,
-            f"Cột không hợp lệ. Thiếu: {', '.join(sorted(missing)) or 'không có'}; "
-            f"không hỗ trợ: {', '.join(sorted(unknown)) or 'không có'}",
-        )
+    if column_mapping:
+        column_mapping = _validate_mapping(column_mapping)
+        missing_sources = set(column_mapping) - fields
+        if missing_sources:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Mapping tham chiếu cột nguồn không có trong tệp")
+    else:
+        missing = REQUIRED_COLUMNS - fields
+        unknown = fields - ALLOWED_COLUMNS
+        if missing or unknown:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY,
+                f"Cột không hợp lệ. Thiếu: {', '.join(sorted(missing)) or 'không có'}; "
+                f"không hỗ trợ: {', '.join(sorted(unknown)) or 'không có'}",
+            )
     rows: list[dict[str, str]] = []
     errors: list[dict[str, str]] = []
     seen: set[str] = set()
     for index, row in enumerate(reader, start=2):
         if index > MAX_ROWS + 1:
             raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "CSV vượt quá 10.000 dòng")
-        normalized = {key.strip(): (value or "").strip() for key, value in row.items() if key}
+        source_values = {key.strip(): (value or "").strip() for key, value in row.items() if key}
+        normalized = (
+            {target: source_values.get(source, "") for source, target in column_mapping.items()}
+            if column_mapping else source_values
+        )
         code = normalized.get("employee_code", "").upper()
         name = normalized.get("full_name", "")
         issue = None
@@ -111,10 +141,14 @@ def _confirmation_hash(user_id: uuid.UUID, source_hash: str, valid_count: int) -
     return hmac.new(key, payload.encode(), hashlib.sha256).hexdigest()
 
 
-async def _inspect_source(raw: bytes, source_name: str, session: AsyncSession, user: User) -> dict[str, object]:
+async def _inspect_source(
+    raw: bytes, source_name: str, session: AsyncSession, user: User,
+    column_mapping: dict[str, str] | None = None,
+) -> dict[str, object]:
     if len(raw) > MAX_UPLOAD:
         raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "Nguồn dữ liệu vượt quá 10 MB")
-    rows, errors = _parse_csv(raw)
+    mapping = _validate_mapping(column_mapping) if column_mapping else {}
+    rows, errors = _parse_csv(raw, mapping)
     source_hash = hashlib.sha256(raw).hexdigest()
     existing = await session.scalar(
         select(ImportBatch).where(ImportBatch.source_hash == source_hash,
@@ -133,7 +167,7 @@ async def _inspect_source(raw: bytes, source_name: str, session: AsyncSession, u
     batch = ImportBatch(
         source_name=source_name[:300], source_hash=source_hash,
         status="inspected", preview=[{"valid_rows": valid_count, "total_rows": len(rows)}],
-        errors=errors, created_by=user.id,
+        errors=errors, column_mapping=mapping, created_by=user.id,
     )
     session.add(batch)
     await append_audit(
@@ -151,12 +185,19 @@ async def _inspect_source(raw: bytes, source_name: str, session: AsyncSession, u
 
 @router.post("/inspect", status_code=status.HTTP_202_ACCEPTED)
 async def inspect_import(
-    file: UploadFile = File(...), session: AsyncSession = Depends(get_db),
+    file: UploadFile = File(...), mapping_json: str = Form(default="{}"),
+    session: AsyncSession = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> dict[str, object]:
     await require_permission(session, user, "sheets.import")
     raw = await file.read(MAX_UPLOAD + 1)
-    return await _inspect_source(raw, file.filename or "import.csv", session, user)
+    try:
+        mapping = json.loads(mapping_json)
+    except json.JSONDecodeError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Mapping JSON không hợp lệ") from exc
+    if not isinstance(mapping, dict):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Mapping phải là JSON object")
+    return await _inspect_source(raw, file.filename or "import.csv", session, user, mapping)
 
 
 @router.post("/google-sheets/inspect", status_code=status.HTTP_202_ACCEPTED)
@@ -202,10 +243,49 @@ async def inspect_google_sheet(
     for row in values:
         writer.writerow([str(value) if value is not None else "" for value in row])
     raw = output.getvalue().encode("utf-8")
-    result = await _inspect_source(raw, f"Google Sheets {payload.spreadsheet_id} · {payload.range}", session, user)
+    result = await _inspect_source(raw, f"Google Sheets {payload.spreadsheet_id} · {payload.range}", session, user, payload.column_mapping)
     if not result.get("duplicate"):
         result["content_b64"] = base64.b64encode(raw).decode("ascii")
     return result
+
+
+@router.get("/mappings")
+async def list_import_mappings(
+    session: AsyncSession = Depends(get_db), user: User = Depends(get_current_user),
+) -> list[dict[str, object]]:
+    await require_permission(session, user, "sheets.import")
+    rows = list((await session.scalars(
+        select(ImportMapping).where(ImportMapping.created_by == user.id).order_by(ImportMapping.name)
+    )).all())
+    await session.commit()
+    return [{"id": str(row.id), "name": row.name, "mapping": row.mapping,
+             "updated_at": row.updated_at} for row in rows]
+
+
+@router.put("/mappings")
+async def save_import_mapping(
+    payload: ImportMappingPayload,
+    session: AsyncSession = Depends(get_db), user: User = Depends(get_current_user),
+) -> dict[str, object]:
+    await require_permission(session, user, "sheets.import")
+    mapping = _validate_mapping(payload.mapping)
+    row = await session.scalar(select(ImportMapping).where(
+        ImportMapping.created_by == user.id, ImportMapping.name == payload.name.strip()
+    ).with_for_update())
+    action = "hr_import_mapping_updated"
+    if row is None:
+        row = ImportMapping(name=payload.name.strip(), mapping=mapping, created_by=user.id)
+        session.add(row)
+        action = "hr_import_mapping_created"
+    else:
+        row.mapping = mapping
+    await append_audit(
+        session, actor_user_id=user.id, action=action, object_type="import_mapping",
+        object_id=str(row.id), metadata={"name": row.name, "source_column_count": len(mapping)},
+        ip_or_channel="dashboard",
+    )
+    await session.commit()
+    return {"id": str(row.id), "name": row.name, "mapping": row.mapping}
 
 
 @router.post("/{batch_id}/commit", status_code=status.HTTP_200_OK)
@@ -225,7 +305,7 @@ async def commit_import(
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Nội dung import không hợp lệ") from exc
     if hashlib.sha256(raw).hexdigest() != batch.source_hash:
         raise HTTPException(status.HTTP_409_CONFLICT, "Tệp khác với nội dung đã kiểm tra")
-    rows, errors = _parse_csv(raw)
+    rows, errors = _parse_csv(raw, batch.column_mapping)
     if errors:
         raise HTTPException(status.HTTP_409_CONFLICT, "CSV có dòng lỗi; hãy kiểm tra lại")
     codes = [row["employee_code"] for row in rows]

@@ -92,3 +92,12 @@ async def confirm_latest_browser_action(
         "/desktop/browser/confirm-latest",
         {"platform": platform, f"{platform}_user_id": platform_user_id},
     )
+
+
+async def confirm_mcp_tool(
+    platform: str, platform_user_id: int, code: str
+) -> httpx.Response | None:
+    return await post_job_api(
+        "/mcp/confirm",
+        {"platform": platform, f"{platform}_user_id": platform_user_id, "code": code.upper()},
+    )

@@ -9,10 +9,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from apps.core.app.api.dependencies import get_current_user, require_permission
 from apps.core.app.db import get_db
-from apps.core.app.models.documents import Document, WikiPage, WikiPageVersion
+from apps.core.app.models.documents import Document, DocumentConflict, WikiPage, WikiPageVersion
 from apps.core.app.models.hr import User
+from apps.core.app.config import get_settings
 from apps.core.app.security.internal import internal_token_matches
 from apps.core.app.services.audit import append_audit
+from packages.llm_gateway import LLMGateway
 
 router = APIRouter(prefix="/wiki", tags=["wiki"])
 PII_BLOCKLIST = (
@@ -112,11 +114,21 @@ async def upsert_wiki_page(
     if any(pattern.search(payload.content_md) for pattern in PII_BLOCKLIST):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Nội dung có vẻ chứa dữ liệu cá nhân")
     sources = await _validate_sources(session, payload.source_document_ids)
+    embedding = None
+    try:
+        embedding = (await LLMGateway(
+            get_settings().llm_config_file,
+            sensitive_data_local_only=get_settings().sensitive_data_local_only,
+        ).embed([f"{payload.title}\n{payload.content_md}"], sensitivity="normal"))[0]
+    except Exception:
+        # Lexical search remains available if the embedding provider is offline.
+        embedding = None
     page = await session.scalar(select(WikiPage).where(WikiPage.slug == payload.slug).with_for_update())
     if page is None:
         page = WikiPage(slug=payload.slug, title=payload.title.strip(),
                         content_md=payload.content_md, status="active",
-                        source_document_ids=[str(row.id) for row in sources], last_updated_by=user.id)
+                        source_document_ids=[str(row.id) for row in sources], embedding=embedding,
+                        last_updated_by=user.id)
         session.add(page)
         await session.flush()
         version_number = 1
@@ -130,6 +142,7 @@ async def upsert_wiki_page(
         page.content_md = payload.content_md
         page.status = "active"
         page.source_document_ids = [str(row.id) for row in sources]
+        page.embedding = embedding
         page.last_updated_by = user.id
         action = "wiki_page_updated"
     session.add(WikiPageVersion(
@@ -169,9 +182,9 @@ async def search_wiki(
     if not terms:
         return []
     pages = list((await session.scalars(
-        select(WikiPage).where(WikiPage.status == "active").order_by(WikiPage.updated_at.desc()).limit(500)
+        select(WikiPage).where(WikiPage.status == "active").order_by(WikiPage.updated_at.desc()).limit(1000)
     )).all())
-    results = []
+    eligible: dict[uuid.UUID, tuple[WikiPage, list[Document], int]] = {}
     for page in pages:
         source_ids = [uuid.UUID(value) for value in page.source_document_ids]
         active_sources = list((await session.scalars(
@@ -186,12 +199,53 @@ async def search_wiki(
         searchable = f"{page.title}\n{page.content_md}".casefold()
         matched = sum(term.casefold() in searchable for term in terms)
         if matched:
-            results.append({"title": page.title, "slug": page.slug, "content": page.content_md,
-                            "matched_terms": matched,
-                            "sources": [{"title": doc.title, "document_no": doc.document_no,
-                                         "version": doc.version, "effective_from": doc.effective_from}
-                                        for doc in active_sources]})
-    results.sort(key=lambda item: item["matched_terms"], reverse=True)
+            eligible[page.id] = (page, active_sources, matched)
+    lexical = sorted(eligible.values(), key=lambda item: item[2], reverse=True)
+    lexical_rank = {item[0].id: rank for rank, item in enumerate(lexical, start=1)}
+    vector_rank: dict[uuid.UUID, int] = {}
+    try:
+        query_vector = (await LLMGateway(
+            get_settings().llm_config_file,
+            sensitive_data_local_only=get_settings().sensitive_data_local_only,
+        ).embed([payload.query], sensitivity="normal"))[0]
+        vector_ids = list((await session.scalars(
+            select(WikiPage.id).where(WikiPage.status == "active", WikiPage.embedding.is_not(None))
+            .order_by(WikiPage.embedding.cosine_distance(query_vector)).limit(100)
+        )).all())
+        vector_rank = {page_id: rank for rank, page_id in enumerate(vector_ids, start=1)
+                       if page_id in eligible}
+    except Exception:
+        vector_rank = {}
+    ranked = sorted(
+        eligible.values(),
+        key=lambda item: (
+            (1 / (60 + lexical_rank[item[0].id]) if item[0].id in lexical_rank else 0)
+            + (1 / (60 + vector_rank[item[0].id]) if item[0].id in vector_rank else 0)
+        ),
+        reverse=True,
+    )
+    results = []
+    for page, active_sources, matched in ranked[:payload.limit]:
+        citations = [{
+            "source_document_id": str(doc.id), "title": doc.title,
+            "document_no": doc.document_no, "version": doc.version,
+            "effective_from": doc.effective_from, "effective_to": doc.effective_to,
+            "citation": ", ".join(value for value in (
+                doc.title, f"Số hiệu {doc.document_no}" if doc.document_no else None,
+                f"phiên bản {doc.version}" if doc.version else None,
+                f"hiệu lực từ {doc.effective_from.isoformat()}" if doc.effective_from else None,
+            ) if value),
+        } for doc in active_sources]
+        open_conflict = await session.scalar(select(DocumentConflict.id).where(
+            DocumentConflict.status == "open",
+            (DocumentConflict.document_a_id.in_([doc.id for doc in active_sources]))
+            | (DocumentConflict.document_b_id.in_([doc.id for doc in active_sources])),
+        ).limit(1)) if active_sources else None
+        results.append({"title": page.title, "slug": page.slug,
+                        "content": page.content_md, "matched_terms": matched,
+                        "sources": citations,
+                        "warnings": (["Nguồn đang có xung đột chưa được quyết định; cần HR xác minh."]
+                                     if open_conflict else [])})
     await append_audit(
         session, actor_user_id=user.id, action="wiki_search", object_type="wiki",
         metadata={"result_count": min(len(results), payload.limit)}, ip_or_channel="dashboard",
