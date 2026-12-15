@@ -80,6 +80,8 @@ type MCPToolRecord = { id: string; local_name: string; remote_name: string; desc
 type ContractTemplateRecord = { id: string; name: string; contract_type: string; version: number; placeholders: string[]; is_active: boolean };
 type ContractRecord = { id: string; employee_id: string; employee_name: string; contract_no: string; contract_type: string; start_date: string; end_date: string | null; status: string; has_file: boolean };
 type ContractDraftInfo = { draft_id: string; confirmation_hash: string; employee: string; contract_no: string; contract_type: string; start_date: string; end_date: string | null; expires_at: string; confirmation_required: boolean };
+type VehicleRecord = { id: string; employee_id: string | null; employee_code: string | null; employee_name: string | null; owner_name_masked: string | null; license_plate: string; license_plate_masked: string; color: string | null; brand_model: string | null; vehicle_type: string; monthly_parking_enrolled: boolean; is_active: boolean; notes: string | null };
+type AssetRecord = { id: string; asset_code: string; company_id: string | null; name: string; category: string; serial_number: string | null; status: string; assigned_employee_id: string | null; assigned_employee_code: string | null; assigned_employee_name: string | null; assigned_at: string | null; purchase_date: string | null; notes: string | null };
 
 const emptyEmployee = {
   employee_code: "", full_name: "", dob: "", gender: "", work_email: "",
@@ -162,6 +164,13 @@ export default function App() {
   const [sandboxRootInput, setSandboxRootInput] = useState("D:/HR_Agent_Box");
   const [sandboxRootSource, setSandboxRootSource] = useState<"default" | "database">("default");
   const [savingSandboxRoot, setSavingSandboxRoot] = useState(false);
+  const [vehicles, setVehicles] = useState<VehicleRecord[]>([]);
+  const [vehicleQuery, setVehicleQuery] = useState("");
+  const [parkingMonth, setParkingMonth] = useState(() => new Date().toISOString().slice(0, 7));
+  const [vehicleForm, setVehicleForm] = useState({ employee_id: "", owner_name: "", license_plate: "", color: "", brand_model: "", vehicle_type: "motorbike", notes: "" });
+  const [assets, setAssets] = useState<AssetRecord[]>([]);
+  const [assetForm, setAssetForm] = useState({ asset_code: "", name: "", category: "laptop", serial_number: "", notes: "" });
+  const [assetAssignEmployeeId, setAssetAssignEmployeeId] = useState<Record<string, string>>({});
   const [mcpServers, setMcpServers] = useState<MCPServerRecord[]>([]);
   const [mcpTools, setMcpTools] = useState<MCPToolRecord[]>([]);
   const [mcpForm, setMcpForm] = useState({ name: "", transport: "streamable_http", data_policy: "local_only", config: '{\n  "url": "http://127.0.0.1:9100/mcp"\n}' });
@@ -287,6 +296,21 @@ export default function App() {
         }
       })
       .catch(() => undefined);
+  }, [api, tab, user]);
+
+  useEffect(() => {
+    if (!user || tab !== "vehicles") return;
+    const params = vehicleQuery.trim() ? `?q=${encodeURIComponent(vehicleQuery.trim())}` : "";
+    api<VehicleRecord[]>(`/vehicles${params}`)
+      .then(setVehicles)
+      .catch((cause: unknown) => setError(message(cause)));
+  }, [api, tab, user, vehicleQuery]);
+
+  useEffect(() => {
+    if (!user || tab !== "assets") return;
+    api<AssetRecord[]>("/assets")
+      .then(setAssets)
+      .catch((cause: unknown) => setError(message(cause)));
   }, [api, tab, user]);
 
   useEffect(() => {
@@ -780,6 +804,74 @@ export default function App() {
     } catch (cause) { setError(message(cause)); }
   }
 
+  async function addVehicle(event: FormEvent) {
+    event.preventDefault();
+    setError("");
+    try {
+      await api<VehicleRecord>("/vehicles", {
+        method: "POST",
+        body: JSON.stringify({
+          employee_id: vehicleForm.employee_id || null,
+          owner_name: vehicleForm.owner_name.trim() || null,
+          license_plate: vehicleForm.license_plate.trim(),
+          color: vehicleForm.color.trim() || null,
+          brand_model: vehicleForm.brand_model.trim() || null,
+          vehicle_type: vehicleForm.vehicle_type,
+          notes: vehicleForm.notes.trim() || null,
+        }),
+      });
+      setVehicleForm({ employee_id: "", owner_name: "", license_plate: "", color: "", brand_model: "", vehicle_type: "motorbike", notes: "" });
+      setVehicles(await api<VehicleRecord[]>("/vehicles"));
+      setNotice("Đã thêm xe (biển số và tên chủ xe đã mã hóa + che PII trong PostgreSQL).");
+    } catch (cause) { setError(message(cause)); }
+  }
+
+  async function addAsset(event: FormEvent) {
+    event.preventDefault();
+    setError("");
+    try {
+      await api<AssetRecord>("/assets", {
+        method: "POST",
+        body: JSON.stringify({
+          asset_code: assetForm.asset_code.trim(),
+          name: assetForm.name.trim(),
+          category: assetForm.category,
+          serial_number: assetForm.serial_number.trim() || null,
+          notes: assetForm.notes.trim() || null,
+        }),
+      });
+      setAssetForm({ asset_code: "", name: "", category: "laptop", serial_number: "", notes: "" });
+      setAssets(await api<AssetRecord[]>("/assets"));
+      setNotice("Đã thêm tài sản vào danh mục.");
+    } catch (cause) { setError(message(cause)); }
+  }
+
+  async function assignAsset(assetId: string) {
+    const employeeId = assetAssignEmployeeId[assetId];
+    if (!employeeId) return;
+    setError("");
+    try {
+      await api<AssetRecord>(`/assets/${assetId}/handover`, {
+        method: "POST",
+        body: JSON.stringify({ employee_id: employeeId }),
+      });
+      setAssets(await api<AssetRecord[]>("/assets"));
+      setNotice("Đã ghi nhận cấp phát tài sản.");
+    } catch (cause) { setError(message(cause)); }
+  }
+
+  async function returnAsset(assetId: string) {
+    setError("");
+    try {
+      await api<AssetRecord>(`/assets/${assetId}/return`, {
+        method: "POST",
+        body: JSON.stringify({ next_status: "in_stock" }),
+      });
+      setAssets(await api<AssetRecord[]>("/assets"));
+      setNotice("Đã thu hồi tài sản về kho.");
+    } catch (cause) { setError(message(cause)); }
+  }
+
   async function addMcpServer(event: FormEvent) {
     event.preventDefault();
     try {
@@ -890,6 +982,8 @@ export default function App() {
       <button className={tab === "employees" ? "nav active" : "nav"} onClick={() => setTab("employees")}>◫ <span>Nhân viên</span></button>
       {user.role === "superadmin" && <button className={tab === "access" ? "nav active" : "nav"} onClick={() => setTab("access")}>⌘ <span>Vai trò & quyền</span></button>}
       <button className={tab === "departments" ? "nav active" : "nav"} onClick={() => setTab("departments")}>▦ <span>Phòng ban</span></button>
+      <button className={tab === "vehicles" ? "nav active" : "nav"} onClick={() => setTab("vehicles")}>◈ <span>Xe & Vé tháng</span></button>
+      <button className={tab === "assets" ? "nav active" : "nav"} onClick={() => setTab("assets")}>◩ <span>Tài sản</span></button>
       {["superadmin", "hr"].includes(user.role ?? "") && <button className={tab === "imports" ? "nav active" : "nav"} onClick={() => setTab("imports")}>⇧ <span>Import hồ sơ</span></button>}
       {user.role === "superadmin" && <button className={tab === "operations" ? "nav active" : "nav"} onClick={() => setTab("operations")}>◷ <span>Vận hành</span></button>}
       {user.role === "superadmin" && <button className={tab === "mcp" ? "nav active" : "nav"} onClick={() => setTab("mcp")}>⌘ <span>MCP</span></button>}
@@ -900,7 +994,7 @@ export default function App() {
       <div className="sidebar-foot"><span className="avatar">{user.username.slice(0, 1).toUpperCase()}</span><div className="user-meta"><strong>{user.username}</strong><small>{user.role ?? "Quản trị"}</small></div><button className="icon-button" title="Đăng xuất" onClick={logout}>↗</button></div>
     </aside>
     <main className="main">
-      <header className="topbar"><div><p className="eyebrow">HR CORE / LOCAL DASHBOARD</p><h1>{tab === "employees" ? "Hồ sơ nhân viên" : tab === "access" ? "Vai trò & quyền" : tab === "documents" ? "Duyệt tài liệu" : tab === "verification" ? "Xác minh email" : tab === "desktop" ? "Tài liệu máy HR" : tab === "imports" ? "Import hồ sơ" : tab === "operations" ? "Vận hành hệ thống" : tab === "mcp" ? "Tích hợp MCP" : tab === "contracts" ? "Hợp đồng" : "Phòng ban"}</h1></div><div className="topbar-right"><span className="local-pill"><i /> Chạy cục bộ</span><span className="today">{new Intl.DateTimeFormat("vi-VN", { dateStyle: "medium" }).format(new Date())}</span></div></header>
+      <header className="topbar"><div><p className="eyebrow">HR CORE / LOCAL DASHBOARD</p><h1>{tab === "employees" ? "Hồ sơ nhân viên" : tab === "access" ? "Vai trò & quyền" : tab === "documents" ? "Duyệt tài liệu" : tab === "verification" ? "Xác minh email" : tab === "desktop" ? "Tài liệu máy HR" : tab === "imports" ? "Import hồ sơ" : tab === "operations" ? "Vận hành hệ thống" : tab === "mcp" ? "Tích hợp MCP" : tab === "contracts" ? "Hợp đồng" : tab === "vehicles" ? "Xe & Vé gửi tháng" : tab === "assets" ? "Quản lý tài sản" : "Phòng ban"}</h1></div><div className="topbar-right"><span className="local-pill"><i /> Chạy cục bộ</span><span className="today">{new Intl.DateTimeFormat("vi-VN", { dateStyle: "medium" }).format(new Date())}</span></div></header>
       {(error || notice) && <div className={error ? "flash error" : "flash success"}>{error || notice}<button onClick={() => { setError(""); setNotice(""); }}>×</button></div>}
       {tab === "employees" && <section>
         <div className="stats-row"><article className="stat-card"><span>Tổng nhân viên</span><strong>{employeeTotal}</strong><small>Hồ sơ trong hệ thống</small></article><article className="stat-card"><span>Đang làm việc</span><strong>{employees.filter((e) => e.status === "active").length}</strong><small>Trong trang hiện tại</small></article><article className="stat-card"><span>Phòng ban</span><strong>{departments.length}</strong><small>Đơn vị đã thiết lập</small></article></div>
@@ -1003,6 +1097,17 @@ export default function App() {
         <div className="table-wrap"><table><thead><tr><th>TIÊU ĐỀ</th><th>NGƯỜI GỬI</th><th>LÝ DO</th><th>NHẬN LÚC</th><th></th></tr></thead><tbody>{verificationItems.map((item) => <tr key={item.id}><td>{item.subject}</td><td>{item.from_address}</td><td>{item.reason_code.replaceAll("_", " ").toLowerCase()}</td><td>{formatDate(item.received_at)}</td><td><button onClick={() => api<VerificationDetail>(`/verification-items/${item.id}`).then((detail) => { setVerificationLeave({ employee_code: "", start_date: "", end_date: "", previous_start_date: "", previous_end_date: "" }); setVerificationDetail(detail); }).catch((cause: unknown) => setError(message(cause)))}>Mở</button></td></tr>)}{!verificationItems.length && <tr><td colSpan={5} className="empty">Không có email chờ xác minh.</td></tr>}</tbody></table></div>
       </section>}
       {tab === "desktop" && <><section className="panel"><div className="panel-head"><div><h2>Điền mẫu DOCX</h2><p className="muted">Thay placeholder trên bản sao mới. Hệ thống không sửa mẫu nguồn và không tự soạn điều khoản hợp đồng.</p></div></div><form className="modal" onSubmit={fillDocxTemplate}><label>Đường dẫn mẫu DOCX trên máy HR<input value={docxTemplatePath} onChange={(e) => setDocxTemplatePath(e.target.value)} placeholder={`${sandboxRoot}/HR_AI/templates/contracts/mau.docx`} required /></label><label>Tên tệp kết quả<input value={docxOutputName} onChange={(e) => setDocxOutputName(e.target.value)} placeholder="HDLD_NV001_2027.docx" required /></label><label>Giá trị placeholder (JSON)<textarea value={docxReplacements} onChange={(e) => setDocxReplacements(e.target.value)} rows={10} required /></label><p className="muted">Dùng khóa như <code>full_name</code> cho placeholder <code>{"{{full_name}}"}</code>. Placeholder chưa được điền sẽ làm thao tác thất bại. Kết quả được lưu trong <code>{`${sandboxRoot}/HR_AI/contracts/`}</code>.</p><div className="button-row"><button className="primary" disabled={!docxTemplatePath || !docxOutputName}>Xác nhận và tạo bản DOCX</button></div></form>{createdDocxPath && <div className="link-code"><strong>Đã tạo</strong><span>{createdDocxPath}</span></div>}</section><section className="panel"><div className="panel-head"><div><h2>Thao tác PDF</h2><p className="muted">Hỗ trợ merge, rotate và extract_pages. Tệp đầu vào phải nằm trong HR_AI/workspace; kết quả không ghi đè tệp cũ.</p></div></div><form className="modal" onSubmit={transformPdf}><label>Thao tác và tệp (JSON)<textarea value={pdfTransformJson} onChange={(e) => setPdfTransformJson(e.target.value)} rows={9} required /></label><p className="muted">Merge nhận nhiều tệp; rotate cần <code>rotation</code> 90/180/270; extract_pages cần mảng <code>pages</code> đánh số từ 1. Hệ thống lưu payload xác nhận đã mã hóa và chỉ thực thi đúng payload đó một lần.</p><div className="button-row"><button className="primary">Chuẩn bị và xác nhận PDF</button></div></form>{pdfTransformPath && <div className="link-code"><strong>Đã tạo</strong><span>{pdfTransformPath}</span></div>}</section></>}
+      {tab === "vehicles" && <section className="panel">
+        <div className="panel-head"><div><h2>Đăng ký vé xe tháng</h2><p className="muted">Biển số và chủ xe được che và mã hóa trong PostgreSQL, chỉ giải mã cho tài khoản có quyền. Ba Đình - ICT · Indovina 6317889-001.</p></div>{canWriteEmployees && <div className="button-row"><input type="month" value={parkingMonth} onChange={(e) => setParkingMonth(e.target.value)} /><a className="primary" href={`/api/v1/vehicles/export-monthly?month=${encodeURIComponent(parkingMonth)}`} style={{ textDecoration: "none", display: "inline-flex", alignItems: "center", padding: "8px 14px", borderRadius: "8px" }}>Xuất Phiếu gửi xe (.xlsx)</a></div>}</div>
+        <div className="inline-form"><input placeholder="Tìm theo tên chủ xe, biển số hoặc hiệu xe..." value={vehicleQuery} onChange={(e) => setVehicleQuery(e.target.value)} /></div>
+        {canWriteEmployees && <form className="form-grid" onSubmit={addVehicle}><label>Nhân viên (tùy chọn)<select value={vehicleForm.employee_id} onChange={(e) => setVehicleForm({ ...vehicleForm, employee_id: e.target.value })}><option value="">Chưa gắn hồ sơ</option>{employees.map((emp) => <option key={emp.id} value={emp.id}>{emp.employee_code} — {emp.full_name}</option>)}</select></label><label>Chủ xe (nếu chưa gắn)<input value={vehicleForm.owner_name} onChange={(e) => setVehicleForm({ ...vehicleForm, owner_name: e.target.value })} placeholder="Nguyễn Văn A" /></label><label>Biển kiểm soát<input value={vehicleForm.license_plate} onChange={(e) => setVehicleForm({ ...vehicleForm, license_plate: e.target.value })} placeholder="29A-123.45" required /></label><label>Loại xe<select value={vehicleForm.vehicle_type} onChange={(e) => setVehicleForm({ ...vehicleForm, vehicle_type: e.target.value })}><option value="motorbike">Xe máy (100k)</option><option value="car">Ô tô (1.5M)</option><option value="bicycle">Xe đạp</option><option value="other">Khác</option></select></label><label>Hiệu xe<input value={vehicleForm.brand_model} onChange={(e) => setVehicleForm({ ...vehicleForm, brand_model: e.target.value })} placeholder="Airblade / Vision / Ford" /></label><label>Màu xe<input value={vehicleForm.color} onChange={(e) => setVehicleForm({ ...vehicleForm, color: e.target.value })} placeholder="Đen / Trắng" /></label><button className="primary">Thêm xe</button></form>}
+        <div className="table-wrap"><table><thead><tr><th>CHỦ XE</th><th>BIỂN SỐ</th><th>LOẠI XE</th><th>HIỆU XE / MÀU</th><th>VÉ THÁNG</th></tr></thead><tbody>{vehicles.map((v) => <tr key={v.id}><td>{v.employee_name ?? v.employee_code ?? "—"}</td><td><code>{v.license_plate}</code> <small className="muted">({v.license_plate_masked})</small></td><td>{v.vehicle_type === "car" ? "Ô tô" : v.vehicle_type === "motorbike" ? "Xe máy" : v.vehicle_type}</td><td>{[v.brand_model, v.color].filter(Boolean).join(" · ") || "—"}</td><td>{v.monthly_parking_enrolled ? "Có" : "Không"}</td></tr>)}{!vehicles.length && <tr><td colSpan={5} className="empty">Chưa có xe đăng ký.</td></tr>}</tbody></table></div>
+      </section>}
+      {tab === "assets" && <section className="panel">
+        <div className="panel-head"><div><h2>Quản lý tài sản & bàn giao (R35–R37)</h2><p className="muted">Theo dõi danh mục thiết bị, cấp phát và thu hồi kèm lịch sử bàn giao.</p></div></div>
+        {canWriteEmployees && <form className="form-grid" onSubmit={addAsset}><label>Mã tài sản<input value={assetForm.asset_code} onChange={(e) => setAssetForm({ ...assetForm, asset_code: e.target.value })} placeholder="LAP-001" required /></label><label>Tên thiết bị<input value={assetForm.name} onChange={(e) => setAssetForm({ ...assetForm, name: e.target.value })} placeholder="MacBook Pro 14 M3" required /></label><label>Loại<select value={assetForm.category} onChange={(e) => setAssetForm({ ...assetForm, category: e.target.value })}><option value="laptop">Laptop</option><option value="monitor">Màn hình</option><option value="phone">Điện thoại</option><option value="accessory">Phụ kiện</option><option value="other">Khác</option></select></label><label>Serial<input value={assetForm.serial_number} onChange={(e) => setAssetForm({ ...assetForm, serial_number: e.target.value })} placeholder="C02..." /></label><button className="primary">Thêm tài sản</button></form>}
+        <div className="table-wrap"><table><thead><tr><th>MÃ</th><th>TÊN THIẾT BỊ</th><th>LOẠI / SERIAL</th><th>TRẠNG THÁI</th><th>NGƯỜI GIỮ</th><th>THAO TÁC</th></tr></thead><tbody>{assets.map((a) => <tr key={a.id}><td><code>{a.asset_code}</code></td><td>{a.name}</td><td>{[a.category, a.serial_number].filter(Boolean).join(" · ")}</td><td>{a.status}</td><td>{a.assigned_employee_name ? `${a.assigned_employee_code ?? ""} ${a.assigned_employee_name}` : "Trong kho"}</td><td>{canWriteEmployees && (a.status === "in_stock" ? <div className="button-row"><select value={assetAssignEmployeeId[a.id] ?? ""} onChange={(e) => setAssetAssignEmployeeId({ ...assetAssignEmployeeId, [a.id]: e.target.value })}><option value="">Chọn NV...</option>{employees.map((emp) => <option key={emp.id} value={emp.id}>{emp.employee_code} — {emp.full_name}</option>)}</select><button onClick={() => void assignAsset(a.id)} disabled={!assetAssignEmployeeId[a.id]}>Cấp phát</button></div> : a.status === "assigned" ? <button className="secondary" onClick={() => void returnAsset(a.id)}>Thu hồi</button> : null)}</td></tr>)}{!assets.length && <tr><td colSpan={6} className="empty">Chưa có tài sản nào.</td></tr>}</tbody></table></div>
+      </section>}
       {tab === "departments" && <section className="panel"><div className="panel-head"><div><h2>Cơ cấu phòng ban</h2><p className="muted">Danh mục phòng ban dùng trong hồ sơ nhân viên</p></div></div>{canWriteEmployees && <form className="inline-form" onSubmit={addDepartment}><input placeholder="Tên phòng ban mới" value={newDepartment} onChange={(e) => setNewDepartment(e.target.value)} required /><button className="primary">Thêm phòng ban</button></form>}<div className="department-list">{departments.map((d) => <div key={d.id}><span className="department-icon">▦</span><strong>{d.name}</strong><code>{d.id}</code></div>)}{!departments.length && <p className="empty">Chưa có phòng ban.</p>}</div></section>}
     </main>
     {showEmployeeForm && <div className="modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) setShowEmployeeForm(false); }}>

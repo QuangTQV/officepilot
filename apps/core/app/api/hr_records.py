@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import io
 import uuid
 from datetime import date
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -32,6 +34,7 @@ from apps.core.app.security.pii import (
     reveal_field,
 )
 from apps.core.app.services.audit import append_audit
+from apps.core.app.services.parking_export import ParkingExportRow, build_monthly_parking_xlsx
 
 router = APIRouter(tags=["hr-records"])
 
@@ -620,6 +623,63 @@ async def update_vehicle(
         raise HTTPException(status.HTTP_409_CONFLICT, "Biển số xe đã được đăng ký") from exc
     employee = await session.get(Employee, vehicle.employee_id) if vehicle.employee_id else None
     return _serialize_vehicle(vehicle, employee, key)
+
+
+@router.get("/vehicles/export-monthly")
+async def export_monthly_parking(
+    month: str = Query(
+        default_factory=lambda: date.today().strftime("%Y-%m"),
+        pattern=r"^\d{4}-(0[1-9]|1[0-2])$",
+    ),
+    session: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> StreamingResponse:
+    await require_permission(session, user, "hr.employee.write")
+    rows = list(
+        (
+            await session.execute(
+                select(EmployeeVehicle, Employee)
+                .outerjoin(Employee, Employee.id == EmployeeVehicle.employee_id)
+                .where(
+                    EmployeeVehicle.is_active.is_(True),
+                    EmployeeVehicle.monthly_parking_enrolled.is_(True),
+                )
+            )
+        ).all()
+    )
+    key = _require_key()
+    export_rows: list[ParkingExportRow] = []
+    for vehicle, employee in rows:
+        item = _serialize_vehicle(vehicle, employee, key)
+        export_rows.append(
+            ParkingExportRow(
+                owner_name=item.employee_name or item.employee_code or "Chưa gán",
+                license_plate=item.license_plate,
+                color=item.color or "",
+                brand_model=item.brand_model or "",
+                vehicle_type=item.vehicle_type,
+                notes=item.notes or "",
+            )
+        )
+    export_rows.sort(key=lambda r: (0 if r.vehicle_type == "car" else 1, r.owner_name))
+    year_part, month_part = month.split("-")
+    month_label = f"{month_part}/{year_part}"
+    content, summary = build_monthly_parking_xlsx(export_rows, month_label=month_label)
+    await append_audit(
+        session,
+        actor_user_id=user.id,
+        action="monthly_parking_exported",
+        object_type="employee_vehicle_collection",
+        metadata={"month": month, **summary},
+        ip_or_channel="dashboard",
+    )
+    await session.commit()
+    filename = f"Phieu_dang_ky_gui_xe_{month}.xlsx"
+    return StreamingResponse(
+        io.BytesIO(content),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 @router.get("/public-holidays", response_model=list[PublicHolidayResponse])
