@@ -158,6 +158,10 @@ export default function App() {
   const [components, setComponents] = useState<ComponentState[]>([]);
   const [incidents, setIncidents] = useState<IncidentRecord[]>([]);
   const [backups, setBackups] = useState<BackupRecord[]>([]);
+  const [sandboxRoot, setSandboxRoot] = useState("D:/HR_Agent_Box");
+  const [sandboxRootInput, setSandboxRootInput] = useState("D:/HR_Agent_Box");
+  const [sandboxRootSource, setSandboxRootSource] = useState<"default" | "database">("default");
+  const [savingSandboxRoot, setSavingSandboxRoot] = useState(false);
   const [mcpServers, setMcpServers] = useState<MCPServerRecord[]>([]);
   const [mcpTools, setMcpTools] = useState<MCPToolRecord[]>([]);
   const [mcpForm, setMcpForm] = useState({ name: "", transport: "streamable_http", data_policy: "local_only", config: '{\n  "url": "http://127.0.0.1:9100/mcp"\n}' });
@@ -259,9 +263,30 @@ export default function App() {
       api<ComponentState[]>("/system/components"),
       api<IncidentRecord[]>("/incidents"),
       api<BackupRecord[]>("/backups"),
-    ]).then(([componentRows, incidentRows, backupRows]) => {
+      api<Record<string, { path?: string; source?: "default" | "database" }>>("/settings"),
+    ]).then(([componentRows, incidentRows, backupRows, settingsMap]) => {
       setComponents(componentRows); setIncidents(incidentRows); setBackups(backupRows);
+      const configured = settingsMap.desktop_agent_root;
+      if (configured?.path) {
+        setSandboxRoot(configured.path);
+        setSandboxRootInput(configured.path);
+        setSandboxRootSource(configured.source === "database" ? "database" : "default");
+      }
     }).catch((cause: unknown) => setError(message(cause)));
+  }, [api, tab, user]);
+
+  useEffect(() => {
+    if (!user || tab !== "desktop") return;
+    api<Record<string, { path?: string; source?: "default" | "database" }>>("/settings")
+      .then((settingsMap) => {
+        const configured = settingsMap.desktop_agent_root;
+        if (configured?.path) {
+          setSandboxRoot(configured.path);
+          setSandboxRootInput(configured.path);
+          setSandboxRootSource(configured.source === "database" ? "database" : "default");
+        }
+      })
+      .catch(() => undefined);
   }, [api, tab, user]);
 
   useEffect(() => {
@@ -720,6 +745,34 @@ export default function App() {
     } catch (cause) { setError(message(cause)); }
   }
 
+  async function saveSandboxRoot(event: FormEvent) {
+    event.preventDefault();
+    setSavingSandboxRoot(true);
+    setError("");
+    try {
+      const result = await api<{
+        key: string;
+        value: { path: string };
+        applied_to_desktop_agent?: boolean;
+      }>("/settings/desktop_agent_root", {
+        method: "PUT",
+        body: JSON.stringify({ value: { path: sandboxRootInput.trim() } }),
+      });
+      setSandboxRoot(result.value.path);
+      setSandboxRootInput(result.value.path);
+      setSandboxRootSource("database");
+      setNotice(
+        result.applied_to_desktop_agent
+          ? `Đã cập nhật thư mục sandbox thành ${result.value.path} và áp dụng ngay cho Desktop Agent.`
+          : `Đã lưu thư mục sandbox ${result.value.path} vào hệ thống. Desktop Agent sẽ tự đồng bộ khi chạy lại.`,
+      );
+    } catch (cause) {
+      setError(message(cause));
+    } finally {
+      setSavingSandboxRoot(false);
+    }
+  }
+
   async function setIncidentStatus(id: string, status: "acknowledged" | "resolved") {
     try {
       await api(`/incidents/${id}`, { method: "PATCH", body: JSON.stringify({ status }) });
@@ -926,8 +979,15 @@ export default function App() {
         {importPreview && !importPreview.duplicate && <div className="history-panel"><h3>{importPreview.valid_rows} dòng hợp lệ / {importPreview.total_rows} dòng</h3><div className="table-wrap"><table><thead><tr><th>MÃ NHÂN VIÊN</th><th>HỌ TÊN</th></tr></thead><tbody>{importPreview.preview.map((row, index) => <tr key={`${row.employee_code}-${index}`}><td>{row.employee_code}</td><td>{row.full_name}</td></tr>)}</tbody></table></div>{importPreview.errors.length > 0 && <><h3>Dòng cần sửa</h3><ul>{importPreview.errors.map((item, index) => <li key={`${item.row}-${index}`}>Dòng {item.row}: {item.message}</li>)}</ul></>}{importPreview.valid_rows > 0 && importPreview.errors.length === 0 && <button className="primary" onClick={commitImport}>Xác nhận import {importPreview.valid_rows} hồ sơ</button>}</div>}
       </section>}
       {tab === "operations" && <section className="panel">
-        <div className="panel-head"><div><h2>Tình trạng dịch vụ</h2><p className="muted">Heartbeat quá 2 phút được đánh dấu không khả dụng. Thành phần chưa gửi heartbeat hiện là chưa rõ trạng thái.</p></div><div className="button-row"><button className="secondary" onClick={() => Promise.all([api<ComponentState[]>("/system/components"), api<IncidentRecord[]>("/incidents"), api<BackupRecord[]>("/backups")]).then(([c, i, b]) => { setComponents(c); setIncidents(i); setBackups(b); }).catch((cause: unknown) => setError(message(cause)))}>Làm mới</button><button className="primary" onClick={requestBackup}>Sao lưu ngay</button></div></div>
+        <div className="panel-head"><div><h2>Tình trạng dịch vụ</h2><p className="muted">Heartbeat quá 2 phút được đánh dấu không khả dụng. Thành phần chưa gửi heartbeat hiện là chưa rõ trạng thái.</p></div><div className="button-row"><button className="secondary" onClick={() => Promise.all([api<ComponentState[]>("/system/components"), api<IncidentRecord[]>("/incidents"), api<BackupRecord[]>("/backups"), api<Record<string, { path?: string; source?: "default" | "database" }>>("/settings")]).then(([c, i, b, s]) => { setComponents(c); setIncidents(i); setBackups(b); if (s.desktop_agent_root?.path) { setSandboxRoot(s.desktop_agent_root.path); setSandboxRootInput(s.desktop_agent_root.path); setSandboxRootSource(s.desktop_agent_root.source === "database" ? "database" : "default"); } }).catch((cause: unknown) => setError(message(cause)))}>Làm mới</button><button className="primary" onClick={requestBackup}>Sao lưu ngay</button></div></div>
         <div className="stats-row">{components.map((item) => <article className="stat-card" key={item.component}><span>{item.component.replaceAll("_", " ")}</span><strong>{item.status}</strong><small>{item.last_seen_at ? formatTimestamp(item.last_seen_at) : "Chưa có heartbeat"}</small></article>)}</div>
+        <h2>Thư mục Sandbox (Desktop Agent)</h2>
+        <p className="muted">Đường dẫn gốc trên máy chạy Desktop Agent. Không chấp nhận toàn bộ ổ đĩa như <code>D:/</code> hoặc <code>/</code>; luôn dùng thư mục riêng như <code>D:/HR_Agent_Box</code> hoặc <code>/tmp/hr-agent-box</code>.</p>
+        <form className="inline-form" onSubmit={saveSandboxRoot}>
+          <input value={sandboxRootInput} onChange={(e) => setSandboxRootInput(e.target.value)} placeholder="D:/HR_Agent_Box" required />
+          <button className="primary" disabled={savingSandboxRoot || !sandboxRootInput.trim()}>{savingSandboxRoot ? "Đang lưu..." : "Lưu thư mục Sandbox"}</button>
+        </form>
+        <p className="muted">Đang áp dụng: <code>{sandboxRoot}</code> ({sandboxRootSource === "database" ? "lưu từ Dashboard" : "mặc định / biến môi trường"})</p>
         <h2>Sự cố</h2><div className="table-wrap"><table><thead><tr><th>MỨC ĐỘ</th><th>DỊCH VỤ</th><th>SỰ CỐ</th><th>TRẠNG THÁI</th><th></th></tr></thead><tbody>{incidents.map((item) => <tr key={item.id}><td>{item.severity}</td><td>{item.component}</td><td>{item.title}<small>{item.details ?? ""}</small></td><td>{item.status} · {item.occurrence_count} lần</td><td>{item.status === "open" ? <button onClick={() => setIncidentStatus(item.id, "acknowledged")}>Đã nhận</button> : item.status === "acknowledged" ? <button onClick={() => setIncidentStatus(item.id, "resolved")}>Đã xử lý</button> : null}</td></tr>)}{!incidents.length && <tr><td colSpan={5} className="empty">Chưa ghi nhận sự cố.</td></tr>}</tbody></table></div>
         <h2>Lịch sử sao lưu</h2><div className="table-wrap"><table><thead><tr><th>BẮT ĐẦU</th><th>TRẠNG THÁI</th><th>DUNG LƯỢNG</th><th>MÃ LỖI</th></tr></thead><tbody>{backups.map((item) => <tr key={item.id}><td>{formatTimestamp(item.started_at)}</td><td>{item.status}</td><td>{item.size_bytes ? `${Math.round(item.size_bytes / 1024 / 1024)} MB` : "—"}</td><td>{item.error_code ?? "—"}</td></tr>)}{!backups.length && <tr><td colSpan={4} className="empty">Chưa có bản sao lưu.</td></tr>}</tbody></table></div>
       </section>}
@@ -942,7 +1002,7 @@ export default function App() {
         {verificationDetail && <div className="history-panel"><div className="panel-head"><div><h3>{verificationDetail.subject}</h3><p className="muted">{verificationDetail.from_address} · {formatDate(verificationDetail.received_at)}</p></div><button className="secondary" onClick={() => setVerificationDetail(null)}>Đóng</button></div><pre className="document-preview">{verificationDetail.body_text}</pre><div className="form-grid"><label>Mã nhân viên<input value={verificationLeave.employee_code} onChange={(e) => setVerificationLeave({ ...verificationLeave, employee_code: e.target.value })} placeholder="VD: NV001" /></label><label>{verificationDetail.reason_code === "LEAVE_CHANGE_REQUIRES_HR" ? "Kỳ nghỉ mới – từ ngày" : "Từ ngày"}<input type="date" value={verificationLeave.start_date} onChange={(e) => setVerificationLeave({ ...verificationLeave, start_date: e.target.value })} /></label><label>{verificationDetail.reason_code === "LEAVE_CHANGE_REQUIRES_HR" ? "Kỳ nghỉ mới – đến ngày" : "Đến ngày"}<input type="date" value={verificationLeave.end_date} onChange={(e) => setVerificationLeave({ ...verificationLeave, end_date: e.target.value })} /></label><label>{verificationDetail.reason_code === "LEAVE_CHANGE_REQUIRES_HR" ? "Kỳ nghỉ mới – buổi bắt đầu" : "Buổi bắt đầu"}<select value={verificationLeave.start_session ?? "full"} onChange={(e) => setVerificationLeave({ ...verificationLeave, start_session: e.target.value })}><option value="full">Cả ngày</option><option value="am">Buổi sáng</option><option value="pm">Buổi chiều</option></select></label><label>{verificationDetail.reason_code === "LEAVE_CHANGE_REQUIRES_HR" ? "Kỳ nghỉ mới – buổi kết thúc" : "Buổi kết thúc"}<select value={verificationLeave.end_session ?? "full"} onChange={(e) => setVerificationLeave({ ...verificationLeave, end_session: e.target.value })}><option value="full">Cả ngày</option><option value="am">Buổi sáng</option><option value="pm">Buổi chiều</option></select></label>{verificationDetail.reason_code === "LEAVE_CHANGE_REQUIRES_HR" && <><label>Kỳ nghỉ cũ – từ ngày<input type="date" value={verificationLeave.previous_start_date} onChange={(e) => setVerificationLeave({ ...verificationLeave, previous_start_date: e.target.value })} /></label><label>Kỳ nghỉ cũ – đến ngày<input type="date" value={verificationLeave.previous_end_date} onChange={(e) => setVerificationLeave({ ...verificationLeave, previous_end_date: e.target.value })} /></label><label>Kỳ nghỉ cũ – buổi bắt đầu<select value={verificationLeave.previous_start_session ?? "full"} onChange={(e) => setVerificationLeave({ ...verificationLeave, previous_start_session: e.target.value })}><option value="full">Cả ngày</option><option value="am">Buổi sáng</option><option value="pm">Buổi chiều</option></select></label><label>Kỳ nghỉ cũ – buổi kết thúc<select value={verificationLeave.previous_end_session ?? "full"} onChange={(e) => setVerificationLeave({ ...verificationLeave, previous_end_session: e.target.value })}><option value="full">Cả ngày</option><option value="am">Buổi sáng</option><option value="pm">Buổi chiều</option></select></label></>}</div><p className="muted">{verificationDetail.reason_code === "LEAVE_CHANGE_REQUIRES_HR" ? "Đối chiếu đúng đơn cũ và ngày mới. Hệ thống kiểm tra đơn duy nhất, số dư và ngày trùng trước khi cập nhật." : "Hãy đối chiếu nội dung email và các ngày trước khi xác nhận."}</p><div className="button-row">{!new Set(["LEAVE_CANCELLATION_REQUIRES_HR", "LEAVE_CHANGE_REQUIRES_HR"]).has(verificationDetail.reason_code) && <button className="primary" disabled={!verificationLeave.employee_code || !verificationLeave.start_date || !verificationLeave.end_date} onClick={() => { if (window.confirm("Xác nhận tạo đơn nghỉ đã duyệt và cập nhật số dư phép cho nhân viên này?")) void resolveVerification(verificationDetail.id, "resolved", true); }}>Xác minh & tạo đơn nghỉ</button>}{verificationDetail.reason_code === "LEAVE_CHANGE_REQUIRES_HR" && <button className="primary" disabled={!verificationLeave.employee_code || !verificationLeave.start_date || !verificationLeave.end_date || !verificationLeave.previous_start_date || !verificationLeave.previous_end_date} onClick={() => { if (window.confirm("Xác nhận thay thế đơn nghỉ cũ bằng kỳ nghỉ mới và cập nhật số dư?")) void resolveVerification(verificationDetail.id, "resolved", false, false, true); }}>Xác minh & đổi ngày</button>}{verificationDetail.reason_code === "LEAVE_CANCELLATION_REQUIRES_HR" && <button className="danger-link" disabled={!verificationLeave.employee_code || !verificationLeave.start_date || !verificationLeave.end_date} onClick={() => { if (window.confirm("Xác nhận hủy đơn nghỉ khớp chính xác và hoàn số dư phép?")) void resolveVerification(verificationDetail.id, "resolved", false, true); }}>Xác minh & hủy đơn nghỉ</button>}<button className="secondary" onClick={() => resolveVerification(verificationDetail.id, "resolved")}>Đã xác minh, không tạo đơn</button><button className="danger-link" onClick={() => { const reason = window.prompt("Lý do đánh dấu email không hợp lệ:"); if (reason?.trim()) void resolveVerification(verificationDetail.id, "rejected", false, false, false, reason.trim()); }}>Không hợp lệ</button></div></div>}
         <div className="table-wrap"><table><thead><tr><th>TIÊU ĐỀ</th><th>NGƯỜI GỬI</th><th>LÝ DO</th><th>NHẬN LÚC</th><th></th></tr></thead><tbody>{verificationItems.map((item) => <tr key={item.id}><td>{item.subject}</td><td>{item.from_address}</td><td>{item.reason_code.replaceAll("_", " ").toLowerCase()}</td><td>{formatDate(item.received_at)}</td><td><button onClick={() => api<VerificationDetail>(`/verification-items/${item.id}`).then((detail) => { setVerificationLeave({ employee_code: "", start_date: "", end_date: "", previous_start_date: "", previous_end_date: "" }); setVerificationDetail(detail); }).catch((cause: unknown) => setError(message(cause)))}>Mở</button></td></tr>)}{!verificationItems.length && <tr><td colSpan={5} className="empty">Không có email chờ xác minh.</td></tr>}</tbody></table></div>
       </section>}
-      {tab === "desktop" && <><section className="panel"><div className="panel-head"><div><h2>Điền mẫu DOCX</h2><p className="muted">Thay placeholder trên bản sao mới. Hệ thống không sửa mẫu nguồn và không tự soạn điều khoản hợp đồng.</p></div></div><form className="modal" onSubmit={fillDocxTemplate}><label>Đường dẫn mẫu DOCX trên máy HR<input value={docxTemplatePath} onChange={(e) => setDocxTemplatePath(e.target.value)} placeholder="D:/HR_AI/templates/contracts/mau.docx" required /></label><label>Tên tệp kết quả<input value={docxOutputName} onChange={(e) => setDocxOutputName(e.target.value)} placeholder="HDLD_NV001_2027.docx" required /></label><label>Giá trị placeholder (JSON)<textarea value={docxReplacements} onChange={(e) => setDocxReplacements(e.target.value)} rows={10} required /></label><p className="muted">Dùng khóa như <code>full_name</code> cho placeholder <code>{"{{full_name}}"}</code>. Placeholder chưa được điền sẽ làm thao tác thất bại. Kết quả được lưu trong <code>D:/HR_AI/contracts/</code>.</p><div className="button-row"><button className="primary" disabled={!docxTemplatePath || !docxOutputName}>Xác nhận và tạo bản DOCX</button></div></form>{createdDocxPath && <div className="link-code"><strong>Đã tạo</strong><span>{createdDocxPath}</span></div>}</section><section className="panel"><div className="panel-head"><div><h2>Thao tác PDF</h2><p className="muted">Hỗ trợ merge, rotate và extract_pages. Tệp đầu vào phải nằm trong HR_AI/workspace; kết quả không ghi đè tệp cũ.</p></div></div><form className="modal" onSubmit={transformPdf}><label>Thao tác và tệp (JSON)<textarea value={pdfTransformJson} onChange={(e) => setPdfTransformJson(e.target.value)} rows={9} required /></label><p className="muted">Merge nhận nhiều tệp; rotate cần <code>rotation</code> 90/180/270; extract_pages cần mảng <code>pages</code> đánh số từ 1. Hệ thống lưu payload xác nhận đã mã hóa và chỉ thực thi đúng payload đó một lần.</p><div className="button-row"><button className="primary">Chuẩn bị và xác nhận PDF</button></div></form>{pdfTransformPath && <div className="link-code"><strong>Đã tạo</strong><span>{pdfTransformPath}</span></div>}</section></>}
+      {tab === "desktop" && <><section className="panel"><div className="panel-head"><div><h2>Điền mẫu DOCX</h2><p className="muted">Thay placeholder trên bản sao mới. Hệ thống không sửa mẫu nguồn và không tự soạn điều khoản hợp đồng.</p></div></div><form className="modal" onSubmit={fillDocxTemplate}><label>Đường dẫn mẫu DOCX trên máy HR<input value={docxTemplatePath} onChange={(e) => setDocxTemplatePath(e.target.value)} placeholder={`${sandboxRoot}/HR_AI/templates/contracts/mau.docx`} required /></label><label>Tên tệp kết quả<input value={docxOutputName} onChange={(e) => setDocxOutputName(e.target.value)} placeholder="HDLD_NV001_2027.docx" required /></label><label>Giá trị placeholder (JSON)<textarea value={docxReplacements} onChange={(e) => setDocxReplacements(e.target.value)} rows={10} required /></label><p className="muted">Dùng khóa như <code>full_name</code> cho placeholder <code>{"{{full_name}}"}</code>. Placeholder chưa được điền sẽ làm thao tác thất bại. Kết quả được lưu trong <code>{`${sandboxRoot}/HR_AI/contracts/`}</code>.</p><div className="button-row"><button className="primary" disabled={!docxTemplatePath || !docxOutputName}>Xác nhận và tạo bản DOCX</button></div></form>{createdDocxPath && <div className="link-code"><strong>Đã tạo</strong><span>{createdDocxPath}</span></div>}</section><section className="panel"><div className="panel-head"><div><h2>Thao tác PDF</h2><p className="muted">Hỗ trợ merge, rotate và extract_pages. Tệp đầu vào phải nằm trong HR_AI/workspace; kết quả không ghi đè tệp cũ.</p></div></div><form className="modal" onSubmit={transformPdf}><label>Thao tác và tệp (JSON)<textarea value={pdfTransformJson} onChange={(e) => setPdfTransformJson(e.target.value)} rows={9} required /></label><p className="muted">Merge nhận nhiều tệp; rotate cần <code>rotation</code> 90/180/270; extract_pages cần mảng <code>pages</code> đánh số từ 1. Hệ thống lưu payload xác nhận đã mã hóa và chỉ thực thi đúng payload đó một lần.</p><div className="button-row"><button className="primary">Chuẩn bị và xác nhận PDF</button></div></form>{pdfTransformPath && <div className="link-code"><strong>Đã tạo</strong><span>{pdfTransformPath}</span></div>}</section></>}
       {tab === "departments" && <section className="panel"><div className="panel-head"><div><h2>Cơ cấu phòng ban</h2><p className="muted">Danh mục phòng ban dùng trong hồ sơ nhân viên</p></div></div>{canWriteEmployees && <form className="inline-form" onSubmit={addDepartment}><input placeholder="Tên phòng ban mới" value={newDepartment} onChange={(e) => setNewDepartment(e.target.value)} required /><button className="primary">Thêm phòng ban</button></form>}<div className="department-list">{departments.map((d) => <div key={d.id}><span className="department-icon">▦</span><strong>{d.name}</strong><code>{d.id}</code></div>)}{!departments.length && <p className="empty">Chưa có phòng ban.</p>}</div></section>}
     </main>
     {showEmployeeForm && <div className="modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) setShowEmployeeForm(false); }}>

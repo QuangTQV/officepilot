@@ -72,6 +72,23 @@ Không để handler tự quyết định quyền. ToolRunner chịu trách nhi�
 - Thông báo cho người dùng bằng tiếng Việt, ngắn gọn; không gửi stack trace, prompt hệ thống, token hoặc đường dẫn nội bộ không cần thiết.
 - Không commit `.env`, API key, token Telegram/Google, khóa mã hóa, dữ liệu nhân sự thật hoặc output chứa thông tin nhạy cảm.
 
+## Quy ước Git (GitHub Flow + Conventional Commits)
+
+Mọi feature, bản sửa lỗi hoặc phase đều theo GitHub Flow trên nhánh `main` duy nhất:
+
+1. **Luôn tạo nhánh mới từ `origin/main` mới nhất.** Không commit trực tiếp lên `main`, không tiếp tục commit lên nhánh đã merge vào `main` (xóa nhánh cũ sau khi PR đã merge).
+   - Chạy `git fetch origin` và kiểm tra `git branch -vv` trước khi bắt đầu việc mới.
+   - Đặt tên nhánh dạng `<type>/<short-kebab-topic>`, với `<type>` là `feat`, `fix`, `chore`, `refactor`, `docs`. Ví dụ: `feat/phase0-local-llm-sandbox`, `feat/phase1-hr-schema-0017`, `fix/snowflake-str-serialization`.
+2. **Conventional Commits theo từng đơn vị kiểm chứng được.** Mỗi commit nhỏ, tập trung một mục tiêu và xanh kiểm tra:
+   - Định dạng: `<type>(<scope>): <tóm tắt ngắn ở thể mệnh lệnh>` (ví dụ `feat(desktop-agent): make sandbox root configurable via YAML, env, and UI`, `fix(security): lock desktop root and disable Chrome CDP tools`).
+   - Không commit `.env`, bí mật, hoặc dữ liệu HR thật.
+3. **Chạy đủ kiểm tra CI trước khi commit và push.** Khớp `.github/workflows/ci.yml`:
+   - `.venv/bin/pytest -q`
+   - `.venv/bin/ruff check .`
+   - `.venv/bin/python scripts/check_provider_boundaries.py`
+   - `.venv/bin/alembic upgrade head --sql`
+4. **Push nhánh lên `origin` và mở PR vào `main`.** Chạy `git push -u origin <branch>`. Không force-push lên `main` hoặc nhánh dùng chung.
+
 ## Lộ trình tham chiếu
 
 | Milestone | Phạm vi chính |

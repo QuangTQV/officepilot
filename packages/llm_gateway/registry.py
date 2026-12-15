@@ -118,7 +118,10 @@ class LLMGateway:
                         )
                     }
             else:
-                base_url = config["base_url"]
+                base_url_env = config.get("base_url_env")
+                base_url = (
+                    (os.getenv(base_url_env, "") if base_url_env else "") or config["base_url"]
+                )
                 query_params = config.get("query_params", {})
             return OpenAICompatProvider(
                 base_url=base_url,

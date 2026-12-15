@@ -110,3 +110,36 @@ def test_gpt5_azure_payload_omits_unsupported_temperature() -> None:
 
     assert "temperature" not in reasoning_provider._payload(request)
     assert ordinary_provider._payload(request)["temperature"] == 0.0
+
+
+def test_default_llm_yaml_targets_local_mac_server(monkeypatch: pytest.MonkeyPatch) -> None:
+    from apps.core.app.config import Settings
+
+    for name in (
+        "LOCAL_LLM_BASE_URL",
+        "LOCAL_LLM_MODEL",
+        "LOCAL_LLM_API_KEY",
+        "MAX_CONCURRENT_JOBS",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+    gateway = LLMGateway("config/llm.yaml", sensitive_data_local_only=True)
+    profiles = gateway._load()
+    for profile_name in ("agent_main", "extraction"):
+        cfg = profiles[profile_name]
+        assert cfg["data_policy"] == "local_only"
+        provider = gateway._provider(cfg)
+        assert isinstance(provider, OpenAICompatProvider)
+        assert provider.base_url == "http://100.127.77.5:8080/v1"
+        assert provider.model == "qwen-sea-lion-v5-9b"
+        assert provider.context_tokens == 65536
+        assert provider._headers() == {}
+
+    monkeypatch.setenv("LOCAL_LLM_BASE_URL", "http://127.0.0.1:18080/v1")
+    monkeypatch.setenv("LOCAL_LLM_API_KEY", "local-secret")
+    overridden = gateway._provider(profiles["agent_main"])
+    assert isinstance(overridden, OpenAICompatProvider)
+    assert overridden.base_url == "http://127.0.0.1:18080/v1"
+    assert overridden._headers() == {"Authorization": "Bearer local-secret"}
+
+    assert Settings(_env_file=None).max_concurrent_jobs == 1

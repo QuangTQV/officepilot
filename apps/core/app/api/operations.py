@@ -2,12 +2,14 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from apps.core.app.api.dependencies import get_current_user, require_permission
+from apps.core.app.config import get_settings
 from apps.core.app.db import get_db
 from apps.core.app.models.audit import AuditLog
 from apps.core.app.models.hr import User
@@ -15,6 +17,7 @@ from apps.core.app.models.operations import BackupRun, ComponentHeartbeat, Incid
 from apps.core.app.security.internal import internal_token_matches
 from apps.core.app.services.audit import append_audit
 from apps.core.app.services.incident_alerts import notify_incident
+from apps.desktop_agent.config import load_sandbox_root_str, validate_sandbox_root
 
 router = APIRouter(tags=["operations"])
 HEARTBEAT_STALE_AFTER = timedelta(minutes=2)
@@ -24,6 +27,7 @@ SETTING_KEYS = {
     "backup_schedule",
     "backup_retention",
     "desktop_enabled",
+    "desktop_agent_root",
 }
 
 
@@ -229,6 +233,36 @@ async def list_audit_logs(
     ]
 
 
+async def _push_desktop_sandbox_root(path: str) -> bool:
+    settings = get_settings()
+    token = settings.desktop_agent_token.get_secret_value()
+    if not token:
+        return False
+    try:
+        async with httpx.AsyncClient(timeout=5) as client:
+            response = await client.put(
+                f"{settings.desktop_agent_url.rstrip('/')}/config/sandbox-root",
+                headers={"X-Internal-Token": token},
+                json={"path": path, "persist": True},
+            )
+        return response.is_success
+    except httpx.HTTPError:
+        return False
+
+
+@router.get("/internal/desktop-config")
+async def get_internal_desktop_config(
+    x_internal_token: str | None = Header(default=None),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, str]:
+    if not internal_token_matches(x_internal_token):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Gateway không được xác thực")
+    row = await session.get(SystemSetting, "desktop_agent_root")
+    if row is not None and isinstance(row.value, dict) and isinstance(row.value.get("path"), str):
+        return {"desktop_agent_root": row.value["path"], "source": "database"}
+    return {"desktop_agent_root": load_sandbox_root_str(), "source": "default"}
+
+
 @router.get("/settings")
 async def get_system_settings(
     session: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)
@@ -240,6 +274,11 @@ async def get_system_settings(
         ).all()
     )
     values = {row.key: row.value for row in rows}
+    stored_root = values.get("desktop_agent_root")
+    if isinstance(stored_root, dict) and isinstance(stored_root.get("path"), str):
+        values["desktop_agent_root"] = {"path": stored_root["path"], "source": "database"}
+    else:
+        values["desktop_agent_root"] = {"path": load_sandbox_root_str(), "source": "default"}
     await session.commit()
     return values
 
@@ -254,29 +293,46 @@ async def update_system_setting(
     await require_permission(session, user, "system.backup.manage")
     if key not in SETTING_KEYS:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Không tìm thấy cài đặt")
+    effective_value = dict(payload.value)
+    if key == "max_concurrent_jobs":
+        value = effective_value.get("value")
+        if not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= 20:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Giới hạn phải từ 1 đến 20")
+    if key == "desktop_agent_root":
+        raw_path = effective_value.get("path")
+        if not isinstance(raw_path, str):
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT, "Thiếu đường dẫn 'path' cho thư mục sandbox."
+            )
+        try:
+            normalized = validate_sandbox_root(raw_path)
+        except ValueError as exc:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+        effective_value = {"path": normalized}
     row = await session.get(SystemSetting, key)
     before = row.value if row else None
     if row is None:
-        row = SystemSetting(key=key, value=payload.value, updated_by=user.id)
+        row = SystemSetting(key=key, value=effective_value, updated_by=user.id)
         session.add(row)
     else:
-        row.value = payload.value
+        row.value = effective_value
         row.updated_by = user.id
-    if key == "max_concurrent_jobs":
-        value = payload.value.get("value")
-        if not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= 20:
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Giới hạn phải từ 1 đến 20")
     await append_audit(
         session,
         actor_user_id=user.id,
         action="system_setting_changed",
         object_type="system_setting",
         object_id=key,
-        metadata={"before": before, "after": payload.value},
+        metadata={"before": before, "after": effective_value},
         ip_or_channel="dashboard",
     )
     await session.commit()
-    return {"key": key, "value": row.value}
+    response: dict[str, Any] = {"key": key, "value": row.value}
+    if key == "desktop_agent_root":
+        response["applied_to_desktop_agent"] = await _push_desktop_sandbox_root(
+            effective_value["path"]
+        )
+    return response
 
 
 @router.get("/backups")
