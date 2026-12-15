@@ -3,7 +3,13 @@ import pytest
 from packages.llm_gateway.providers.fake import FakeProvider
 from packages.llm_gateway.providers.openai_compat import OpenAICompatProvider
 from packages.llm_gateway.registry import LLMGateway
-from packages.llm_gateway.types import Block, ChatRequest, ChatResponse, ProviderUnavailable
+from packages.llm_gateway.types import (
+    Block,
+    ChatRequest,
+    ChatResponse,
+    Message,
+    ProviderUnavailable,
+)
 
 
 @pytest.mark.asyncio
@@ -37,6 +43,59 @@ async def test_sensitive_request_routes_to_local_profile(tmp_path) -> None:
     gateway = LLMGateway(str(config), sensitive_data_local_only=True)
     result = await gateway.chat("cloud", ChatRequest(messages=[], sensitivity="high"))
     assert result.model == "local"
+
+
+@pytest.mark.asyncio
+async def test_vision_image_request_requires_local_profile_even_if_policy_setting_disabled(
+    tmp_path,
+) -> None:
+    config = tmp_path / "llm.yaml"
+    config.write_text(
+        "profiles:\n  cloud:\n    provider: fake\n    data_policy: allow_cloud\n"
+        "  local:\n    provider: fake\n    model: local-vision\n    data_policy: local_only\n",
+        encoding="utf-8",
+    )
+    gateway = LLMGateway(str(config), sensitive_data_local_only=False)
+
+    result = await gateway.chat("cloud", ChatRequest(messages=[], require_local=True))
+
+    assert result.model == "local-vision"
+
+
+@pytest.mark.asyncio
+async def test_vision_image_request_does_not_use_cloud_without_local_profile(tmp_path) -> None:
+    config = tmp_path / "llm.yaml"
+    config.write_text(
+        "profiles:\n  cloud:\n    provider: fake\n    data_policy: allow_cloud\n",
+        encoding="utf-8",
+    )
+    gateway = LLMGateway(str(config), sensitive_data_local_only=False)
+
+    with pytest.raises(ProviderUnavailable):
+        await gateway.chat("cloud", ChatRequest(messages=[], require_local=True))
+
+
+def test_openai_compat_keeps_image_from_tool_result_as_local_user_content() -> None:
+    provider = OpenAICompatProvider(base_url="http://localhost/v1", model="vision")
+    image = b"example-png-bytes"
+    request = ChatRequest(
+        messages=[
+            Message(
+                "user",
+                [
+                    Block("tool_result", text='{"browser_guide":true}', tool_use_id="call-1"),
+                    Block("image", data=image),
+                ],
+            )
+        ]
+    )
+
+    messages = provider._messages(request)
+
+    assert messages[0]["role"] == "tool"
+    assert messages[0]["tool_call_id"] == "call-1"
+    assert messages[1]["role"] == "user"
+    assert messages[1]["content"][0]["type"] == "image_url"
 
 
 def test_azure_v1_responses_endpoint_is_normalized_for_chat_and_embeddings(

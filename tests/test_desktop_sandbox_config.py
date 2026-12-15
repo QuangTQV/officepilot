@@ -13,7 +13,9 @@ from apps.core.app.models.operations import SystemSetting
 from apps.desktop_agent import service
 from apps.desktop_agent.config import (
     DEFAULT_DESKTOP_AGENT_ROOT,
+    load_desktop_enabled,
     load_sandbox_root_str,
+    save_desktop_enabled,
     save_sandbox_root,
     validate_sandbox_root,
 )
@@ -70,6 +72,20 @@ def test_load_sandbox_root_precedence_env_over_yaml_over_default(
 
     monkeypatch.setenv("DESKTOP_AGENT_ROOT", "E:\\EnvBox\\HR")
     assert load_sandbox_root_str(cfg) == "E:/EnvBox/HR"
+
+
+def test_desktop_enabled_setting_persists_without_overwriting_other_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("DESKTOP_AGENT_ROOT", raising=False)
+    cfg = tmp_path / "desktop_agent.yaml"
+    save_sandbox_root("/tmp/hr-box", cfg)
+
+    assert load_desktop_enabled(cfg) is True
+    save_desktop_enabled(False, cfg)
+
+    assert load_desktop_enabled(cfg) is False
+    assert load_sandbox_root_str(cfg) == "/tmp/hr-box"
 
 
 @pytest.mark.asyncio

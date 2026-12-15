@@ -80,6 +80,30 @@ type MCPToolRecord = { id: string; local_name: string; remote_name: string; desc
 type ContractTemplateRecord = { id: string; name: string; contract_type: string; version: number; placeholders: string[]; is_active: boolean };
 type ContractRecord = { id: string; employee_id: string; employee_name: string; contract_no: string; contract_type: string; start_date: string; end_date: string | null; status: string; has_file: boolean };
 type ContractDraftInfo = { draft_id: string; confirmation_hash: string; employee: string; contract_no: string; contract_type: string; start_date: string; end_date: string | null; expires_at: string; confirmation_required: boolean; preview_text: string };
+type LeaveAutoApprovalConfig = { enabled: boolean; max_days: number; source: "database" | "environment" | "default" };
+type GmailWatcherConfig = { query: string; mailbox: string; poll_seconds: number; source: string };
+type LeaveCalendar = { working_days: number[]; holidays: string[]; source: string };
+type BrowserPolicy = { domains: string[]; actions: Array<"read" | "fill" | "select" | "click" | "press" | "submit">; source: string };
+type BrowserDomainGuide = { domain: string; instructions: string; has_image: boolean; image_sha256: string | null; image_bytes: number | null; created_at: string; updated_at: string };
+type ConfigurableTool = { name: string; description: string; permission: string; reference_count: number };
+type ToolReference = { id: string; tool_name: string; title: string; source_name: string; sha256: string; created_at: string };
+type AdminOverview = {
+  toolCount: number;
+  referenceCount: number;
+  leaveAutomationEnabled: boolean;
+  mcpServerCount: number;
+  mcpEnabledCount: number;
+  componentCount: number;
+  unavailableCount: number;
+};
+type LLMProfile = {
+  name: string; provider: "openai_compat" | "anthropic"; model: string; base_url: string;
+  data_policy: "local_only" | "allow_cloud"; context_tokens: number; temperature: number;
+  max_tokens: number; timeout_s: number; fallback: string[]; api_key_header: string; api_key_prefix: string; api_key_configured: boolean;
+  api_key_env: string | null; api_key_source: "database" | "environment" | "missing"; source: "database" | "file";
+};
+type LLMProfileDraft = Omit<LLMProfile, "name" | "api_key_configured" | "api_key_source" | "source"> & { api_key: string; clear_api_key: boolean };
+type EmbeddingProfile = { provider: "sentence_transformers" | "azure_openai"; model: string; endpoint: string | null; deployment: string | null; dimensions: number; batch_size: number; timeout_s: number; data_policy: "local_only" | "allow_cloud"; api_key_env: string | null; api_key_configured: boolean; api_key_source: string; source: string };
 
 const emptyEmployee = {
   employee_code: "", full_name: "", dob: "", gender: "", work_email: "",
@@ -175,6 +199,37 @@ export default function App() {
   const [contractDraft, setContractDraft] = useState<ContractDraftInfo | null>(null);
   const [printers, setPrinters] = useState<string[]>([]);
   const [selectedPrinter, setSelectedPrinter] = useState("");
+  const [leaveAutoApproval, setLeaveAutoApproval] = useState<LeaveAutoApprovalConfig>({ enabled: false, max_days: 0, source: "default" });
+  const [configurableTools, setConfigurableTools] = useState<ConfigurableTool[]>([]);
+  const [toolReferences, setToolReferences] = useState<ToolReference[]>([]);
+  const [referenceToolName, setReferenceToolName] = useState("");
+  const [referenceFile, setReferenceFile] = useState<File | null>(null);
+  const [savingLeaveAutoApproval, setSavingLeaveAutoApproval] = useState(false);
+  const [uploadingToolReference, setUploadingToolReference] = useState(false);
+  const [adminOverview, setAdminOverview] = useState<AdminOverview | null>(null);
+  const [backupSchedule, setBackupSchedule] = useState({ weekday: 6, hour: 2, minute: 0 });
+  const [backupRetention, setBackupRetention] = useState(8);
+  const [maxConcurrentJobs, setMaxConcurrentJobs] = useState(1);
+  const [llmProfiles, setLlmProfiles] = useState<LLMProfile[]>([]);
+  const [selectedLLMProfile, setSelectedLLMProfile] = useState("agent_main");
+  const [llmProfileDraft, setLLMProfileDraft] = useState<LLMProfileDraft | null>(null);
+  const [savingLLMProfile, setSavingLLMProfile] = useState(false);
+  const [testingLLMProfile, setTestingLLMProfile] = useState(false);
+  const [llmTestResult, setLLMTestResult] = useState<{ healthy: boolean; detail?: string; model?: string } | null>(null);
+  const [agentPrompt, setAgentPrompt] = useState("");
+  const [agentPromptSource, setAgentPromptSource] = useState("built_in");
+  const [gmailConfig, setGmailConfig] = useState<GmailWatcherConfig>({ query: "label:HR-AI is:unread", mailbox: "me", poll_seconds: 120, source: "environment" });
+  const [leaveCalendar, setLeaveCalendar] = useState<LeaveCalendar>({ working_days: [0,1,2,3,4], holidays: [], source: "environment" });
+  const [embeddingProfile, setEmbeddingProfile] = useState<EmbeddingProfile | null>(null);
+  const [embeddingKey, setEmbeddingKey] = useState("");
+  const [browserPolicy, setBrowserPolicy] = useState<BrowserPolicy>({ domains: [], actions: ["read"], source: "environment" });
+  const [browserDomainsInput, setBrowserDomainsInput] = useState("");
+  const [browserGuides, setBrowserGuides] = useState<BrowserDomainGuide[]>([]);
+  const [browserGuideDomain, setBrowserGuideDomain] = useState("");
+  const [browserGuideInstructions, setBrowserGuideInstructions] = useState("");
+  const [browserGuideImage, setBrowserGuideImage] = useState<File | null>(null);
+  const [savingBrowserGuide, setSavingBrowserGuide] = useState(false);
+  const [desktopEnabled, setDesktopEnabled] = useState(true);
 
   const api = useCallback(async <T,>(path: string, init: RequestInit = {}): Promise<T> => {
     const headers = new Headers(init.headers);
@@ -266,16 +321,26 @@ export default function App() {
       api<ComponentState[]>("/system/components"),
       api<IncidentRecord[]>("/incidents"),
       api<BackupRecord[]>("/backups"),
-      api<Record<string, { path?: string; source?: "default" | "database" }>>("/settings"),
+      api<Record<string, { path?: string; source?: string; weekday?: number; hour?: number; minute?: number; value?: number }>>("/settings"),
     ]).then(([componentRows, incidentRows, backupRows, settingsMap]) => {
       setComponents(componentRows); setIncidents(incidentRows); setBackups(backupRows);
       const configured = settingsMap.desktop_agent_root;
+      if (settingsMap.backup_schedule) setBackupSchedule({ weekday: settingsMap.backup_schedule.weekday ?? 6, hour: settingsMap.backup_schedule.hour ?? 2, minute: settingsMap.backup_schedule.minute ?? 0 });
+      if (settingsMap.backup_retention?.value) setBackupRetention(settingsMap.backup_retention.value);
+      if (settingsMap.max_concurrent_jobs?.value) setMaxConcurrentJobs(settingsMap.max_concurrent_jobs.value);
       if (configured?.path) {
         setSandboxRoot(configured.path);
         setSandboxRootInput(configured.path);
         setSandboxRootSource(configured.source === "database" ? "database" : "default");
       }
     }).catch((cause: unknown) => setError(message(cause)));
+  }, [api, tab, user]);
+
+  useEffect(() => {
+    if (!user || user.role !== "superadmin" || tab !== "operations") return;
+    Promise.all([api<BrowserPolicy>("/desktop/config/browser-policy"), api<{ enabled: boolean }>("/desktop/config/enabled"), api<BrowserDomainGuide[]>("/tool-config/browser-guides")])
+      .then(([policy, enabled, guides]) => { setBrowserPolicy(policy); setBrowserDomainsInput(policy.domains.join(", ")); setDesktopEnabled(enabled.enabled); setBrowserGuides(guides); })
+      .catch((cause: unknown) => setError(message(cause)));
   }, [api, tab, user]);
 
   useEffect(() => {
@@ -298,6 +363,70 @@ export default function App() {
       .then(([servers, tools]) => { setMcpServers(servers); setMcpTools(tools); })
       .catch((cause: unknown) => setError(message(cause)));
   }, [api, tab, user]);
+
+  useEffect(() => {
+    if (!user || user.role !== "superadmin" || tab !== "tool_config") return;
+    Promise.all([
+      api<LeaveAutoApprovalConfig>("/tool-config/leave-auto-approval"),
+      api<GmailWatcherConfig>("/tool-config/gmail"),
+      api<LeaveCalendar>("/tool-config/leave-calendar"),
+      api<ConfigurableTool[]>("/tool-config/tools"),
+      api<ToolReference[]>("/tool-config/references"),
+    ])
+      .then(([leaveConfig, gmail, calendar, tools, references]) => {
+        setLeaveAutoApproval(leaveConfig);
+        setGmailConfig(gmail);
+        setLeaveCalendar(calendar);
+        setConfigurableTools(tools);
+        setToolReferences(references);
+        setReferenceToolName((current) => current || tools[0]?.name || "");
+      })
+      .catch((cause: unknown) => setError(message(cause)));
+  }, [api, tab, user]);
+
+  useEffect(() => {
+    if (!user || user.role !== "superadmin" || tab !== "admin") return;
+    Promise.all([
+      api<ConfigurableTool[]>("/tool-config/tools"),
+      api<LeaveAutoApprovalConfig>("/tool-config/leave-auto-approval"),
+      api<MCPServerRecord[]>("/mcp/servers"),
+      api<ComponentState[]>("/system/components"),
+      api<LLMProfile[]>("/llm-config/profiles"),
+    ])
+      .then(([tools, leaveConfig, servers, components, profiles]) => {
+        setLlmProfiles(profiles);
+        setAdminOverview({
+        toolCount: tools.length,
+        referenceCount: tools.reduce((total, tool) => total + tool.reference_count, 0),
+        leaveAutomationEnabled: leaveConfig.enabled,
+        mcpServerCount: servers.length,
+        mcpEnabledCount: servers.filter((server) => server.enabled).length,
+        componentCount: components.length,
+        unavailableCount: components.filter((component) => component.status === "unavailable").length,
+        });
+      })
+      .catch((cause: unknown) => setError(message(cause)));
+  }, [api, tab, user]);
+
+  useEffect(() => {
+    if (!user || user.role !== "superadmin" || tab !== "llm_config") return;
+    Promise.all([api<LLMProfile[]>("/llm-config/profiles"), api<{content:string;source:string}>("/llm-config/agent-prompt"), api<EmbeddingProfile>("/llm-config/embedding")])
+      .then(([profiles, prompt, embedding]) => { setLlmProfiles(profiles); setSelectedLLMProfile((current) => profiles.some((profile) => profile.name === current) ? current : profiles[0]?.name ?? ""); setAgentPrompt(prompt.content); setAgentPromptSource(prompt.source); setEmbeddingProfile(embedding); })
+      .catch((cause: unknown) => setError(message(cause)));
+  }, [api, tab, user]);
+
+  useEffect(() => {
+    const profile = llmProfiles.find((item) => item.name === selectedLLMProfile);
+    if (!profile) return;
+    setLLMProfileDraft({
+      provider: profile.provider, model: profile.model, base_url: profile.base_url,
+      data_policy: profile.data_policy, context_tokens: profile.context_tokens,
+      temperature: profile.temperature, max_tokens: profile.max_tokens, timeout_s: profile.timeout_s,
+      fallback: profile.fallback, api_key: "", clear_api_key: false,
+      api_key_env: profile.api_key_env ?? "",
+      api_key_header: profile.api_key_header, api_key_prefix: profile.api_key_prefix,
+    });
+  }, [llmProfiles, selectedLLMProfile]);
 
   useEffect(() => {
     if (!user || tab !== "contracts") return;
@@ -806,6 +935,225 @@ export default function App() {
     }
   }
 
+  async function saveOperationsConfig(event: FormEvent) {
+    event.preventDefault();
+    try {
+      await Promise.all([
+        api("/settings/backup_schedule", { method: "PUT", body: JSON.stringify({ value: backupSchedule }) }),
+        api("/settings/backup_retention", { method: "PUT", body: JSON.stringify({ value: backupRetention }) }),
+        api("/settings/max_concurrent_jobs", { method: "PUT", body: JSON.stringify({ value: maxConcurrentJobs }) }),
+      ]);
+      setNotice("Đã lưu lịch sao lưu, lưu giữ và giới hạn job; cấu hình áp dụng ở worker.");
+    } catch (cause) { setError(message(cause)); }
+  }
+
+  async function saveBrowserPolicy(event: FormEvent) {
+    event.preventDefault();
+    const domains = browserDomainsInput.split(",").map((value) => value.trim().toLowerCase()).filter(Boolean);
+    try {
+      const saved = await api<BrowserPolicy>("/desktop/config/browser-policy", {
+        method: "PUT", body: JSON.stringify({ domains, actions: browserPolicy.actions }),
+      });
+      setBrowserPolicy(saved);
+      setBrowserDomainsInput(saved.domains.join(", "));
+      setNotice("Đã lưu whitelist và hành động trình duyệt trên Desktop Agent.");
+    } catch (cause) { setError(message(cause)); }
+  }
+
+  async function saveBrowserGuide(event: FormEvent) {
+    event.preventDefault();
+    const domain = browserGuideDomain.trim().toLowerCase().replace(/\.$/, "");
+    const existing = browserGuides.find((guide) => guide.domain === domain);
+    setSavingBrowserGuide(true);
+    try {
+      const saved = await api<BrowserDomainGuide>(existing
+        ? `/tool-config/browser-guides/${encodeURIComponent(domain)}`
+        : "/tool-config/browser-guides", {
+          method: existing ? "PUT" : "POST",
+          body: JSON.stringify(existing
+            ? { instructions: browserGuideInstructions }
+            : { domain, instructions: browserGuideInstructions }),
+        });
+      if (browserGuideImage) {
+        const form = new FormData();
+        form.append("file", browserGuideImage);
+        await api<BrowserDomainGuide>(`/tool-config/browser-guides/${encodeURIComponent(domain)}/image`, { method: "PUT", body: form });
+      }
+      const guides = await api<BrowserDomainGuide[]>("/tool-config/browser-guides");
+      setBrowserGuides(guides);
+      setBrowserGuideDomain(""); setBrowserGuideInstructions(""); setBrowserGuideImage(null);
+      setNotice(`Đã lưu hướng dẫn cho ${saved.domain}. Ảnh tham khảo chỉ được gửi đến profile LLM local-only.`);
+    } catch (cause) { setError(message(cause)); }
+    finally { setSavingBrowserGuide(false); }
+  }
+
+  function editBrowserGuide(guide: BrowserDomainGuide) {
+    setBrowserGuideDomain(guide.domain);
+    setBrowserGuideInstructions(guide.instructions);
+    setBrowserGuideImage(null);
+  }
+
+  async function deleteBrowserGuide(domain: string) {
+    if (!window.confirm(`Xóa hướng dẫn và ảnh tham khảo của ${domain}?`)) return;
+    try {
+      await api(`/tool-config/browser-guides/${encodeURIComponent(domain)}`, { method: "DELETE" });
+      setBrowserGuides(await api<BrowserDomainGuide[]>("/tool-config/browser-guides"));
+      if (browserGuideDomain === domain) { setBrowserGuideDomain(""); setBrowserGuideInstructions(""); setBrowserGuideImage(null); }
+      setNotice(`Đã xóa hướng dẫn cho ${domain}.`);
+    } catch (cause) { setError(message(cause)); }
+  }
+
+  async function deleteBrowserGuideImage(domain: string) {
+    if (!window.confirm(`Xóa ảnh hướng dẫn của ${domain}?`)) return;
+    try {
+      await api(`/tool-config/browser-guides/${encodeURIComponent(domain)}/image`, { method: "DELETE" });
+      setBrowserGuides(await api<BrowserDomainGuide[]>("/tool-config/browser-guides"));
+      setNotice(`Đã xóa ảnh hướng dẫn của ${domain}.`);
+    } catch (cause) { setError(message(cause)); }
+  }
+
+  async function saveDesktopEnabled(event: FormEvent) {
+    event.preventDefault();
+    if (!desktopEnabled && !window.confirm("Tắt Desktop Agent? Các thao tác file, Office, in và trình duyệt sẽ dừng cho đến khi được bật lại.")) { setDesktopEnabled(true); return; }
+    try {
+      const result = await api<{ enabled: boolean }>("/desktop/config/enabled", { method: "PUT", body: JSON.stringify({ enabled: desktopEnabled }) });
+      setDesktopEnabled(result.enabled);
+      setNotice(result.enabled ? "Đã bật Desktop Agent." : "Đã tắt Desktop Agent; cấu hình được lưu trên máy HR và giữ nguyên sau khi khởi động lại.");
+    } catch (cause) { setError(message(cause)); }
+  }
+
+  async function saveLLMProfile(event: FormEvent) {
+    event.preventDefault();
+    if (!llmProfileDraft) return;
+    if (llmProfileDraft.data_policy === "allow_cloud" && !window.confirm(
+      "Profile này có thể gửi nội dung tới dịch vụ đám mây. Xác nhận rằng nhà cung cấp được phép xử lý loại dữ liệu gắn với profile này?",
+    )) return;
+    setSavingLLMProfile(true);
+    try {
+      await api(`/llm-config/profiles/${selectedLLMProfile}`, {
+        method: "PUT", body: JSON.stringify({
+          ...llmProfileDraft,
+          fallback: llmProfileDraft.fallback.filter(Boolean),
+          api_key: llmProfileDraft.api_key || null,
+          api_key_env: llmProfileDraft.api_key_env || null,
+        }),
+      });
+      const profiles = await api<LLMProfile[]>("/llm-config/profiles");
+      setLlmProfiles(profiles);
+      setLLMTestResult(null);
+      setNotice(`Đã lưu profile ${selectedLLMProfile}. Cấu hình áp dụng cho yêu cầu mới.`);
+    } catch (cause) { setError(message(cause)); }
+    finally { setSavingLLMProfile(false); }
+  }
+
+  async function testLLMProfile() {
+    setTestingLLMProfile(true);
+    setLLMTestResult(null);
+    try {
+      const result = await api<{ healthy: boolean; detail?: string; model?: string }>(`/llm-config/profiles/${selectedLLMProfile}/test`, { method: "POST" });
+      setLLMTestResult(result);
+    } catch (cause) { setError(message(cause)); }
+    finally { setTestingLLMProfile(false); }
+  }
+
+  async function saveAgentPrompt(event: FormEvent) {
+    event.preventDefault();
+    if (!window.confirm("Lưu system prompt mới? Prompt áp dụng cho các job mới; hãy giữ nguyên các quy tắc an toàn và phân quyền.")) return;
+    try {
+      await api("/llm-config/agent-prompt", { method: "PUT", body: JSON.stringify({ content: agentPrompt }) });
+      setAgentPromptSource("database");
+      setNotice("Đã lưu system prompt cho các job mới.");
+    } catch (cause) { setError(message(cause)); }
+  }
+
+  async function saveEmbeddingProfile(event: FormEvent) {
+    event.preventDefault();
+    if (!embeddingProfile) return;
+    if (embeddingProfile.data_policy === "allow_cloud" && !window.confirm("Embedding sẽ gửi văn bản tới nhà cung cấp đám mây. Xác nhận chính sách dữ liệu?")) return;
+    try {
+      await api("/llm-config/embedding", { method: "PUT", body: JSON.stringify({ ...embeddingProfile, api_key: embeddingKey || null }) });
+      setEmbeddingKey("");
+      setEmbeddingProfile(await api<EmbeddingProfile>("/llm-config/embedding"));
+      setNotice("Đã lưu cấu hình embedding; tác vụ mới sẽ dùng cấu hình này.");
+    } catch (cause) { setError(message(cause)); }
+  }
+
+  async function saveLeaveAutoApproval(event: FormEvent) {
+    event.preventDefault();
+    if (leaveAutoApproval.enabled && !window.confirm(
+      `Bật tự động ghi nhận yêu cầu nghỉ phép đủ điều kiện, tối đa ${leaveAutoApproval.max_days} ngày? Yêu cầu mơ hồ hoặc không đạt mọi kiểm tra vẫn chuyển HR xác minh.`,
+    )) return;
+    setSavingLeaveAutoApproval(true);
+    try {
+      const saved = await api<LeaveAutoApprovalConfig>("/tool-config/leave-auto-approval", {
+        method: "PUT",
+        body: JSON.stringify({ enabled: leaveAutoApproval.enabled, max_days: leaveAutoApproval.max_days }),
+      });
+      setLeaveAutoApproval(saved);
+      setNotice(saved.enabled ? "Đã bật tự động duyệt nghỉ phép theo các điều kiện bảo vệ." : "Đã tắt tự động duyệt nghỉ phép.");
+    } catch (cause) {
+      setError(message(cause));
+    } finally {
+      setSavingLeaveAutoApproval(false);
+    }
+  }
+
+  async function saveGmailConfig(event: FormEvent) {
+    event.preventDefault();
+    try {
+      setGmailConfig(await api<GmailWatcherConfig>("/tool-config/gmail", { method: "PUT", body: JSON.stringify({ query: gmailConfig.query, mailbox: gmailConfig.mailbox, poll_seconds: gmailConfig.poll_seconds }) }));
+      setNotice("Đã lưu cấu hình Gmail; watcher sẽ dùng cấu hình mới ở lần poll tiếp theo.");
+    } catch (cause) { setError(message(cause)); }
+  }
+
+  async function saveLeaveCalendar(event: FormEvent) {
+    event.preventDefault();
+    try {
+      const holidays = leaveCalendar.holidays.map((value) => value.trim()).filter(Boolean);
+      setLeaveCalendar(await api<LeaveCalendar>("/tool-config/leave-calendar", { method: "PUT", body: JSON.stringify({ working_days: leaveCalendar.working_days, holidays }) }));
+      setNotice("Đã lưu ngày làm việc và ngày lễ; các luồng nghỉ phép dùng cấu hình mới.");
+    } catch (cause) { setError(message(cause)); }
+  }
+
+  async function uploadToolReference(event: FormEvent) {
+    event.preventDefault();
+    if (!referenceFile || !referenceToolName) return;
+    if (!window.confirm(`Gắn “${referenceFile.name}” làm tài liệu tham chiếu cho tool ${referenceToolName}?`)) return;
+    setUploadingToolReference(true);
+    try {
+      const form = new FormData();
+      form.append("tool_name", referenceToolName);
+      form.append("file", referenceFile);
+      await api<ToolReference>("/tool-config/references", { method: "POST", body: form });
+      const [tools, references] = await Promise.all([
+        api<ConfigurableTool[]>("/tool-config/tools"),
+        api<ToolReference[]>("/tool-config/references"),
+      ]);
+      setConfigurableTools(tools);
+      setToolReferences(references);
+      setReferenceFile(null);
+      setNotice(`Đã gắn tài liệu tham chiếu cho ${referenceToolName}.`);
+    } catch (cause) {
+      setError(message(cause));
+    } finally {
+      setUploadingToolReference(false);
+    }
+  }
+
+  async function deleteToolReference(reference: ToolReference) {
+    if (!window.confirm(`Xóa tài liệu “${reference.title}” khỏi tool ${reference.tool_name}?`)) return;
+    try {
+      await api(`/tool-config/references/${reference.id}`, { method: "DELETE" });
+      const [tools, references] = await Promise.all([
+        api<ConfigurableTool[]>("/tool-config/tools"),
+        api<ToolReference[]>("/tool-config/references"),
+      ]);
+      setConfigurableTools(tools);
+      setToolReferences(references);
+      setNotice("Đã xóa tài liệu tham chiếu.");
+    } catch (cause) { setError(message(cause)); }
+  }
+
   async function setIncidentStatus(id: string, status: "acknowledged" | "resolved") {
     try {
       await api(`/incidents/${id}`, { method: "PATCH", body: JSON.stringify({ status }) });
@@ -948,8 +1296,7 @@ export default function App() {
       {user.role === "superadmin" && <button className={tab === "access" ? "nav active" : "nav"} onClick={() => setTab("access")}>⌘ <span>Vai trò & quyền</span></button>}
       <button className={tab === "departments" ? "nav active" : "nav"} onClick={() => setTab("departments")}>▦ <span>Phòng ban</span></button>
       {["superadmin", "hr"].includes(user.role ?? "") && <button className={tab === "imports" ? "nav active" : "nav"} onClick={() => setTab("imports")}>⇧ <span>Import hồ sơ</span></button>}
-      {user.role === "superadmin" && <button className={tab === "operations" ? "nav active" : "nav"} onClick={() => setTab("operations")}>◷ <span>Vận hành</span></button>}
-      {user.role === "superadmin" && <button className={tab === "mcp" ? "nav active" : "nav"} onClick={() => setTab("mcp")}>⌘ <span>MCP</span></button>}
+      {user.role === "superadmin" && <button className={tab === "admin" || tab === "tool_config" || tab === "llm_config" ? "nav active" : "nav"} onClick={() => setTab("admin")}>⚙ <span>Trung tâm quản trị</span></button>}
       {["superadmin", "hr", "ceo"].includes(user.role ?? "") && <button className={tab === "contracts" ? "nav active" : "nav"} onClick={() => setTab("contracts")}>▧ <span>Hợp đồng</span></button>}
       {["superadmin", "hr", "ceo"].includes(user.role ?? "") && <button className={tab === "desktop" ? "nav active" : "nav"} onClick={() => setTab("desktop")}>▣ <span>Tài liệu máy HR</span></button>}
       {["ceo", "deputy_director"].includes(user.role ?? "") && <button className={tab === "documents" ? "nav active" : "nav"} onClick={() => setTab("documents")}>▤ <span>Duyệt tài liệu</span></button>}
@@ -957,8 +1304,21 @@ export default function App() {
       <div className="sidebar-foot"><span className="avatar">{user.username.slice(0, 1).toUpperCase()}</span><div className="user-meta"><strong>{user.username}</strong><small>{user.role ?? "Quản trị"}</small></div><button className="icon-button" title="Đăng xuất" onClick={logout}>↗</button></div>
     </aside>
     <main className="main">
-      <header className="topbar"><div><p className="eyebrow">HR CORE / LOCAL DASHBOARD</p><h1>{tab === "employees" ? "Hồ sơ nhân viên" : tab === "access" ? "Vai trò & quyền" : tab === "documents" ? "Duyệt tài liệu" : tab === "verification" ? "Xác minh email" : tab === "desktop" ? "Tài liệu máy HR" : tab === "imports" ? "Import hồ sơ" : tab === "operations" ? "Vận hành hệ thống" : tab === "mcp" ? "Tích hợp MCP" : tab === "contracts" ? "Hợp đồng" : "Phòng ban"}</h1></div><div className="topbar-right"><span className="local-pill"><i /> Chạy cục bộ</span><span className="today">{new Intl.DateTimeFormat("vi-VN", { dateStyle: "medium" }).format(new Date())}</span></div></header>
+      <header className="topbar"><div><p className="eyebrow">HR CORE / LOCAL DASHBOARD</p><h1>{tab === "admin" ? "Trung tâm quản trị" : tab === "employees" ? "Hồ sơ nhân viên" : tab === "access" ? "Vai trò & quyền" : tab === "documents" ? "Duyệt tài liệu" : tab === "verification" ? "Xác minh email" : tab === "desktop" ? "Tài liệu máy HR" : tab === "imports" ? "Import hồ sơ" : tab === "operations" ? "Vận hành hệ thống" : tab === "llm_config" ? "AI & nhà cung cấp" : tab === "tool_config" ? "Tự động hóa & tài liệu tool" : tab === "mcp" ? "Tích hợp MCP" : tab === "contracts" ? "Hợp đồng" : "Phòng ban"}</h1></div><div className="topbar-right"><span className="local-pill"><i /> Chạy cục bộ</span><span className="today">{new Intl.DateTimeFormat("vi-VN", { dateStyle: "medium" }).format(new Date())}</span></div></header>
       {(error || notice) && <div className={error ? "flash error" : "flash success"}>{error || notice}<button onClick={() => { setError(""); setNotice(""); }}>×</button></div>}
+      {tab === "admin" && <>
+        <section className="admin-welcome"><div><p className="eyebrow">SUPERADMIN</p><h2>Quản lý cấu hình và kết nối</h2><p className="muted">Các khu vực được nhóm theo mục đích; trang này tóm tắt trạng thái để admin biết nơi cần cấu hình hoặc xử lý tiếp.</p></div></section>
+        <section className="admin-grid">
+          <button className="admin-card" onClick={() => setTab("access")}><span className="admin-card-icon">♙</span><strong>Tài khoản & quyền</strong><p>Tạo tài khoản Dashboard, gán vai trò, phạm vi và ma trận quyền.</p><span className="admin-card-link">Mở quản lý quyền →</span></button>
+          <button className="admin-card" onClick={() => setTab("llm_config")}><span className="admin-card-icon">✦</span><strong>AI & nhà cung cấp</strong><p>Chọn provider và model theo từng profile, chỉnh endpoint, giới hạn và chính sách dữ liệu.</p><small>{llmProfiles.length ? `${llmProfiles.length} profile chat · ${llmProfiles.filter((profile) => profile.data_policy === "local_only").length} profile local-only` : "Đang tải trạng thái profile…"}</small><span className="admin-card-link">Cấu hình provider & profile →</span></button>
+          <button className="admin-card" onClick={() => setTab("tool_config")}><span className="admin-card-icon">⚙</span><strong>Tự động hóa & tri thức tool</strong><p>Cấu hình tự duyệt nghỉ phép theo điều kiện; gắn tài liệu tham chiếu cho từng tool.</p><small>{adminOverview ? `${adminOverview.toolCount} tool · ${adminOverview.referenceCount} tài liệu · Tự duyệt nghỉ ${adminOverview.leaveAutomationEnabled ? "đang bật" : "đang tắt"}` : "Đang tải trạng thái cấu hình…"}</small><span className="admin-card-link">Mở tự động hóa & tài liệu →</span></button>
+          <button className="admin-card" onClick={() => setTab("mcp")}><span className="admin-card-icon">⌘</span><strong>Tích hợp MCP</strong><p>Khai báo server, khám phá tool và duyệt riêng từng tool trước khi bật.</p><small>{adminOverview ? `${adminOverview.mcpEnabledCount}/${adminOverview.mcpServerCount} server đang bật` : "Đang tải trạng thái kết nối…"}</small><span className="admin-card-link">Mở cấu hình MCP →</span></button>
+          <button className="admin-card" onClick={() => setTab("operations")}><span className="admin-card-icon">◷</span><strong>Vận hành, máy HR & sao lưu</strong><p>Theo dõi dịch vụ, sửa thư mục sandbox, xem sự cố và lịch sử sao lưu.</p><small>{adminOverview ? `${adminOverview.componentCount} thành phần · ${adminOverview.unavailableCount} không khả dụng` : "Đang tải tình trạng dịch vụ…"}</small><span className="admin-card-link">Mở vận hành hệ thống →</span></button>
+          <button className="admin-card" onClick={() => setTab("desktop")}><span className="admin-card-icon">▣</span><strong>Tài liệu & công cụ máy HR</strong><p>Thực hiện thao tác Office/PDF trên máy HR trong giới hạn thư mục sandbox.</p><span className="admin-card-link">Mở công cụ máy HR →</span></button>
+          <button className="admin-card" onClick={() => setTab("contracts")}><span className="admin-card-icon">▧</span><strong>Mẫu hợp đồng & in</strong><p>Quản lý mẫu DOCX, tạo bản nháp có xác nhận và theo dõi hợp đồng.</p><span className="admin-card-link">Mở quản lý hợp đồng →</span></button>
+        </section>
+        <p className="admin-footnote">API key, OAuth token và khóa mã hóa không hiển thị tại đây. Bí mật tiếp tục được quản lý ngoài Dashboard.</p>
+      </>}
       {tab === "employees" && <section>
         <div className="stats-row"><article className="stat-card"><span>Tổng nhân viên</span><strong>{employeeTotal}</strong><small>Hồ sơ trong hệ thống</small></article><article className="stat-card"><span>Đang làm việc</span><strong>{employees.filter((e) => e.status === "active").length}</strong><small>Trong trang hiện tại</small></article><article className="stat-card"><span>Phòng ban</span><strong>{departments.length}</strong><small>Đơn vị đã thiết lập</small></article></div>
         <div className="panel"><div className="panel-head"><div><h2>Danh sách nhân viên</h2><p className="muted">Tìm kiếm và cập nhật hồ sơ nhân sự</p></div>{canWriteEmployees && <button className="primary" onClick={() => { setEditingId(null); setEmployeeForm(emptyEmployee); setShowEmployeeForm(true); }}>＋ Thêm nhân viên</button>}</div>
@@ -1045,9 +1405,99 @@ export default function App() {
           <button className="primary" disabled={savingSandboxRoot || !sandboxRootInput.trim()}>{savingSandboxRoot ? "Đang lưu..." : "Lưu thư mục Sandbox"}</button>
         </form>
         <p className="muted">Đang áp dụng: <code>{sandboxRoot}</code> ({sandboxRootSource === "database" ? "lưu từ Dashboard" : "mặc định / biến môi trường"})</p>
+        {user.role === "superadmin" && <>
+          <h2>Công tắc Desktop Agent</h2>
+          <form className="inline-form" onSubmit={saveDesktopEnabled}><label><input type="checkbox" style={{ width: "auto" }} checked={desktopEnabled} onChange={(event) => setDesktopEnabled(event.target.checked)} /> Cho phép thao tác trên máy HR</label><button className={desktopEnabled ? "secondary" : "danger-link"}>{desktopEnabled ? "Lưu trạng thái bật" : "Tắt Desktop Agent"}</button></form>
+          <p className="muted">Khi tắt, Core từ chối mọi thao tác Desktop; health check vẫn hoạt động. Trạng thái được lưu trong cấu hình Desktop Agent và giữ nguyên sau khi khởi động lại.</p>
+          <h2>Whitelist trình duyệt (Desktop Agent)</h2>
+          <p className="muted">Chỉ hostname HTTPS chính xác được phép. Các hành động ghi/chạm trang bị giới hạn theo danh sách này; gửi biểu mẫu vẫn cần xác nhận riêng. Để trống whitelist sẽ chặn mọi website.</p>
+          <form className="form-grid" onSubmit={saveBrowserPolicy}>
+            <label className="wide-field">Hostname được phép, phân cách bằng dấu phẩy<input value={browserDomainsInput} onChange={(event) => setBrowserDomainsInput(event.target.value)} placeholder="hr.example.vn, portal.example.vn" /></label>
+            <fieldset className="wide-field"><legend>Hành động được phép</legend><div className="weekday-options">{(["read", "fill", "select", "click", "press", "submit"] as const).map((action) => <label key={action}><input type="checkbox" checked={browserPolicy.actions.includes(action)} disabled={action === "read"} onChange={(event) => setBrowserPolicy({ ...browserPolicy, actions: event.target.checked ? [...browserPolicy.actions, action] : browserPolicy.actions.filter((value) => value !== action) })} /> {action}</label>)}</div></fieldset>
+            <p className="muted wide-field">Nguồn hiện tại: {browserPolicy.source === "file" ? "cấu hình Desktop Agent" : "biến môi trường"}. Cấu hình này được lưu trực tiếp trên máy chạy Desktop Agent.</p>
+            <button className="primary">Lưu chính sách trình duyệt</button>
+          </form>
+          <h2>Hướng dẫn agent theo domain</h2>
+          <p className="muted">Mỗi hostname chính xác có thể có quy trình riêng. Agent chỉ nhận hướng dẫn khi URL thuộc đúng hostname và website đã nằm trong whitelist. Nội dung trang và ảnh là dữ liệu tham khảo không tin cậy; ảnh chỉ gửi qua profile LLM local-only có hỗ trợ vision (không hỗ trợ thì request lỗi, không gửi lên cloud). Hãy che dữ liệu cá nhân trước khi tải ảnh.</p>
+          <form className="form-grid" onSubmit={saveBrowserGuide}>
+            <label>Hostname chính xác<input value={browserGuideDomain} onChange={(event) => setBrowserGuideDomain(event.target.value)} placeholder="hr.example.vn" required readOnly={browserGuides.some((guide) => guide.domain === browserGuideDomain.trim().toLowerCase().replace(/\.$/, ""))} /></label>
+            <label className="wide-field">Chỉ dẫn cho agent<textarea value={browserGuideInstructions} onChange={(event) => setBrowserGuideInstructions(event.target.value)} rows={6} maxLength={12000} placeholder="Ví dụ: mở mục Hồ sơ nhân viên, tìm theo mã nhân viên, chỉ đọc các trường được yêu cầu. Không bấm Lưu/Gửi nếu chưa có xác nhận của người dùng." required /></label>
+            <label className="wide-field">Ảnh hướng dẫn PNG (tùy chọn, tối đa 4 MB)<input type="file" accept="image/png,.png" onChange={(event) => setBrowserGuideImage(event.target.files?.[0] ?? null)} /><small>Ảnh mới sẽ thay ảnh cũ. Dùng screenshot đã che tên, email, mã nhân viên và dữ liệu nhạy cảm.</small></label>
+            {browserGuideImage && <p className="muted wide-field">Ảnh sẽ tải lên: {browserGuideImage.name} ({Math.ceil(browserGuideImage.size / 1024)} KB)</p>}
+            <div className="button-row wide-field"><button className="primary" disabled={savingBrowserGuide || !browserGuideDomain.trim() || !browserGuideInstructions.trim()}>{savingBrowserGuide ? "Đang lưu..." : "Lưu hướng dẫn domain"}</button><button type="button" className="secondary" onClick={() => { setBrowserGuideDomain(""); setBrowserGuideInstructions(""); setBrowserGuideImage(null); }}>Làm mới biểu mẫu</button></div>
+          </form>
+          <div className="table-wrap"><table><thead><tr><th>DOMAIN</th><th>HƯỚNG DẪN</th><th>ẢNH</th><th></th></tr></thead><tbody>{browserGuides.map((guide) => <tr key={guide.domain}><td><code>{guide.domain}</code></td><td>{guide.instructions.slice(0, 180)}{guide.instructions.length > 180 ? "…" : ""}</td><td>{guide.has_image ? <><a href={`/api/v1/tool-config/browser-guides/${encodeURIComponent(guide.domain)}/image`} target="_blank" rel="noreferrer">Xem PNG</a><small>{guide.image_bytes ? ` ${Math.ceil(guide.image_bytes / 1024)} KB` : ""}</small><button className="danger-link" onClick={() => void deleteBrowserGuideImage(guide.domain)}>Gỡ ảnh</button></> : "Không có"}</td><td><div className="button-row"><button type="button" className="secondary" onClick={() => editBrowserGuide(guide)}>Sửa</button><button type="button" className="danger-link" onClick={() => void deleteBrowserGuide(guide.domain)}>Xóa</button></div></td></tr>)}{browserGuides.length === 0 && <tr><td colSpan={4} className="empty">Chưa có hướng dẫn theo domain.</td></tr>}</tbody></table></div>
+        </>}
+        <h2>Cấu hình worker & sao lưu</h2><p className="muted">Lịch sao lưu dùng giờ theo múi giờ hệ thống. Tăng số job tối đa yêu cầu đủ tài nguyên và provider LLM đáp ứng tải.</p>
+        <form className="form-grid" onSubmit={saveOperationsConfig}>
+          <label>Ngày sao lưu hàng tuần<select value={backupSchedule.weekday} onChange={(event) => setBackupSchedule({ ...backupSchedule, weekday: Number(event.target.value) })}>{[[0,"Thứ Hai"],[1,"Thứ Ba"],[2,"Thứ Tư"],[3,"Thứ Năm"],[4,"Thứ Sáu"],[5,"Thứ Bảy"],[6,"Chủ nhật"]].map(([value,label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+          <label>Giờ sao lưu<input type="time" value={`${String(backupSchedule.hour).padStart(2,"0")}:${String(backupSchedule.minute).padStart(2,"0")}`} onChange={(event) => { const [hour,minute] = event.target.value.split(":").map(Number); setBackupSchedule({ ...backupSchedule, hour, minute }); }} required /></label>
+          <label>Số bản sao lưu giữ lại<input type="number" min={1} max={100} value={backupRetention} onChange={(event) => setBackupRetention(Number(event.target.value))} required /></label>
+          <label>Job chạy đồng thời tối đa<input type="number" min={1} max={20} value={maxConcurrentJobs} onChange={(event) => setMaxConcurrentJobs(Number(event.target.value))} required /></label>
+          <button className="primary">Lưu cấu hình vận hành</button>
+        </form>
         <h2>Sự cố</h2><div className="table-wrap"><table><thead><tr><th>MỨC ĐỘ</th><th>DỊCH VỤ</th><th>SỰ CỐ</th><th>TRẠNG THÁI</th><th></th></tr></thead><tbody>{incidents.map((item) => <tr key={item.id}><td>{item.severity}</td><td>{item.component}</td><td>{item.title}<small>{item.details ?? ""}</small></td><td>{item.status} · {item.occurrence_count} lần</td><td>{item.status === "open" ? <button onClick={() => setIncidentStatus(item.id, "acknowledged")}>Đã nhận</button> : item.status === "acknowledged" ? <button onClick={() => setIncidentStatus(item.id, "resolved")}>Đã xử lý</button> : null}</td></tr>)}{!incidents.length && <tr><td colSpan={5} className="empty">Chưa ghi nhận sự cố.</td></tr>}</tbody></table></div>
         <h2>Lịch sử sao lưu</h2><div className="table-wrap"><table><thead><tr><th>BẮT ĐẦU</th><th>TRẠNG THÁI</th><th>DUNG LƯỢNG</th><th>MÃ LỖI</th></tr></thead><tbody>{backups.map((item) => <tr key={item.id}><td>{formatTimestamp(item.started_at)}</td><td>{item.status}</td><td>{item.size_bytes ? `${Math.round(item.size_bytes / 1024 / 1024)} MB` : "—"}</td><td>{item.error_code ?? "—"}</td></tr>)}{!backups.length && <tr><td colSpan={4} className="empty">Chưa có bản sao lưu.</td></tr>}</tbody></table></div>
       </section>}
+      {tab === "llm_config" && <section className="panel">
+        <div className="panel-head"><div><h2>Profile chat theo tác vụ</h2><p className="muted">Mỗi profile có provider, endpoint, model, hạn mức và chính sách dữ liệu riêng. Cấu hình mới áp dụng cho yêu cầu mới; không cần khởi động lại worker.</p></div></div>
+        <div className="config-toolbar"><label>Profile<select value={selectedLLMProfile} onChange={(event) => setSelectedLLMProfile(event.target.value)}>{llmProfiles.map((profile) => <option key={profile.name} value={profile.name}>{profile.name} · {profile.model}</option>)}</select></label><span className="config-source">Nguồn: {llmProfiles.find((profile) => profile.name === selectedLLMProfile)?.source === "database" ? "Dashboard" : "config/llm.yaml"}</span></div>
+        {llmProfileDraft && <form className="form-grid" onSubmit={saveLLMProfile}>
+          <label>Provider<select value={llmProfileDraft.provider} onChange={(event) => setLLMProfileDraft({ ...llmProfileDraft, provider: event.target.value as LLMProfileDraft["provider"] })}><option value="openai_compat">OpenAI-compatible (Qwen, OpenRouter, vLLM...)</option><option value="anthropic">Anthropic</option></select></label>
+          <label>Model<input value={llmProfileDraft.model} onChange={(event) => setLLMProfileDraft({ ...llmProfileDraft, model: event.target.value })} maxLength={200} required /></label>
+          <label className="wide-field">Base URL<input type="url" value={llmProfileDraft.base_url} onChange={(event) => setLLMProfileDraft({ ...llmProfileDraft, base_url: event.target.value })} placeholder="https://provider.example/v1" required /></label>
+          <label>Chính sách dữ liệu<select value={llmProfileDraft.data_policy} onChange={(event) => setLLMProfileDraft({ ...llmProfileDraft, data_policy: event.target.value as LLMProfileDraft["data_policy"] })}><option value="local_only">Chỉ xử lý nội bộ (local_only)</option><option value="allow_cloud">Cho phép gửi tới dịch vụ đám mây</option></select></label>
+          <label>API key mới<input type="password" autoComplete="new-password" value={llmProfileDraft.api_key} onChange={(event) => setLLMProfileDraft({ ...llmProfileDraft, api_key: event.target.value, clear_api_key: false })} placeholder={llmProfiles.find((profile) => profile.name === selectedLLMProfile)?.api_key_configured ? "Đã có key; để trống nếu giữ nguyên" : "Nhập key nếu provider yêu cầu"} /></label>
+          <label>Tên biến môi trường API key<input value={llmProfileDraft.api_key_env ?? ""} onChange={(event) => setLLMProfileDraft({ ...llmProfileDraft, api_key_env: event.target.value.toUpperCase() })} pattern="[A-Z][A-Z0-9_]{0,99}" placeholder="OPENROUTER_API_KEY" /></label>
+          <label>Header API key<select value={llmProfileDraft.api_key_header} onChange={(event) => setLLMProfileDraft({ ...llmProfileDraft, api_key_header: event.target.value })}><option value="Authorization">Authorization</option><option value="api-key">api-key (Azure)</option><option value="x-api-key">x-api-key</option></select></label>
+          <label>Prefix API key<select value={llmProfileDraft.api_key_prefix} onChange={(event) => setLLMProfileDraft({ ...llmProfileDraft, api_key_prefix: event.target.value })}><option value="Bearer ">Bearer</option><option value="">Không thêm prefix (Azure)</option><option value="Api-Key ">Api-Key</option></select></label>
+          <label>Context tokens<input type="number" min={1024} max={1000000} value={llmProfileDraft.context_tokens} onChange={(event) => setLLMProfileDraft({ ...llmProfileDraft, context_tokens: Number(event.target.value) })} required /></label>
+          <label>Max output tokens<input type="number" min={1} max={100000} value={llmProfileDraft.max_tokens} onChange={(event) => setLLMProfileDraft({ ...llmProfileDraft, max_tokens: Number(event.target.value) })} required /></label>
+          <label>Temperature<input type="number" min={0} max={2} step={0.05} value={llmProfileDraft.temperature} onChange={(event) => setLLMProfileDraft({ ...llmProfileDraft, temperature: Number(event.target.value) })} required /></label>
+          <label>Timeout (giây)<input type="number" min={1} max={600} value={llmProfileDraft.timeout_s} onChange={(event) => setLLMProfileDraft({ ...llmProfileDraft, timeout_s: Number(event.target.value) })} required /></label>
+          <label>Fallback profiles<input value={llmProfileDraft.fallback.join(", ")} onChange={(event) => setLLMProfileDraft({ ...llmProfileDraft, fallback: event.target.value.split(",").map((value) => value.trim()).filter(Boolean) })} placeholder="extraction" /></label>
+          <div className="wide-field"><p className="muted">API key hiện tại: {llmProfiles.find((profile) => profile.name === selectedLLMProfile)?.api_key_source === "database" ? "được mã hóa trong cơ sở dữ liệu" : llmProfiles.find((profile) => profile.name === selectedLLMProfile)?.api_key_source === "environment" ? "được lấy từ biến môi trường" : "chưa cấu hình"}. Key nhập tại đây không được đọc lại và không ghi vào audit.</p>{llmProfiles.find((profile) => profile.name === selectedLLMProfile)?.api_key_source === "database" && <label><span><input type="checkbox" checked={llmProfileDraft.clear_api_key} onChange={(event) => setLLMProfileDraft({ ...llmProfileDraft, clear_api_key: event.target.checked, api_key: "" })} /> Xóa key đã lưu trong Dashboard</span></label>}</div>
+          <div className="button-row"><button className="primary" disabled={savingLLMProfile}>{savingLLMProfile ? "Đang lưu..." : "Lưu profile"}</button><button type="button" className="secondary" disabled={testingLLMProfile} onClick={() => void testLLMProfile()}>{testingLLMProfile ? "Đang kiểm tra..." : "Kiểm tra kết nối"}</button></div>
+        </form>}
+        {llmTestResult && <p className={llmTestResult.healthy ? "config-test success" : "config-test error"}>{llmTestResult.healthy ? `Kết nối thành công · ${llmTestResult.model ?? selectedLLMProfile}` : llmTestResult.detail ?? "Kết nối thất bại."}</p>}
+        <div className="notice-box">Lưu profile trước khi bấm kiểm tra kết nối. API key Dashboard được mã hóa; để trống nếu muốn giữ nguyên. Profile <code>embedding</code> hiện do cấu hình BGE-M3 cục bộ quản lý riêng. Khi bật <code>local_only</code>, chỉ chọn endpoint nội bộ mà tổ chức kiểm soát.</div>
+        {embeddingProfile && <section className="panel"><div className="panel-head"><div><h2>Embedding & tìm kiếm ngữ nghĩa</h2><p className="muted">Đổi model hoặc dimensions có thể cần chạy scripts/rebuild_embeddings.py để đồng bộ vector cũ.</p></div></div><form className="form-grid" onSubmit={saveEmbeddingProfile}>
+          <label>Provider<select value={embeddingProfile.provider} onChange={(event) => setEmbeddingProfile({ ...embeddingProfile, provider: event.target.value as EmbeddingProfile["provider"], data_policy: event.target.value === "azure_openai" ? "allow_cloud" : "local_only" })}><option value="sentence_transformers">Sentence Transformers (local)</option><option value="azure_openai">Azure OpenAI</option></select></label><label>Model<input value={embeddingProfile.model} onChange={(event) => setEmbeddingProfile({ ...embeddingProfile, model: event.target.value })} required /></label>
+          {embeddingProfile.provider === "azure_openai" && <><label>Endpoint<input type="url" value={embeddingProfile.endpoint ?? ""} onChange={(event) => setEmbeddingProfile({ ...embeddingProfile, endpoint: event.target.value })} required /></label><label>Deployment<input value={embeddingProfile.deployment ?? ""} onChange={(event) => setEmbeddingProfile({ ...embeddingProfile, deployment: event.target.value })} required /></label><label>API key mới<input type="password" autoComplete="new-password" value={embeddingKey} onChange={(event) => setEmbeddingKey(event.target.value)} placeholder={embeddingProfile.api_key_configured ? "Đã cấu hình; để trống để giữ nguyên" : "Nhập API key"} /></label></>}
+          <label>Dimensions<input type="number" min={1} max={4096} value={embeddingProfile.dimensions} onChange={(event) => setEmbeddingProfile({ ...embeddingProfile, dimensions: Number(event.target.value) })} /></label><label>Batch size<input type="number" min={1} max={128} value={embeddingProfile.batch_size} onChange={(event) => setEmbeddingProfile({ ...embeddingProfile, batch_size: Number(event.target.value) })} /></label><label>Timeout (giây)<input type="number" min={1} max={600} value={embeddingProfile.timeout_s} onChange={(event) => setEmbeddingProfile({ ...embeddingProfile, timeout_s: Number(event.target.value) })} /></label><button className="primary">Lưu embedding</button>
+        </form></section>}
+        <section className="panel"><div className="panel-head"><div><h2>System prompt của Agent</h2><p className="muted">Nguồn hiện tại: {agentPromptSource === "database" ? "Dashboard" : "mặc định trong code"}. Thay đổi áp dụng cho job mới.</p></div></div><form onSubmit={saveAgentPrompt}><label className="wide-field">Chỉ dẫn chung<textarea rows={16} maxLength={20000} value={agentPrompt} onChange={(event) => setAgentPrompt(event.target.value)} required /></label><p className="muted">Giữ nguyên quy tắc phân quyền, không suy đoán và xử lý dữ liệu không tin cậy. Tối đa 20.000 ký tự.</p><button className="primary">Lưu system prompt</button></form></section>
+      </section>}
+      {tab === "tool_config" && <>
+        <section className="panel">
+          <div className="panel-head"><div><h2>Tự động duyệt nghỉ phép qua Gmail</h2><p className="muted">Mặc định tắt. Khi bật, hệ thống chỉ tự duyệt yêu cầu đủ mọi điều kiện xác minh; AI không tự suy đoán hoặc quyết định yêu cầu mơ hồ.</p></div></div>
+          <form className="form-grid" onSubmit={saveLeaveAutoApproval}>
+            <label className="wide-field"><span><input type="checkbox" checked={leaveAutoApproval.enabled} onChange={(event) => setLeaveAutoApproval({ ...leaveAutoApproval, enabled: event.target.checked, max_days: event.target.checked && leaveAutoApproval.max_days < 1 ? 1 : leaveAutoApproval.max_days })} /> Cho phép tự động duyệt đơn đạt điều kiện</span></label>
+            <label>Số ngày phép tối đa<input type="number" min={leaveAutoApproval.enabled ? 1 : 0} max={366} value={leaveAutoApproval.max_days} onChange={(event) => setLeaveAutoApproval({ ...leaveAutoApproval, max_days: Number(event.target.value) })} required /></label>
+            <div className="wide-field"><p className="muted">Nguồn cấu hình hiện tại: {leaveAutoApproval.source === "database" ? "Dashboard" : leaveAutoApproval.source === "environment" ? "biến môi trường" : "mặc định an toàn"}. Cấu hình lưu từ Dashboard sẽ được ưu tiên. Tự động chỉ áp dụng khi email nêu mã nhân viên và đúng hai ngày rõ ràng, người gửi khớp email đã đăng ký, xác thực SPF/DKIM hoặc DMARC đạt, nhân viên đang làm việc, còn đủ phép và không có đơn trùng. Trường hợp khác vào hàng HR xác minh.</p></div>
+            <button className="primary" disabled={savingLeaveAutoApproval}>{savingLeaveAutoApproval ? "Đang lưu..." : "Lưu cấu hình tự duyệt"}</button>
+          </form>
+        </section>
+        <section className="panel">
+          <div className="panel-head"><div><h2>Lịch làm việc & ngày lễ</h2><p className="muted">Được dùng khi tính số ngày nghỉ cho HR xác minh và tự động duyệt.</p></div></div>
+          <form className="form-grid" onSubmit={saveLeaveCalendar}><fieldset className="wide-field"><legend>Ngày làm việc</legend><div className="weekday-options">{[[0,"Thứ Hai"],[1,"Thứ Ba"],[2,"Thứ Tư"],[3,"Thứ Năm"],[4,"Thứ Sáu"],[5,"Thứ Bảy"],[6,"Chủ nhật"]].map(([day,label]) => <label key={day}><input type="checkbox" checked={leaveCalendar.working_days.includes(Number(day))} onChange={(event) => setLeaveCalendar({ ...leaveCalendar, working_days: event.target.checked ? [...leaveCalendar.working_days, Number(day)].sort() : leaveCalendar.working_days.filter((value) => value !== Number(day)) })} /> {label}</label>)}</div></fieldset><label className="wide-field">Ngày lễ (YYYY-MM-DD, phân cách bằng dấu phẩy)<input value={leaveCalendar.holidays.join(", ")} onChange={(event) => setLeaveCalendar({ ...leaveCalendar, holidays: event.target.value.split(",") })} placeholder="2027-01-01, 2027-04-30" /></label><p className="muted wide-field">Nguồn hiện tại: {leaveCalendar.source === "database" ? "Dashboard" : "biến môi trường"}.</p><button className="primary">Lưu lịch phép</button></form>
+        </section>
+        <section className="panel">
+          <div className="panel-head"><div><h2>Kết nối Gmail watcher</h2><p className="muted">OAuth credential vẫn nằm ngoài Dashboard; các tham số truy vấn và tần suất poll được lưu trong DB.</p></div></div>
+          <form className="form-grid" onSubmit={saveGmailConfig}><label>Mailbox<input value={gmailConfig.mailbox} onChange={(event) => setGmailConfig({ ...gmailConfig, mailbox: event.target.value })} required /></label><label>Khoảng poll (giây)<input type="number" min={30} max={3600} value={gmailConfig.poll_seconds} onChange={(event) => setGmailConfig({ ...gmailConfig, poll_seconds: Number(event.target.value) })} required /></label><label className="wide-field">Gmail query<input value={gmailConfig.query} onChange={(event) => setGmailConfig({ ...gmailConfig, query: event.target.value })} maxLength={500} required /></label><p className="muted wide-field">Nguồn cấu hình: {gmailConfig.source === "database" ? "Dashboard" : "biến môi trường"}. Cần cấp quyền Gmail read-only và nhãn phù hợp.</p><button className="primary">Lưu Gmail watcher</button></form>
+        </section>
+        <section className="panel">
+          <div className="panel-head"><div><h2>Tài liệu tham chiếu theo tool</h2><p className="muted">Tệp được trích văn bản, mã hóa khi lưu và chỉ được tìm trong phạm vi tool người dùng có quyền. Nội dung trích dẫn được xem là dữ liệu không tin cậy.</p></div></div>
+          <form className="form-grid" onSubmit={uploadToolReference}>
+            <label>Tool<select value={referenceToolName} onChange={(event) => setReferenceToolName(event.target.value)} required>{configurableTools.map((tool) => <option key={tool.name} value={tool.name}>{tool.name} · {tool.permission}</option>)}</select></label>
+            <label>Tài liệu (TXT, Markdown, DOCX, PDF)<input type="file" accept=".txt,.md,.docx,.pdf" onChange={(event) => setReferenceFile(event.target.files?.[0] ?? null)} required /></label>
+            <p className="muted wide-field">Tối đa 10 MB mỗi file; PDF tối đa 100 trang; văn bản trích xuất tối đa 100.000 ký tự. Không tải bí mật hoặc tài liệu nhân sự không cần thiết.</p>
+            <button className="primary" disabled={uploadingToolReference || !referenceFile || !referenceToolName}>{uploadingToolReference ? "Đang tải..." : "Gắn tài liệu vào tool"}</button>
+          </form>
+          <h3>Tài liệu đã gắn {referenceToolName && `cho ${referenceToolName}`}</h3>
+          <div className="table-wrap"><table><thead><tr><th>TÊN</th><th>TOOL</th><th>NGÀY TẢI</th><th></th></tr></thead><tbody>{toolReferences.filter((reference) => reference.tool_name === referenceToolName).map((reference) => <tr key={reference.id}><td>{reference.title}<small>SHA-256: {reference.sha256}</small></td><td><code>{reference.tool_name}</code></td><td>{formatTimestamp(reference.created_at)}</td><td><button className="danger-link" onClick={() => void deleteToolReference(reference)}>Xóa</button></td></tr>)}{!toolReferences.some((reference) => reference.tool_name === referenceToolName) && <tr><td colSpan={4} className="empty">Tool này chưa có tài liệu tham chiếu.</td></tr>}</tbody></table></div>
+        </section>
+      </>}
       {tab === "mcp" && <section className="panel">
         <div className="panel-head"><div><h2>MCP server</h2><p className="muted">Mặc định tắt. Chỉ dùng endpoint nội bộ/được tin cậy; không nhập token trực tiếp vào cấu hình.</p></div></div>
         <form className="form-grid" onSubmit={addMcpServer}><label>Tên server<input value={mcpForm.name} onChange={(e) => setMcpForm({ ...mcpForm, name: e.target.value })} pattern="[A-Za-z0-9_-]{2,100}" required /></label><label>Transport<select value={mcpForm.transport} onChange={(e) => setMcpForm({ ...mcpForm, transport: e.target.value })}><option value="streamable_http">Streamable HTTP</option><option value="sse">SSE</option><option value="stdio">stdio (chỉ command allowlist)</option></select></label><label>Chính sách dữ liệu<select value={mcpForm.data_policy} onChange={(e) => setMcpForm({ ...mcpForm, data_policy: e.target.value })}><option value="local_only">local_only</option><option value="allow_cloud">allow_cloud</option></select></label><label className="wide-field">Cấu hình JSON<textarea rows={6} value={mcpForm.config} onChange={(e) => setMcpForm({ ...mcpForm, config: e.target.value })} /></label><button className="primary">Thêm server tắt</button></form>

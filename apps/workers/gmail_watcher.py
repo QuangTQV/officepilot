@@ -21,6 +21,11 @@ from apps.core.app.config import get_settings
 from apps.core.app.db import SessionLocal
 from apps.core.app.models.email import EmailMessage, VerificationItem
 from apps.core.app.models.hr import Employee, LeaveBalance, LeaveRequest, User
+from apps.core.app.services.tool_configuration import (
+    get_gmail_watcher_config,
+    get_leave_auto_approval_config,
+    get_leave_calendar_config,
+)
 from apps.core.app.security.crypto import encrypt_field
 from apps.core.app.services.audit import append_audit
 from apps.core.app.services.leave_calendar import count_workdays
@@ -106,8 +111,10 @@ def _parse_request(body: str):
     return employee_match.group(1).upper(), start, end
 
 
-def _workdays(start, end) -> float:
-    return count_workdays(start, end)
+def _workdays(start, end, calendar=None) -> float:
+    weekdays = set(calendar["working_days"]) if calendar else None
+    holiday_dates = {datetime.fromisoformat(value).date() for value in calendar["holidays"]} if calendar else None
+    return count_workdays(start, end, configured_weekdays=weekdays, configured_holidays=holiday_dates)
 
 
 def _change_reason(subject: str, body: str) -> str | None:
@@ -148,14 +155,16 @@ async def _find_duplicate(session, parsed, thread_id, received_at):
 async def _auto_approve(
     session, body: str, email_id, subject: str, sender: str, authentication_results: str
 ) -> bool:
-    if os.getenv("GMAIL_LEAVE_AUTO_APPROVE_ENABLED", "false").casefold() != "true":
+    policy = await get_leave_auto_approval_config(session)
+    if not policy["enabled"]:
         return False
-    max_days = int(os.getenv("GMAIL_LEAVE_AUTO_APPROVE_MAX_DAYS", "0"))
+    max_days = policy["max_days"]
     parsed = _parse_request(body)
     if max_days < 1 or parsed is None:
         return False
     employee_code, start, end = parsed
-    days = _workdays(start, end)
+    calendar = await get_leave_calendar_config(session)
+    days = _workdays(start, end, calendar)
     if days < 1 or days > max_days:
         return False
     employee = await session.scalar(
@@ -334,10 +343,12 @@ async def poll_once() -> int:
     key = settings.field_encryption_key.get_secret_value()
     if not key:
         raise RuntimeError("FIELD_ENCRYPTION_KEY is required before storing Gmail content")
+    async with SessionLocal() as config_session:
+        watcher_config = await get_gmail_watcher_config(config_session)
     async with httpx.AsyncClient(timeout=30) as http:
         token = await _access_token(http)
-        mailbox = os.getenv("GMAIL_MAILBOX", "me") or "me"
-        query = os.getenv("GMAIL_QUERY", "label:HR-AI is:unread")
+        mailbox = watcher_config["mailbox"]
+        query = watcher_config["query"]
         headers = {"Authorization": f"Bearer {token}"}
         response = await http.get(
             f"{GMAIL_API}/users/{mailbox}/messages",
@@ -444,7 +455,6 @@ async def poll_once() -> int:
 
 async def run() -> None:
     logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
-    interval = max(30, int(os.getenv("GMAIL_POLL_SECONDS", "120")))
     logger.info("Gmail watcher started; automatic leave approval is opt-in and policy-limited")
     heartbeat = asyncio.create_task(heartbeat_loop("gmail_watcher"))
     try:
@@ -460,6 +470,8 @@ async def run() -> None:
                     logger.info("Sent %s leave notifications", sent)
             except Exception:
                 logger.exception("Leave notification processing failed")
+            async with SessionLocal() as config_session:
+                interval = (await get_gmail_watcher_config(config_session))["poll_seconds"]
             await asyncio.sleep(interval)
     finally:
         heartbeat.cancel()

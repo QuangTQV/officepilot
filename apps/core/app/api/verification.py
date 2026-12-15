@@ -16,6 +16,7 @@ from apps.core.app.rbac.authorize import authorize
 from apps.core.app.security.crypto import decrypt_field
 from apps.core.app.services.audit import append_audit
 from apps.core.app.services.leave_calendar import count_workdays, day_slots
+from apps.core.app.services.tool_configuration import get_leave_calendar_config
 
 router = APIRouter(prefix="/verification-items", tags=["verification"])
 
@@ -37,26 +38,30 @@ class VerificationDecision(BaseModel):
     previous_end_session: Literal["full", "am", "pm"] = "full"
 
 
-def _day_slots(start: date, end: date, start_session: str, end_session: str, day: date) -> set[str]:
-    return day_slots(start, end, start_session, end_session, day)
+def _day_slots(start: date, end: date, start_session: str, end_session: str, day: date, calendar: dict | None = None) -> set[str]:
+    weekdays = set(calendar["working_days"]) if calendar else None
+    holiday_dates = {date.fromisoformat(value) for value in calendar["holidays"]} if calendar else None
+    return day_slots(start, end, start_session, end_session, day, weekdays, holiday_dates)
 
 
 def _workdays(
-    start: date, end: date, start_session: str = "full", end_session: str = "full"
+    start: date, end: date, start_session: str = "full", end_session: str = "full", calendar: dict | None = None
 ) -> float:
-    return count_workdays(start, end, start_session, end_session)
+    weekdays = set(calendar["working_days"]) if calendar else None
+    holiday_dates = {date.fromisoformat(value) for value in calendar["holidays"]} if calendar else None
+    return count_workdays(start, end, start_session, end_session, weekdays, holiday_dates)
 
 
 def _periods_overlap(
-    first: LeaveRequest, start: date, end: date, start_session: str, end_session: str
+    first: LeaveRequest, start: date, end: date, start_session: str, end_session: str, calendar: dict | None = None
 ) -> bool:
     current = max(first.start_date, start)
     last = min(first.end_date, end)
     while current <= last:
         first_slots = _day_slots(
-            first.start_date, first.end_date, first.start_session, first.end_session, current
+            first.start_date, first.end_date, first.start_session, first.end_session, current, calendar
         )
-        second_slots = _day_slots(start, end, start_session, end_session, current)
+        second_slots = _day_slots(start, end, start_session, end_session, current, calendar)
         if first_slots & second_slots:
             return True
         current += timedelta(days=1)
@@ -150,6 +155,7 @@ async def resolve_verification_item(
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, str]:
     await _require_verification_permission(session, user)
+    calendar = await get_leave_calendar_config(session)
     try:
         item_uuid = uuid.UUID(item_id)
     except ValueError as exc:
@@ -310,7 +316,7 @@ async def resolve_verification_item(
             )
         replaced_request = old_candidates[0]
         new_days = _workdays(
-            payload.start_date, payload.end_date, payload.start_session, payload.end_session
+            payload.start_date, payload.end_date, payload.start_session, payload.end_session, calendar
         )
         if new_days < 1:
             raise HTTPException(
@@ -336,6 +342,7 @@ async def resolve_verification_item(
                 payload.end_date,
                 payload.start_session,
                 payload.end_session,
+                calendar,
             )
             for existing in overlaps
         ):
@@ -424,7 +431,7 @@ async def resolve_verification_item(
                 status.HTTP_422_UNPROCESSABLE_ENTITY,
                 "Nghỉ nửa ngày cần chọn cùng buổi bắt đầu và kết thúc",
             )
-        days = _workdays(start, end, payload.start_session, payload.end_session)
+        days = _workdays(start, end, payload.start_session, payload.end_session, calendar)
         if days < 1:
             raise HTTPException(
                 status.HTTP_422_UNPROCESSABLE_ENTITY, "Khoảng ngày không có ngày làm việc"
@@ -461,7 +468,7 @@ async def resolve_verification_item(
             ).all()
         )
         if any(
-            _periods_overlap(existing, start, end, payload.start_session, payload.end_session)
+            _periods_overlap(existing, start, end, payload.start_session, payload.end_session, calendar)
             for existing in overlaps
         ):
             raise HTTPException(

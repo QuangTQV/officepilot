@@ -421,12 +421,16 @@ async def test_queue_worker_sessions_isolated_parallel_db_and_cancel(
     async def fake_notify(job: Any, text: str) -> None:
         notified.append((job.id, text))
 
+    async def fake_system_prompt() -> str:
+        return "Test system prompt"
+
     monkeypatch.setattr(queue_worker, "SessionLocal", fake_session_local)
     monkeypatch.setattr(queue_worker, "available_tools", fake_available_tools)
     monkeypatch.setattr(queue_worker, "validate_tool_arguments", fake_validate)
     monkeypatch.setattr(queue_worker, "execute_hr_tool", fake_execute)
     monkeypatch.setattr(queue_worker, "append_audit", fake_audit)
     monkeypatch.setattr(queue_worker, "_notify", fake_notify)
+    monkeypatch.setattr(queue_worker, "load_agent_system_prompt", fake_system_prompt)
 
     provider = FakeProvider(
         [
@@ -472,3 +476,45 @@ async def test_queue_worker_sessions_isolated_parallel_db_and_cancel(
     assert [m.content[0].text for m in queue_worker.SESSIONS.get(("discord", "100", "u1"))] == [
         m.content[0].text for m in saved_before_j4
     ]
+
+
+@pytest.mark.asyncio
+async def test_browser_guide_image_is_forwarded_as_local_only_vision_input(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    image = b"\x89PNG\r\n\x1a\nreference"
+    provider = FakeProvider(
+        [
+            ChatResponse(
+                [Block("tool_use", tool_use_id="browser-1", name="browser_read", input={})],
+                "tool_use",
+            ),
+            ChatResponse([Block("text", text="Đã đọc hướng dẫn")], "end_turn"),
+        ]
+    )
+    gateway = _make_gateway(tmp_path, monkeypatch, provider)
+
+    async def execute(_name: str, _args: dict[str, Any]) -> dict[str, Any]:
+        return {"browser_guide": {"domain": "hr.example.vn"}, "_llm_images": [image]}
+
+    async def validate(_name: str, args: dict[str, Any]) -> dict[str, Any]:
+        return args
+
+    result = await run_agent_turn(
+        gateway,
+        [ToolSpec("browser_read", "read", {})],
+        "Mở trang HR",
+        execute,
+        validate,
+    )
+
+    assert result.text == "Đã đọc hướng dẫn"
+    image_request = provider.requests[1]
+    assert image_request.require_local is True
+    guide_images = [
+        block.data
+        for message in image_request.messages
+        for block in message.content
+        if block.type == "image"
+    ]
+    assert guide_images == [image]

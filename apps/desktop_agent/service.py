@@ -20,6 +20,8 @@ from pydantic import BaseModel, Field
 
 from apps.desktop_agent.config import (
     DEFAULT_DESKTOP_AGENT_ROOT as DEFAULT_DESKTOP_AGENT_ROOT,
+    load_desktop_enabled,
+    save_desktop_enabled,
 )
 from apps.desktop_agent.config import (
     load_sandbox_root_str,
@@ -86,7 +88,7 @@ DENIED_SUFFIXES = {
 }
 ALLOWED_SUFFIXES = {".md", ".txt", ".csv", ".json", ".xml", ".yaml", ".yml", ".log"}
 app = FastAPI(title="OfficePilot Desktop Agent", docs_url=None, redoc_url=None)
-paused = False
+paused = not load_desktop_enabled()
 heartbeat_task = None
 
 
@@ -209,10 +211,33 @@ class SandboxRootRequest(BaseModel):
 
 
 def _auth(token: str | None) -> None:
-    if not TOKEN or not token or not hmac.compare_digest(TOKEN, token):
-        raise HTTPException(401, "Unauthorized")
+    _auth_internal(token)
     if paused:
         raise HTTPException(503, "Desktop Agent is paused")
+
+
+def _auth_internal(token: str | None) -> None:
+    if not TOKEN or not token or not hmac.compare_digest(TOKEN, token):
+        raise HTTPException(401, "Unauthorized")
+
+
+class DesktopEnabledUpdate(BaseModel):
+    enabled: bool
+
+
+@app.get("/config/enabled")
+async def get_enabled(x_internal_token: str | None = Header(default=None)) -> dict[str, bool]:
+    _auth_internal(x_internal_token)
+    return {"enabled": not paused}
+
+
+@app.put("/config/enabled")
+async def set_enabled(payload: DesktopEnabledUpdate, x_internal_token: str | None = Header(default=None)) -> dict[str, bool]:
+    global paused
+    _auth_internal(x_internal_token)
+    save_desktop_enabled(payload.enabled)
+    paused = not payload.enabled
+    return {"enabled": not paused}
 
 
 def _path(raw: str, *, writing: bool = False) -> Path:

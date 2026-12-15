@@ -166,6 +166,8 @@ class OpenAICompatProvider:
                 result.append({"role": "system", "content": "\n".join(text_chunks)})
             elif tool_results:
                 result.extend(tool_results)
+                if has_image:
+                    result.append({"role": "user", "content": parts})
             else:
                 item: dict[str, Any] = {"role": message.role}
                 joined_text = "\n".join(text_chunks)

@@ -12,13 +12,14 @@ import httpx
 from sqlalchemy import select
 
 from apps.agent_runtime.hr_tools import available_tools, execute_hr_tool, validate_tool_arguments
-from apps.agent_runtime.loop import SYSTEM_PROMPT, AgentConfig, SessionStore, run_agent_turn
+from apps.agent_runtime.loop import AgentConfig, SessionStore, run_agent_turn
 from apps.core.app.config import get_settings
 from apps.core.app.db import SessionLocal
 from apps.core.app.models.hr import User
 from apps.core.app.models.jobs import Job
 from apps.core.app.services.audit import append_audit
 from apps.core.app.services.job_queue import claim_next_job
+from apps.core.app.services.llm_runtime import create_llm_gateway, load_agent_system_prompt
 from apps.workers.heartbeats import heartbeat_loop
 from packages.llm_gateway import LLMGateway
 
@@ -123,7 +124,7 @@ async def _process(job_id: Any, llm: LLMGateway) -> None:
                 _execute,
                 _validate,
                 history=SESSIONS.get(session_key),
-                system_prompt=SYSTEM_PROMPT,
+                system_prompt=await load_agent_system_prompt(),
                 config=AgentConfig(turn_timeout_s=get_settings().llm_timeout_s),
                 is_cancelled=_is_cancelled,
                 job_id=str(job_uuid),
@@ -207,14 +208,11 @@ async def recover_stale_jobs() -> None:
 
 async def run() -> None:
     logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
-    settings = get_settings()
-    llm = LLMGateway(
-        settings.llm_config_file, sensitive_data_local_only=settings.sensitive_data_local_only
-    )
+    llm = create_llm_gateway()
     await recover_stale_jobs()
     logger.info("Queue worker started")
     await asyncio.gather(
-        *(_worker_loop(llm) for _ in range(settings.max_concurrent_jobs)),
+        *(_worker_loop(llm) for _ in range(20)),
         heartbeat_loop("queue_worker"),
     )
 

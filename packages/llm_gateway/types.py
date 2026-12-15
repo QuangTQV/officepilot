@@ -38,6 +38,7 @@ class ChatRequest:
     max_tokens: int = 2048
     timeout_s: int = 60
     sensitivity: Literal["normal", "high"] = "normal"
+    require_local: bool = False
     job_id: str | None = None
 
 

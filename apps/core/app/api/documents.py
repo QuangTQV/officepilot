@@ -10,7 +10,6 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from apps.core.app.api.dependencies import get_current_user
-from apps.core.app.config import get_settings
 from apps.core.app.db import get_db
 from apps.core.app.models.documents import (
     Document,
@@ -30,7 +29,7 @@ from apps.core.app.security.internal import internal_token_matches
 from apps.core.app.services.audit import append_audit
 from apps.core.app.services.document_conflict_alerts import enqueue_conflict_alerts
 from apps.core.app.services.document_conflicts import compare_documents
-from packages.llm_gateway import LLMGateway
+from apps.core.app.services.llm_runtime import create_llm_gateway
 
 router = APIRouter(prefix="/documents", tags=["documents"])
 PII_PATTERNS = (
@@ -95,10 +94,7 @@ async def ingest_document(
         return {"id": str(existing.id), "duplicate": True, "chunks": 0}
 
     parts = _chunks(payload.content)
-    gateway = LLMGateway(
-        get_settings().llm_config_file,
-        sensitive_data_local_only=get_settings().sensitive_data_local_only,
-    )
+    gateway = create_llm_gateway()
     query_vector = None
     try:
         query_vector = (await gateway.embed([payload.content[:1200]], sensitivity="high"))[0]
@@ -309,10 +305,7 @@ async def search_documents(
     query_vector = None
     try:
         query_vector = (
-            await LLMGateway(
-                get_settings().llm_config_file,
-                sensitive_data_local_only=get_settings().sensitive_data_local_only,
-            ).embed([payload.query], sensitivity="high")
+            await create_llm_gateway().embed([payload.query], sensitivity="high")
         )[0]
     except Exception:
         pass
