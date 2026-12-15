@@ -303,13 +303,24 @@ def build_discord_client(bot_name: str = "unified") -> HRDiscordClient:
             await interaction.response.send_message(err, ephemeral=True)
             return
         await interaction.response.send_message("Đang xử lý...", ephemeral=True)
+        try:
+            dm_channel = await interaction.user.create_dm()
+            target_chat_id = dm_channel.id
+        except discord.HTTPException:
+            await interaction.edit_original_response(
+                content=(
+                    "Không mở được tin nhắn riêng (DM). "
+                    "Hãy bật cho phép nhận DM từ thành viên máy chủ rồi thử lại."
+                )
+            )
+            return
         resp = await post_job_api(
             "/jobs",
             {
                 "platform": "discord",
                 "discord_user_id": interaction.user.id,
                 "bot": role_bot,
-                "chat_id": interaction.channel_id or interaction.user.id,
+                "chat_id": target_chat_id,
                 "message_id": interaction.id,
                 "request_text": question.strip(),
             },

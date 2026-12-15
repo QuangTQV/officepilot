@@ -28,20 +28,28 @@ POLL_SECONDS = 1
 SESSIONS = SessionStore()
 
 
-async def _notify(job: Job, text: str) -> None:
+def _resolve_notifier_token(platform: str, bot: str) -> str:
+    if platform == "discord":
+        unified = os.getenv("DISCORD_BOT_TOKEN", "").strip()
+        if unified:
+            return unified
     token_name = {
         ("telegram", "employee"): "TELEGRAM_EMP_BOT_TOKEN",
         ("telegram", "executive"): "TELEGRAM_EXEC_BOT_TOKEN",
         ("discord", "employee"): "DISCORD_EMP_BOT_TOKEN",
         ("discord", "executive"): "DISCORD_EXEC_BOT_TOKEN",
-    }[(job.platform, job.bot)]
-    token = os.getenv(token_name, "")
+    }[(platform, bot)]
+    return os.getenv(token_name, "").strip()
+
+
+async def _notify(job: Job, text: str) -> None:
+    token = _resolve_notifier_token(job.platform, job.bot)
     if not token:
         logger.error("No notifier token configured for platform=%s bot=%s", job.platform, job.bot)
         return
     async with httpx.AsyncClient(timeout=15) as client:
         if job.platform == "telegram":
-            await client.post(
+            resp = await client.post(
                 f"https://api.telegram.org/bot{token}/sendMessage",
                 json={
                     "chat_id": job.chat_id,
@@ -50,13 +58,20 @@ async def _notify(job: Job, text: str) -> None:
                 },
             )
         else:
-            await client.post(
+            resp = await client.post(
                 f"https://discord.com/api/v10/channels/{job.chat_id}/messages",
                 headers={"Authorization": f"Bot {token}"},
                 json={
                     "content": text[:1900],
-                    "message_reference": {"message_id": str(job.message_id)},
+                    "message_reference": {
+                        "message_id": str(job.message_id),
+                        "fail_if_not_exists": False,
+                    },
                 },
+            )
+        if not resp.is_success:
+            logger.warning(
+                "Notifier delivery failed platform=%s status=%s", job.platform, resp.status_code
             )
 
 

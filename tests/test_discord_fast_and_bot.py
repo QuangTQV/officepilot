@@ -197,3 +197,15 @@ async def test_discord_fast_vehicles_blocks_employee_from_other_vehicles_and_all
     assert len(boss_res["items"]) == 1
     assert boss_res["items"][0]["license_plate"] == "30F-586.13"
     assert boss_res["items"][0]["owner_name"] == "Trần Thị B"
+
+
+def test_worker_notifier_resolves_unified_discord_token(monkeypatch: Any) -> None:
+    from apps.workers.queue_worker import _resolve_notifier_token
+
+    monkeypatch.setenv("DISCORD_BOT_TOKEN", "unified-bot-token")
+    monkeypatch.setenv("DISCORD_EMP_BOT_TOKEN", "legacy-emp")
+    assert _resolve_notifier_token("discord", "employee") == "unified-bot-token"
+    assert _resolve_notifier_token("discord", "executive") == "unified-bot-token"
+
+    monkeypatch.delenv("DISCORD_BOT_TOKEN", raising=False)
+    assert _resolve_notifier_token("discord", "employee") == "legacy-emp"
