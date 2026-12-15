@@ -1,5 +1,5 @@
-import uuid
 import os
+import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -274,22 +274,41 @@ async def get_system_settings(
     )
     values = {row.key: row.value for row in rows}
     if "max_concurrent_jobs" not in values:
-        values["max_concurrent_jobs"] = {"value": get_settings().max_concurrent_jobs, "source": "environment"}
+        values["max_concurrent_jobs"] = {
+            "value": get_settings().max_concurrent_jobs,
+            "source": "environment",
+        }
     elif isinstance(values["max_concurrent_jobs"], dict):
         values["max_concurrent_jobs"] = {**values["max_concurrent_jobs"], "source": "database"}
     if "backup_schedule" not in values:
         try:
             parts = os.getenv("BACKUP_CRON", "0 2 * * 0").split()
             cron_minute, cron_hour, cron_day = int(parts[0]), int(parts[1]), int(parts[4])
-            values["backup_schedule"] = {"weekday": (cron_day - 1) % 7, "hour": cron_hour, "minute": cron_minute, "source": "environment"}
+            values["backup_schedule"] = {
+                "weekday": (cron_day - 1) % 7,
+                "hour": cron_hour,
+                "minute": cron_minute,
+                "source": "environment",
+            }
         except (ValueError, IndexError):
             values["backup_schedule"] = {"weekday": 6, "hour": 2, "minute": 0, "source": "default"}
     else:
-        values["backup_schedule"] = {**values["backup_schedule"], "source": "database"} if isinstance(values["backup_schedule"], dict) else {"weekday": 6, "hour": 2, "minute": 0, "source": "default"}
+        values["backup_schedule"] = (
+            {**values["backup_schedule"], "source": "database"}
+            if isinstance(values["backup_schedule"], dict)
+            else {"weekday": 6, "hour": 2, "minute": 0, "source": "default"}
+        )
     if "backup_retention" not in values:
-        values["backup_retention"] = {"value": 8, "source": "environment" if os.getenv("BACKUP_RETENTION") else "default"}
+        values["backup_retention"] = {
+            "value": 8,
+            "source": "environment" if os.getenv("BACKUP_RETENTION") else "default",
+        }
     else:
-        values["backup_retention"] = {**values["backup_retention"], "source": "database"} if isinstance(values["backup_retention"], dict) else {"value": 8, "source": "default"}
+        values["backup_retention"] = (
+            {**values["backup_retention"], "source": "database"}
+            if isinstance(values["backup_retention"], dict)
+            else {"value": 8, "source": "default"}
+        )
     stored_root = values.get("desktop_agent_root")
     if isinstance(stored_root, dict) and isinstance(stored_root.get("path"), str):
         values["desktop_agent_root"] = {"path": stored_root["path"], "source": "database"}
@@ -319,8 +338,12 @@ async def update_system_setting(
         if not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= 100:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Lưu giữ từ 1 đến 100 bản")
     if key == "backup_schedule":
-        weekday, hour, minute = (effective_value.get(name) for name in ("weekday", "hour", "minute"))
-        if any(not isinstance(v, int) or isinstance(v, bool) for v in (weekday, hour, minute)) or not (0 <= weekday <= 6 and 0 <= hour <= 23 and 0 <= minute <= 59):
+        weekday, hour, minute = (
+            effective_value.get(name) for name in ("weekday", "hour", "minute")
+        )
+        if any(
+            not isinstance(v, int) or isinstance(v, bool) for v in (weekday, hour, minute)
+        ) or not (0 <= weekday <= 6 and 0 <= hour <= 23 and 0 <= minute <= 59):
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Lịch sao lưu không hợp lệ")
         effective_value = {"weekday": weekday, "hour": hour, "minute": minute}
     if key == "desktop_agent_root":

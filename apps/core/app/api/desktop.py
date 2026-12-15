@@ -84,7 +84,9 @@ class BrowserConfirmRequest(DesktopIdentity):
 
 class BrowserPolicyConfig(BaseModel):
     domains: list[str] = Field(default_factory=list, max_length=100)
-    actions: list[Literal["read", "fill", "select", "click", "press", "submit"]] = Field(default_factory=lambda: ["read"], max_length=6)
+    actions: list[Literal["read", "fill", "select", "click", "press", "submit"]] = Field(
+        default_factory=lambda: ["read"], max_length=6
+    )
 
 
 class DesktopEnabledConfig(BaseModel):
@@ -255,7 +257,9 @@ async def _require_system_admin(session: AsyncSession, user: User) -> None:
 
 
 @router.get("/config/enabled")
-async def get_desktop_enabled(session: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+async def get_desktop_enabled(
+    session: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)
+):
     await _require_system_admin(session, user)
     settings = get_settings()
     token = settings.desktop_agent_token.get_secret_value()
@@ -263,17 +267,26 @@ async def get_desktop_enabled(session: AsyncSession = Depends(get_db), user: Use
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Desktop Agent chưa được cấu hình")
     try:
         async with httpx.AsyncClient(timeout=10) as client:
-            response = await client.get(f"{settings.desktop_agent_url.rstrip('/')}/config/enabled", headers={"X-Internal-Token": token})
+            response = await client.get(
+                f"{settings.desktop_agent_url.rstrip('/')}/config/enabled",
+                headers={"X-Internal-Token": token},
+            )
         response.raise_for_status()
         result = response.json()
     except (httpx.HTTPError, ValueError) as exc:
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Desktop Agent chưa khả dụng") from exc
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "Desktop Agent chưa khả dụng"
+        ) from exc
     await session.commit()
     return result
 
 
 @router.put("/config/enabled")
-async def set_desktop_enabled(payload: DesktopEnabledConfig, session: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+async def set_desktop_enabled(
+    payload: DesktopEnabledConfig,
+    session: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
     await _require_system_admin(session, user)
     settings = get_settings()
     token = settings.desktop_agent_token.get_secret_value()
@@ -281,15 +294,26 @@ async def set_desktop_enabled(payload: DesktopEnabledConfig, session: AsyncSessi
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Desktop Agent chưa được cấu hình")
     try:
         async with httpx.AsyncClient(timeout=10) as client:
-            response = await client.put(f"{settings.desktop_agent_url.rstrip('/')}/config/enabled", headers={"X-Internal-Token": token}, json=payload.model_dump())
+            response = await client.put(
+                f"{settings.desktop_agent_url.rstrip('/')}/config/enabled",
+                headers={"X-Internal-Token": token},
+                json=payload.model_dump(),
+            )
         response.raise_for_status()
         result = response.json()
     except httpx.HTTPStatusError as exc:
-        raise HTTPException(exc.response.status_code if exc.response.status_code < 500 else 502, "Desktop Agent từ chối cấu hình") from exc
+        raise HTTPException(
+            exc.response.status_code if exc.response.status_code < 500 else 502,
+            "Desktop Agent từ chối cấu hình",
+        ) from exc
     except httpx.HTTPError as exc:
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Desktop Agent chưa khả dụng") from exc
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "Desktop Agent chưa khả dụng"
+        ) from exc
     except ValueError as exc:
-        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "Desktop Agent trả về trạng thái không hợp lệ") from exc
+        raise HTTPException(
+            status.HTTP_502_BAD_GATEWAY, "Desktop Agent trả về trạng thái không hợp lệ"
+        ) from exc
     row = await session.get(SystemSetting, "desktop_enabled")
     value = {"value": payload.enabled}
     if row is None:
@@ -297,13 +321,23 @@ async def set_desktop_enabled(payload: DesktopEnabledConfig, session: AsyncSessi
     else:
         row.value = value
         row.updated_by = user.id
-    await append_audit(session, actor_user_id=user.id, action="desktop_agent_enabled_changed", object_type="system_setting", object_id="desktop_enabled", metadata={"enabled": payload.enabled}, ip_or_channel="dashboard")
+    await append_audit(
+        session,
+        actor_user_id=user.id,
+        action="desktop_agent_enabled_changed",
+        object_type="system_setting",
+        object_id="desktop_enabled",
+        metadata={"enabled": payload.enabled},
+        ip_or_channel="dashboard",
+    )
     await session.commit()
     return result
 
 
 @router.get("/config/browser-policy")
-async def get_browser_policy(session: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+async def get_browser_policy(
+    session: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)
+):
     await _require_system_admin(session, user)
     settings = get_settings()
     token = settings.desktop_agent_token.get_secret_value()
@@ -311,36 +345,68 @@ async def get_browser_policy(session: AsyncSession = Depends(get_db), user: User
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Desktop Agent chưa được cấu hình")
     try:
         async with httpx.AsyncClient(timeout=10) as client:
-            response = await client.get(f"{settings.desktop_agent_url.rstrip('/')}/config/browser-policy", headers={"X-Internal-Token": token})
+            response = await client.get(
+                f"{settings.desktop_agent_url.rstrip('/')}/config/browser-policy",
+                headers={"X-Internal-Token": token},
+            )
         response.raise_for_status()
         result = response.json()
     except (httpx.HTTPError, ValueError) as exc:
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Desktop Agent chưa khả dụng") from exc
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "Desktop Agent chưa khả dụng"
+        ) from exc
     await session.commit()
     return result
 
 
 @router.put("/config/browser-policy")
-async def set_browser_policy(payload: BrowserPolicyConfig, session: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+async def set_browser_policy(
+    payload: BrowserPolicyConfig,
+    session: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
     await _require_system_admin(session, user)
     if "read" not in payload.actions:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Danh sách hành động phải gồm read")
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, "Danh sách hành động phải gồm read"
+        )
     settings = get_settings()
     token = settings.desktop_agent_token.get_secret_value()
     if not token:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Desktop Agent chưa được cấu hình")
     try:
         async with httpx.AsyncClient(timeout=10) as client:
-            response = await client.put(f"{settings.desktop_agent_url.rstrip('/')}/config/browser-policy", headers={"X-Internal-Token": token}, json=payload.model_dump())
+            response = await client.put(
+                f"{settings.desktop_agent_url.rstrip('/')}/config/browser-policy",
+                headers={"X-Internal-Token": token},
+                json=payload.model_dump(),
+            )
         response.raise_for_status()
         result = response.json()
     except httpx.HTTPStatusError as exc:
-        raise HTTPException(exc.response.status_code if exc.response.status_code < 500 else 502, "Desktop Agent từ chối cấu hình whitelist") from exc
+        raise HTTPException(
+            exc.response.status_code if exc.response.status_code < 500 else 502,
+            "Desktop Agent từ chối cấu hình whitelist",
+        ) from exc
     except httpx.HTTPError as exc:
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Desktop Agent chưa khả dụng") from exc
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "Desktop Agent chưa khả dụng"
+        ) from exc
     except ValueError as exc:
-        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "Desktop Agent trả về cấu hình không hợp lệ") from exc
-    await append_audit(session, actor_user_id=user.id, action="desktop_browser_policy_changed", object_type="desktop_policy", metadata={"domain_count": len(result.get("domains", [])), "actions": result.get("actions", [])}, ip_or_channel="dashboard")
+        raise HTTPException(
+            status.HTTP_502_BAD_GATEWAY, "Desktop Agent trả về cấu hình không hợp lệ"
+        ) from exc
+    await append_audit(
+        session,
+        actor_user_id=user.id,
+        action="desktop_browser_policy_changed",
+        object_type="desktop_policy",
+        metadata={
+            "domain_count": len(result.get("domains", [])),
+            "actions": result.get("actions", []),
+        },
+        ip_or_channel="dashboard",
+    )
     await session.commit()
     return result
 
@@ -721,9 +787,7 @@ async def prepare_xlsx_edit(
     await session.commit()
     return {
         "confirmation_id": str(row.id),
-        "confirmation_hash": _desktop_confirmation_hash(
-            row.id, user.id, payload_hash, kind="xlsx"
-        ),
+        "confirmation_hash": _desktop_confirmation_hash(row.id, user.id, payload_hash, kind="xlsx"),
         "source_path": payload.source_path,
         "output_name": payload.output_name,
         "edit_count": len(payload.edits),
@@ -754,9 +818,7 @@ async def confirm_xlsx_edit(
         raise HTTPException(
             status.HTTP_409_CONFLICT, "Xác nhận XLSX đã hết hạn hoặc đã được sử dụng"
         )
-    expected_hash = _desktop_confirmation_hash(
-        row.id, user.id, row.payload_hash, kind="xlsx"
-    )
+    expected_hash = _desktop_confirmation_hash(row.id, user.id, row.payload_hash, kind="xlsx")
     if not hmac.compare_digest(expected_hash, payload.confirmation_hash):
         raise HTTPException(status.HTTP_409_CONFLICT, "Mã xác nhận không khớp với thao tác đã lưu")
     key = get_settings().field_encryption_key.get_secret_value()

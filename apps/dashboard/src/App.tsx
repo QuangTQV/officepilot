@@ -87,6 +87,9 @@ type BrowserPolicy = { domains: string[]; actions: Array<"read" | "fill" | "sele
 type BrowserDomainGuide = { domain: string; instructions: string; has_image: boolean; image_sha256: string | null; image_bytes: number | null; created_at: string; updated_at: string };
 type ConfigurableTool = { name: string; description: string; permission: string; reference_count: number };
 type ToolReference = { id: string; tool_name: string; title: string; source_name: string; sha256: string; created_at: string };
+type WorkflowDefinition = { code: string; name: string; purpose: string; instructions: string; examples: string[]; required_inputs: string[]; steps: string[]; business_rules: string[]; expected_output: string; enabled: boolean; version: number };
+type WorkflowStep = { name: string; description: string; permission: string };
+type WorkflowDraft = Omit<WorkflowDefinition, "version">;
 type AdminOverview = {
   toolCount: number;
   referenceCount: number;
@@ -110,6 +113,7 @@ const emptyEmployee = {
   personal_email: "", phone: "", position: "", department_id: "", manager_id: "",
   hire_date: "", termination_date: "", status: "active", national_id: "", address: "", notes: "",
 };
+const emptyWorkflow: WorkflowDraft = { code: "", name: "", purpose: "", instructions: "", examples: [""], required_inputs: [], steps: [], business_rules: [""], expected_output: "", enabled: false };
 
 export default function App() {
   const [user, setUser] = useState<CurrentUser | null>(null);
@@ -202,6 +206,12 @@ export default function App() {
   const [leaveAutoApproval, setLeaveAutoApproval] = useState<LeaveAutoApprovalConfig>({ enabled: false, max_days: 0, source: "default" });
   const [configurableTools, setConfigurableTools] = useState<ConfigurableTool[]>([]);
   const [toolReferences, setToolReferences] = useState<ToolReference[]>([]);
+  const [workflows, setWorkflows] = useState<WorkflowDefinition[]>([]);
+  const [workflowHistory, setWorkflowHistory] = useState<Record<string, { version: number; definition: WorkflowDefinition }[]>>({});
+  const [workflowSteps, setWorkflowSteps] = useState<WorkflowStep[]>([]);
+  const [workflowDraft, setWorkflowDraft] = useState<WorkflowDraft>(emptyWorkflow);
+  const [workflowEditingCode, setWorkflowEditingCode] = useState<string | null>(null);
+  const [savingWorkflows, setSavingWorkflows] = useState(false);
   const [referenceToolName, setReferenceToolName] = useState("");
   const [referenceFile, setReferenceFile] = useState<File | null>(null);
   const [savingLeaveAutoApproval, setSavingLeaveAutoApproval] = useState(false);
@@ -381,6 +391,13 @@ export default function App() {
         setToolReferences(references);
         setReferenceToolName((current) => current || tools[0]?.name || "");
       })
+      .catch((cause: unknown) => setError(message(cause)));
+  }, [api, tab, user]);
+
+  useEffect(() => {
+    if (!user || user.role !== "superadmin" || tab !== "workflow_config") return;
+    api<{ workflows: WorkflowDefinition[]; history: Record<string, { version: number; definition: WorkflowDefinition }[]>; available_steps: WorkflowStep[] }>("/tool-config/workflows")
+      .then((result) => { setWorkflows(result.workflows); setWorkflowHistory(result.history); setWorkflowSteps(result.available_steps); })
       .catch((cause: unknown) => setError(message(cause)));
   }, [api, tab, user]);
 
@@ -1098,6 +1115,52 @@ export default function App() {
     }
   }
 
+  function editWorkflow(workflow?: WorkflowDefinition) {
+    if (!workflow) {
+      setWorkflowEditingCode(null);
+      setWorkflowDraft({ ...emptyWorkflow, examples: [""], business_rules: [""] });
+      return;
+    }
+    setWorkflowEditingCode(workflow.code);
+    const { version: _version, ...draft } = workflow;
+    setWorkflowDraft(draft);
+  }
+
+  async function saveWorkflow(event: FormEvent) {
+    event.preventDefault();
+    setSavingWorkflows(true);
+    try {
+      const workflow = {
+        ...workflowDraft,
+        code: workflowDraft.code.trim(),
+        examples: workflowDraft.examples.map((item) => item.trim()).filter(Boolean),
+        required_inputs: workflowDraft.required_inputs.map((item) => item.trim()).filter(Boolean),
+        business_rules: workflowDraft.business_rules.map((item) => item.trim()).filter(Boolean),
+      };
+      const next = workflows.filter((item) => item.code !== workflowEditingCode && item.code !== workflow.code);
+      const saved = await api<{ workflows: WorkflowDefinition[]; history: Record<string, { version: number; definition: WorkflowDefinition }[]> }>("/tool-config/workflows", {
+        method: "PUT", body: JSON.stringify({ workflows: [...next, workflow] }),
+      });
+      setWorkflows(saved.workflows);
+      setWorkflowHistory(saved.history);
+      editWorkflow();
+      setNotice("Đã lưu workflow. Agent sẽ dùng cấu hình ở các lượt chat mới.");
+    } catch (cause) { setError(message(cause)); }
+    finally { setSavingWorkflows(false); }
+  }
+
+  async function toggleWorkflow(workflow: WorkflowDefinition) {
+    try {
+      const next = workflows.map((item) => item.code === workflow.code ? { ...item, enabled: !item.enabled } : item);
+      const saved = await api<{ workflows: WorkflowDefinition[]; history: Record<string, { version: number; definition: WorkflowDefinition }[]> }>("/tool-config/workflows", {
+        method: "PUT", body: JSON.stringify({ workflows: next }),
+      });
+      setWorkflows(saved.workflows);
+      setWorkflowHistory(saved.history);
+      setNotice(`Đã ${workflow.enabled ? "tắt" : "bật"} workflow ${workflow.name}.`);
+    } catch (cause) { setError(message(cause)); }
+  }
+
   async function saveGmailConfig(event: FormEvent) {
     event.preventDefault();
     try {
@@ -1296,7 +1359,7 @@ export default function App() {
       {user.role === "superadmin" && <button className={tab === "access" ? "nav active" : "nav"} onClick={() => setTab("access")}>⌘ <span>Vai trò & quyền</span></button>}
       <button className={tab === "departments" ? "nav active" : "nav"} onClick={() => setTab("departments")}>▦ <span>Phòng ban</span></button>
       {["superadmin", "hr"].includes(user.role ?? "") && <button className={tab === "imports" ? "nav active" : "nav"} onClick={() => setTab("imports")}>⇧ <span>Import hồ sơ</span></button>}
-      {user.role === "superadmin" && <button className={tab === "admin" || tab === "tool_config" || tab === "llm_config" ? "nav active" : "nav"} onClick={() => setTab("admin")}>⚙ <span>Trung tâm quản trị</span></button>}
+      {user.role === "superadmin" && <button className={tab === "admin" || tab === "tool_config" || tab === "llm_config" || tab === "workflow_config" ? "nav active" : "nav"} onClick={() => setTab("admin")}>⚙ <span>Trung tâm quản trị</span></button>}
       {["superadmin", "hr", "ceo"].includes(user.role ?? "") && <button className={tab === "contracts" ? "nav active" : "nav"} onClick={() => setTab("contracts")}>▧ <span>Hợp đồng</span></button>}
       {["superadmin", "hr", "ceo"].includes(user.role ?? "") && <button className={tab === "desktop" ? "nav active" : "nav"} onClick={() => setTab("desktop")}>▣ <span>Tài liệu máy HR</span></button>}
       {["ceo", "deputy_director"].includes(user.role ?? "") && <button className={tab === "documents" ? "nav active" : "nav"} onClick={() => setTab("documents")}>▤ <span>Duyệt tài liệu</span></button>}
@@ -1304,7 +1367,7 @@ export default function App() {
       <div className="sidebar-foot"><span className="avatar">{user.username.slice(0, 1).toUpperCase()}</span><div className="user-meta"><strong>{user.username}</strong><small>{user.role ?? "Quản trị"}</small></div><button className="icon-button" title="Đăng xuất" onClick={logout}>↗</button></div>
     </aside>
     <main className="main">
-      <header className="topbar"><div><p className="eyebrow">HR CORE / LOCAL DASHBOARD</p><h1>{tab === "admin" ? "Trung tâm quản trị" : tab === "employees" ? "Hồ sơ nhân viên" : tab === "access" ? "Vai trò & quyền" : tab === "documents" ? "Duyệt tài liệu" : tab === "verification" ? "Xác minh email" : tab === "desktop" ? "Tài liệu máy HR" : tab === "imports" ? "Import hồ sơ" : tab === "operations" ? "Vận hành hệ thống" : tab === "llm_config" ? "AI & nhà cung cấp" : tab === "tool_config" ? "Tự động hóa & tài liệu tool" : tab === "mcp" ? "Tích hợp MCP" : tab === "contracts" ? "Hợp đồng" : "Phòng ban"}</h1></div><div className="topbar-right"><span className="local-pill"><i /> Chạy cục bộ</span><span className="today">{new Intl.DateTimeFormat("vi-VN", { dateStyle: "medium" }).format(new Date())}</span></div></header>
+      <header className="topbar"><div><p className="eyebrow">HR CORE / LOCAL DASHBOARD</p><h1>{tab === "admin" ? "Trung tâm quản trị" : tab === "employees" ? "Hồ sơ nhân viên" : tab === "access" ? "Vai trò & quyền" : tab === "documents" ? "Duyệt tài liệu" : tab === "verification" ? "Xác minh email" : tab === "desktop" ? "Tài liệu máy HR" : tab === "imports" ? "Import hồ sơ" : tab === "operations" ? "Vận hành hệ thống" : tab === "llm_config" ? "AI & nhà cung cấp" : tab === "tool_config" ? "Tự động hóa & tài liệu tool" : tab === "workflow_config" ? "Quy trình nghiệp vụ" : tab === "mcp" ? "Tích hợp MCP" : tab === "contracts" ? "Hợp đồng" : "Phòng ban"}</h1></div><div className="topbar-right"><span className="local-pill"><i /> Chạy cục bộ</span><span className="today">{new Intl.DateTimeFormat("vi-VN", { dateStyle: "medium" }).format(new Date())}</span></div></header>
       {(error || notice) && <div className={error ? "flash error" : "flash success"}>{error || notice}<button onClick={() => { setError(""); setNotice(""); }}>×</button></div>}
       {tab === "admin" && <>
         <section className="admin-welcome"><div><p className="eyebrow">SUPERADMIN</p><h2>Quản lý cấu hình và kết nối</h2><p className="muted">Các khu vực được nhóm theo mục đích; trang này tóm tắt trạng thái để admin biết nơi cần cấu hình hoặc xử lý tiếp.</p></div></section>
@@ -1312,12 +1375,34 @@ export default function App() {
           <button className="admin-card" onClick={() => setTab("access")}><span className="admin-card-icon">♙</span><strong>Tài khoản & quyền</strong><p>Tạo tài khoản Dashboard, gán vai trò, phạm vi và ma trận quyền.</p><span className="admin-card-link">Mở quản lý quyền →</span></button>
           <button className="admin-card" onClick={() => setTab("llm_config")}><span className="admin-card-icon">✦</span><strong>AI & nhà cung cấp</strong><p>Chọn provider và model theo từng profile, chỉnh endpoint, giới hạn và chính sách dữ liệu.</p><small>{llmProfiles.length ? `${llmProfiles.length} profile chat · ${llmProfiles.filter((profile) => profile.data_policy === "local_only").length} profile local-only` : "Đang tải trạng thái profile…"}</small><span className="admin-card-link">Cấu hình provider & profile →</span></button>
           <button className="admin-card" onClick={() => setTab("tool_config")}><span className="admin-card-icon">⚙</span><strong>Tự động hóa & tri thức tool</strong><p>Cấu hình tự duyệt nghỉ phép theo điều kiện; gắn tài liệu tham chiếu cho từng tool.</p><small>{adminOverview ? `${adminOverview.toolCount} tool · ${adminOverview.referenceCount} tài liệu · Tự duyệt nghỉ ${adminOverview.leaveAutomationEnabled ? "đang bật" : "đang tắt"}` : "Đang tải trạng thái cấu hình…"}</small><span className="admin-card-link">Mở tự động hóa & tài liệu →</span></button>
+          <button className="admin-card" onClick={() => setTab("workflow_config")}><span className="admin-card-icon">⇢</span><strong>Quy trình nghiệp vụ</strong><p>Ghép yêu cầu thường gặp với các tool tra cứu có sẵn, dữ liệu bắt buộc và quy tắc HR đã duyệt.</p><small>{workflows.filter((item) => item.enabled).length} workflow đang bật</small><span className="admin-card-link">Cấu hình quy trình →</span></button>
           <button className="admin-card" onClick={() => setTab("mcp")}><span className="admin-card-icon">⌘</span><strong>Tích hợp MCP</strong><p>Khai báo server, khám phá tool và duyệt riêng từng tool trước khi bật.</p><small>{adminOverview ? `${adminOverview.mcpEnabledCount}/${adminOverview.mcpServerCount} server đang bật` : "Đang tải trạng thái kết nối…"}</small><span className="admin-card-link">Mở cấu hình MCP →</span></button>
           <button className="admin-card" onClick={() => setTab("operations")}><span className="admin-card-icon">◷</span><strong>Vận hành, máy HR & sao lưu</strong><p>Theo dõi dịch vụ, sửa thư mục sandbox, xem sự cố và lịch sử sao lưu.</p><small>{adminOverview ? `${adminOverview.componentCount} thành phần · ${adminOverview.unavailableCount} không khả dụng` : "Đang tải tình trạng dịch vụ…"}</small><span className="admin-card-link">Mở vận hành hệ thống →</span></button>
           <button className="admin-card" onClick={() => setTab("desktop")}><span className="admin-card-icon">▣</span><strong>Tài liệu & công cụ máy HR</strong><p>Thực hiện thao tác Office/PDF trên máy HR trong giới hạn thư mục sandbox.</p><span className="admin-card-link">Mở công cụ máy HR →</span></button>
           <button className="admin-card" onClick={() => setTab("contracts")}><span className="admin-card-icon">▧</span><strong>Mẫu hợp đồng & in</strong><p>Quản lý mẫu DOCX, tạo bản nháp có xác nhận và theo dõi hợp đồng.</p><span className="admin-card-link">Mở quản lý hợp đồng →</span></button>
         </section>
         <p className="admin-footnote">API key, OAuth token và khóa mã hóa không hiển thị tại đây. Bí mật tiếp tục được quản lý ngoài Dashboard.</p>
+      </>}
+      {tab === "workflow_config" && user.role === "superadmin" && <>
+        <section className="panel">
+          <div className="panel-head"><div><h2>{workflowEditingCode ? "Sửa workflow" : "Tạo workflow"}</h2><p className="muted">Chỉ ghép tool tra cứu có sẵn. Agent vẫn kiểm tra quyền người gửi và hỏi lại khi thiếu thông tin.</p></div></div>
+          <form className="form-grid" onSubmit={saveWorkflow}>
+            <label>Mã workflow<input value={workflowDraft.code} readOnly={!!workflowEditingCode} onChange={(event) => setWorkflowDraft({ ...workflowDraft, code: event.target.value })} placeholder="leave_balance_lookup" required pattern="[a-z][a-z0-9_]{1,59}" /></label>
+            <label>Tên hiển thị<input value={workflowDraft.name} onChange={(event) => setWorkflowDraft({ ...workflowDraft, name: event.target.value })} maxLength={120} required /></label>
+            <label className="wide-field">Mục đích<input value={workflowDraft.purpose} onChange={(event) => setWorkflowDraft({ ...workflowDraft, purpose: event.target.value })} maxLength={1000} required placeholder="Tra cứu số dư phép của nhân viên theo năm" /></label>
+            <label className="wide-field">Mô tả workflow bằng text<textarea value={workflowDraft.instructions} onChange={(event) => setWorkflowDraft({ ...workflowDraft, instructions: event.target.value })} rows={5} maxLength={5000} required placeholder="Ví dụ: Khi nhân viên xin nghỉ, kiểm tra thông tin đơn và lưu vào các hệ thống được kết nối. Nếu thiếu ngày nghỉ thì hỏi lại." /><small>Agent chỉ được dùng tool/quyền hiện có. Bước chưa có connector sẽ được báo chưa hỗ trợ; không nhập mật khẩu, token hay chỉ dẫn chạy lệnh.</small></label>
+            <label className="wide-field">Câu người dùng có thể hỏi<textarea value={workflowDraft.examples.join("\n")} onChange={(event) => setWorkflowDraft({ ...workflowDraft, examples: event.target.value.split("\n") })} rows={3} placeholder="Mỗi dòng một câu ví dụ" required /></label>
+            <label className="wide-field">Thông tin cần có<textarea value={workflowDraft.required_inputs.join("\n")} onChange={(event) => setWorkflowDraft({ ...workflowDraft, required_inputs: event.target.value.split("\n") })} rows={2} placeholder="Ví dụ: employee_code, year — mỗi dòng một khóa snake_case" /></label>
+            <fieldset className="wide-field"><legend>Các bước tra cứu theo thứ tự</legend><div className="weekday-options">{workflowSteps.map((step) => <label key={step.name}><input type="checkbox" checked={workflowDraft.steps.includes(step.name)} onChange={(event) => setWorkflowDraft({ ...workflowDraft, steps: event.target.checked ? [...workflowDraft.steps, step.name] : workflowDraft.steps.filter((name) => name !== step.name) })} /> {step.name}<small>{step.description} · Quyền: {step.permission || "chưa cấu hình"}</small></label>)}</div></fieldset>
+            <label className="wide-field">Quy tắc nghiệp vụ HR đã duyệt<textarea value={workflowDraft.business_rules.join("\n")} onChange={(event) => setWorkflowDraft({ ...workflowDraft, business_rules: event.target.value.split("\n") })} rows={3} placeholder="Mỗi dòng một quy tắc. Không nhập công thức chưa được HR duyệt." /></label>
+            <label className="wide-field">Kết quả mong đợi<input value={workflowDraft.expected_output} onChange={(event) => setWorkflowDraft({ ...workflowDraft, expected_output: event.target.value })} maxLength={1000} required placeholder="Ví dụ: số dư năm, số đã dùng, số còn lại" /></label>
+            <label className="wide-field"><input type="checkbox" style={{ width: "auto" }} checked={workflowDraft.enabled} onChange={(event) => setWorkflowDraft({ ...workflowDraft, enabled: event.target.checked })} /> Bật workflow cho các lượt chat mới</label>
+            <div className="button-row wide-field"><button className="primary" disabled={savingWorkflows || workflowDraft.steps.length === 0}>{savingWorkflows ? "Đang lưu…" : "Lưu workflow"}</button><button type="button" className="secondary" onClick={() => editWorkflow()}>Làm mới</button></div>
+          </form>
+        </section>
+        <section className="panel"><div className="panel-head"><div><h2>Workflow đã cấu hình</h2><p className="muted">Mỗi lần sửa tạo version mới và được ghi audit. Chỉ workflow bật mới được đưa vào hướng dẫn agent.</p></div></div>
+          <div className="table-wrap"><table><thead><tr><th>TÊN</th><th>MÃ</th><th>TOOL THEO THỨ TỰ</th><th>VERSION</th><th>TRẠNG THÁI</th><th></th></tr></thead><tbody>{workflows.map((workflow) => <tr key={workflow.code}><td>{workflow.name}<small>{workflow.purpose}</small></td><td><code>{workflow.code}</code></td><td>{workflow.steps.join(" → ")}</td><td>v{workflow.version}<small>{(workflowHistory[workflow.code] ?? []).map((entry) => `v${entry.version}`).join(", ") || "Chưa có bản cũ"}</small></td><td>{workflow.enabled ? "Đang bật" : "Đang tắt"}</td><td><div className="button-row"><button className="secondary" onClick={() => editWorkflow(workflow)}>Sửa</button><button className="secondary" onClick={() => void toggleWorkflow(workflow)}>{workflow.enabled ? "Tắt" : "Bật"}</button></div></td></tr>)}{!workflows.length && <tr><td colSpan={6} className="empty">Chưa có workflow.</td></tr>}</tbody></table></div>
+        </section>
       </>}
       {tab === "employees" && <section>
         <div className="stats-row"><article className="stat-card"><span>Tổng nhân viên</span><strong>{employeeTotal}</strong><small>Hồ sơ trong hệ thống</small></article><article className="stat-card"><span>Đang làm việc</span><strong>{employees.filter((e) => e.status === "active").length}</strong><small>Trong trang hiện tại</small></article><article className="stat-card"><span>Phòng ban</span><strong>{departments.length}</strong><small>Đơn vị đã thiết lập</small></article></div>

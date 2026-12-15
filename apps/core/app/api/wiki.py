@@ -326,9 +326,7 @@ async def search_wiki(
     lexical_rank = {item[0].id: rank for rank, item in enumerate(lexical, start=1)}
     vector_rank: dict[uuid.UUID, int] = {}
     try:
-        query_vector = (
-            await create_llm_gateway().embed([payload.query], sensitivity="high")
-        )[0]
+        query_vector = (await create_llm_gateway().embed([payload.query], sensitivity="high"))[0]
         vector_ids = list(
             (
                 await session.scalars(

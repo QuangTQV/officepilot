@@ -10,7 +10,17 @@ from pathlib import Path
 from typing import Any
 from zipfile import BadZipFile, ZipFile
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Response,
+    UploadFile,
+    status,
+)
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -25,13 +35,13 @@ from apps.core.app.models.tool_config import BrowserDomainGuide, ToolReferenceDo
 from apps.core.app.security.crypto import EncryptionError, decrypt_field, encrypt_field
 from apps.core.app.services.audit import append_audit
 from apps.core.app.services.tool_configuration import (
-    LEAVE_AUTO_APPROVAL_KEY,
-    MAX_LEAVE_AUTO_APPROVAL_DAYS,
     GMAIL_WATCHER_CONFIG_KEY,
-    get_gmail_watcher_config,
+    LEAVE_AUTO_APPROVAL_KEY,
     LEAVE_CALENDAR_KEY,
-    get_leave_calendar_config,
+    MAX_LEAVE_AUTO_APPROVAL_DAYS,
+    get_gmail_watcher_config,
     get_leave_auto_approval_config,
+    get_leave_calendar_config,
 )
 
 router = APIRouter(prefix="/tool-config", tags=["tool configuration"])
@@ -72,6 +82,63 @@ class BrowserDomainGuideUpdate(BaseModel):
     instructions: str = Field(min_length=1, max_length=12_000)
 
 
+WORKFLOW_REGISTRY_KEY = "admin_workflow_registry"
+WORKFLOW_ALLOWED_TOOLS = {
+    "search_employees",
+    "get_employee_profile",
+    "get_contract_info",
+    "get_salary_info",
+    "list_leave_requests",
+    "get_leave_balance",
+    "search_knowledge",
+    "search_wiki",
+    "read_wiki_page",
+    "fs_search",
+    "fs_read",
+    "office_read",
+    "browser_read",
+}
+
+
+class WorkflowDefinitionInput(BaseModel):
+    code: str = Field(pattern=r"^[a-z][a-z0-9_]{1,59}$")
+    name: str = Field(min_length=2, max_length=120)
+    purpose: str = Field(min_length=10, max_length=1000)
+    instructions: str = Field(min_length=10, max_length=5000)
+    examples: list[str] = Field(min_length=1, max_length=20)
+    required_inputs: list[str] = Field(default_factory=list, max_length=20)
+    steps: list[str] = Field(min_length=1, max_length=10)
+    business_rules: list[str] = Field(default_factory=list, max_length=20)
+    expected_output: str = Field(min_length=5, max_length=1000)
+    enabled: bool = False
+
+    @model_validator(mode="after")
+    def validate_workflow(self) -> WorkflowDefinitionInput:
+        if len(set(self.steps)) != len(self.steps):
+            raise ValueError("Các bước workflow không được trùng")
+        invalid_steps = set(self.steps) - WORKFLOW_ALLOWED_TOOLS
+        if invalid_steps:
+            raise ValueError("Workflow chỉ được dùng tool tra cứu đã đăng ký")
+        if any(not value.strip() or len(value) > 240 for value in self.examples):
+            raise ValueError("Câu ví dụ phải có nội dung và tối đa 240 ký tự")
+        if any(not re.fullmatch(r"[a-z][a-z0-9_]{1,59}", value) for value in self.required_inputs):
+            raise ValueError("Tên thông tin bắt buộc phải dùng snake_case")
+        if any(not value.strip() or len(value) > 500 for value in self.business_rules):
+            raise ValueError("Mỗi quy tắc cần có nội dung, tối đa 500 ký tự")
+        return self
+
+
+class WorkflowRegistryUpdate(BaseModel):
+    workflows: list[WorkflowDefinitionInput] = Field(max_length=50)
+
+    @model_validator(mode="after")
+    def unique_codes(self) -> WorkflowRegistryUpdate:
+        codes = [workflow.code for workflow in self.workflows]
+        if len(codes) != len(set(codes)):
+            raise ValueError("Mã workflow không được trùng")
+        return self
+
+
 def _normalize_browser_domain(value: str) -> str:
     domain = value.strip().rstrip(".").casefold()
     pattern = re.compile(
@@ -79,7 +146,10 @@ def _normalize_browser_domain(value: str) -> str:
         r"(?:\.(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?))*$"
     )
     if not pattern.fullmatch(domain):
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Chỉ nhập hostname chính xác, không nhập URL hoặc wildcard")
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "Chỉ nhập hostname chính xác, không nhập URL hoặc wildcard",
+        )
     return domain
 
 
@@ -101,7 +171,9 @@ def _validate_browser_guide_image(raw: bytes, content_type: str | None) -> None:
 def _browser_guide_summary(row: BrowserDomainGuide) -> dict[str, Any]:
     return {
         "domain": row.domain,
-        "instructions": decrypt_field(row.instructions_enc, get_settings().field_encryption_key.get_secret_value()),
+        "instructions": decrypt_field(
+            row.instructions_enc, get_settings().field_encryption_key.get_secret_value()
+        ),
         "has_image": row.image_enc is not None,
         "image_sha256": row.image_sha256,
         "image_bytes": row.image_bytes,
@@ -110,9 +182,7 @@ def _browser_guide_summary(row: BrowserDomainGuide) -> dict[str, Any]:
     }
 
 
-async def _require_superadmin(
-    session: AsyncSession, user: User, permission: str
-) -> None:
+async def _require_superadmin(session: AsyncSession, user: User, permission: str) -> None:
     await require_permission(session, user, permission)
     role_code = await session.scalar(select(Role.code).where(Role.id == user.role_id))
     if role_code != "superadmin":
@@ -142,15 +212,21 @@ def _extract_reference_text(raw: bytes, filename: str) -> str:
         try:
             text = raw.decode("utf-8-sig")
         except UnicodeDecodeError as exc:
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "File cần dùng mã hóa UTF-8") from exc
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT, "File cần dùng mã hóa UTF-8"
+            ) from exc
     elif extension == ".docx":
         try:
             with ZipFile(BytesIO(raw)) as archive:
                 members = archive.infolist()
                 if len(members) > 2000 or sum(item.file_size for item in members) > 50_000_000:
-                    raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, "DOCX giải nén vượt giới hạn")
+                    raise HTTPException(
+                        status.HTTP_413_CONTENT_TOO_LARGE, "DOCX giải nén vượt giới hạn"
+                    )
         except BadZipFile as exc:
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "File DOCX không hợp lệ") from exc
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT, "File DOCX không hợp lệ"
+            ) from exc
         try:
             from docx import Document as WordDocument
 
@@ -165,14 +241,18 @@ def _extract_reference_text(raw: bytes, filename: str) -> str:
         except HTTPException:
             raise
         except Exception as exc:
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Không thể đọc DOCX") from exc
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT, "Không thể đọc DOCX"
+            ) from exc
     elif extension == ".pdf":
         try:
             from pypdf import PdfReader
 
             reader = PdfReader(BytesIO(raw), strict=True)
             if reader.is_encrypted or len(reader.pages) > 100:
-                raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "PDF mã hóa hoặc vượt 100 trang")
+                raise HTTPException(
+                    status.HTTP_422_UNPROCESSABLE_CONTENT, "PDF mã hóa hoặc vượt 100 trang"
+                )
             text = "\n".join(page.extract_text() or "" for page in reader.pages)
         except HTTPException:
             raise
@@ -187,7 +267,9 @@ def _extract_reference_text(raw: bytes, filename: str) -> str:
     if not text:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Không trích xuất được văn bản")
     if len(text) > MAX_REFERENCE_CHARS:
-        raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, "Văn bản trích xuất vượt 100.000 ký tự")
+        raise HTTPException(
+            status.HTTP_413_CONTENT_TOO_LARGE, "Văn bản trích xuất vượt 100.000 ký tự"
+        )
     return text
 
 
@@ -200,13 +282,19 @@ async def get_leave_auto_approval(
 
 
 @router.get("/gmail")
-async def get_gmail_config(session: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)) -> dict[str, Any]:
+async def get_gmail_config(
+    session: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)
+) -> dict[str, Any]:
     await _require_superadmin(session, user, "system.llm.manage")
     return await get_gmail_watcher_config(session)
 
 
 @router.put("/gmail")
-async def set_gmail_config(payload: GmailWatcherConfigUpdate, session: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)) -> dict[str, Any]:
+async def set_gmail_config(
+    payload: GmailWatcherConfigUpdate,
+    session: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict[str, Any]:
     await _require_superadmin(session, user, "system.llm.manage")
     row = await session.get(SystemSetting, GMAIL_WATCHER_CONFIG_KEY)
     value = payload.model_dump()
@@ -215,27 +303,49 @@ async def set_gmail_config(payload: GmailWatcherConfigUpdate, session: AsyncSess
     else:
         row.value = value
         row.updated_by = user.id
-    await append_audit(session, actor_user_id=user.id, action="gmail_watcher_config_changed", object_type="system_setting", object_id=GMAIL_WATCHER_CONFIG_KEY, metadata=value, ip_or_channel="dashboard")
+    await append_audit(
+        session,
+        actor_user_id=user.id,
+        action="gmail_watcher_config_changed",
+        object_type="system_setting",
+        object_id=GMAIL_WATCHER_CONFIG_KEY,
+        metadata=value,
+        ip_or_channel="dashboard",
+    )
     await session.commit()
     return {**value, "source": "database"}
 
 
 @router.get("/leave-calendar")
-async def get_leave_calendar(session: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)) -> dict[str, Any]:
+async def get_leave_calendar(
+    session: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)
+) -> dict[str, Any]:
     await _require_superadmin(session, user, "system.llm.manage")
     return await get_leave_calendar_config(session)
 
 
 @router.put("/leave-calendar")
-async def set_leave_calendar(payload: LeaveCalendarUpdate, session: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)) -> dict[str, Any]:
+async def set_leave_calendar(
+    payload: LeaveCalendarUpdate,
+    session: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict[str, Any]:
     await _require_superadmin(session, user, "system.llm.manage")
-    if any(day < 0 or day > 6 for day in payload.working_days) or len(set(payload.working_days)) != len(payload.working_days):
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Ngày làm việc phải là lựa chọn duy nhất từ thứ Hai đến Chủ nhật")
+    if any(day < 0 or day > 6 for day in payload.working_days) or len(
+        set(payload.working_days)
+    ) != len(payload.working_days):
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "Ngày làm việc phải là lựa chọn duy nhất từ thứ Hai đến Chủ nhật",
+        )
     from datetime import date
+
     try:
         holidays = sorted({date.fromisoformat(value).isoformat() for value in payload.holidays})
     except ValueError as exc:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Ngày lễ cần theo định dạng YYYY-MM-DD") from exc
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, "Ngày lễ cần theo định dạng YYYY-MM-DD"
+        ) from exc
     value = {"working_days": sorted(payload.working_days), "holidays": holidays}
     row = await session.get(SystemSetting, LEAVE_CALENDAR_KEY)
     if row is None:
@@ -243,7 +353,15 @@ async def set_leave_calendar(payload: LeaveCalendarUpdate, session: AsyncSession
     else:
         row.value = value
         row.updated_by = user.id
-    await append_audit(session, actor_user_id=user.id, action="leave_calendar_changed", object_type="system_setting", object_id=LEAVE_CALENDAR_KEY, metadata={"working_days": value["working_days"], "holiday_count": len(holidays)}, ip_or_channel="dashboard")
+    await append_audit(
+        session,
+        actor_user_id=user.id,
+        action="leave_calendar_changed",
+        object_type="system_setting",
+        object_id=LEAVE_CALENDAR_KEY,
+        metadata={"working_days": value["working_days"], "holiday_count": len(holidays)},
+        ip_or_channel="dashboard",
+    )
     await session.commit()
     return {**value, "source": "database"}
 
@@ -285,8 +403,9 @@ async def list_configurable_tools(
     counts = dict(
         (
             await session.execute(
-                select(ToolReferenceDocument.tool_name, func.count(ToolReferenceDocument.id))
-                .group_by(ToolReferenceDocument.tool_name)
+                select(
+                    ToolReferenceDocument.tool_name, func.count(ToolReferenceDocument.id)
+                ).group_by(ToolReferenceDocument.tool_name)
             )
         ).all()
     )
@@ -300,6 +419,87 @@ async def list_configurable_tools(
         for tool in TOOLS
         if tool.name in REFERENCE_TOOL_NAMES
     ]
+
+
+@router.get("/workflows")
+async def get_workflow_registry(
+    session: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)
+) -> dict[str, Any]:
+    await _require_superadmin(session, user, "system.llm.manage")
+    row = await session.get(SystemSetting, WORKFLOW_REGISTRY_KEY)
+    registry = row.value if row and isinstance(row.value, dict) else {}
+    tool_map = {tool.name: tool for tool in TOOLS}
+    return {
+        "workflows": registry.get("workflows", []),
+        "history": registry.get("history", {}),
+        "available_steps": [
+            {
+                "name": name,
+                "description": tool_map[name].description,
+                "permission": TOOL_PERMISSIONS.get(name, ""),
+            }
+            for name in sorted(WORKFLOW_ALLOWED_TOOLS)
+            if name in tool_map
+        ],
+    }
+
+
+@router.put("/workflows")
+async def update_workflow_registry(
+    payload: WorkflowRegistryUpdate,
+    session: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    await _require_superadmin(session, user, "system.llm.manage")
+    row = await session.get(SystemSetting, WORKFLOW_REGISTRY_KEY)
+    existing = row.value if row and isinstance(row.value, dict) else {}
+    old_by_code = {
+        item.get("code"): item
+        for item in existing.get("workflows", [])
+        if isinstance(item, dict) and isinstance(item.get("code"), str)
+    }
+    history = dict(existing.get("history", {}))
+    saved: list[dict[str, Any]] = []
+    for workflow in payload.workflows:
+        definition = workflow.model_dump()
+        old = old_by_code.get(workflow.code)
+        old_definition = {key: old.get(key) for key in definition} if old else None
+        if old and old_definition == definition:
+            version = int(old.get("version", 1))
+        else:
+            version = int(old.get("version", 0)) + 1 if old else 1
+            versions = list(history.get(workflow.code, []))
+            if old:
+                versions.append({"version": old.get("version", 1), "definition": old})
+            history[workflow.code] = versions[-20:]
+        saved.append({**definition, "version": version})
+    value = {"workflows": saved, "history": history}
+    if row is None:
+        row = SystemSetting(key=WORKFLOW_REGISTRY_KEY, value=value, updated_by=user.id)
+        session.add(row)
+    else:
+        row.value = value
+        row.updated_by = user.id
+    await append_audit(
+        session,
+        actor_user_id=user.id,
+        action="workflow_registry_changed",
+        object_type="system_setting",
+        object_id=WORKFLOW_REGISTRY_KEY,
+        metadata={
+            "workflows": [
+                {
+                    "code": item["code"],
+                    "version": item["version"],
+                    "enabled": item["enabled"],
+                }
+                for item in saved
+            ]
+        },
+        ip_or_channel="dashboard",
+    )
+    await session.commit()
+    return {"workflows": saved, "history": history}
 
 
 @router.get("/references")
@@ -367,7 +567,9 @@ async def upload_tool_reference(
     try:
         content_enc = encrypt_field(text, encryption_key)
     except EncryptionError as exc:
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Chưa cấu hình khóa mã hóa tài liệu") from exc
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "Chưa cấu hình khóa mã hóa tài liệu"
+        ) from exc
     row = ToolReferenceDocument(
         tool_name=tool_name,
         title=source_name,
@@ -408,7 +610,9 @@ async def delete_tool_reference(
     try:
         row_id = uuid.UUID(reference_id)
     except ValueError as exc:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Không tìm thấy tài liệu tham chiếu") from exc
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND, "Không tìm thấy tài liệu tham chiếu"
+        ) from exc
     row = await session.get(ToolReferenceDocument, row_id)
     if row is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Không tìm thấy tài liệu tham chiếu")
@@ -432,7 +636,9 @@ async def list_browser_guides(
 ) -> list[dict[str, Any]]:
     await _require_superadmin(session, user, "system.llm.manage")
     rows = list(
-        (await session.scalars(select(BrowserDomainGuide).order_by(BrowserDomainGuide.domain))).all()
+        (
+            await session.scalars(select(BrowserDomainGuide).order_by(BrowserDomainGuide.domain))
+        ).all()
     )
     await append_audit(
         session,
@@ -454,13 +660,17 @@ async def create_browser_guide(
 ) -> dict[str, Any]:
     await _require_superadmin(session, user, "system.llm.manage")
     domain = _normalize_browser_domain(payload.domain)
-    if await session.scalar(select(BrowserDomainGuide.id).where(BrowserDomainGuide.domain == domain)):
+    if await session.scalar(
+        select(BrowserDomainGuide.id).where(BrowserDomainGuide.domain == domain)
+    ):
         raise HTTPException(status.HTTP_409_CONFLICT, "Domain này đã có hướng dẫn")
     key = get_settings().field_encryption_key.get_secret_value()
     try:
         encrypted = encrypt_field(payload.instructions.strip(), key)
     except EncryptionError as exc:
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Chưa cấu hình khóa mã hóa hướng dẫn") from exc
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "Chưa cấu hình khóa mã hóa hướng dẫn"
+        ) from exc
     row = BrowserDomainGuide(
         domain=domain,
         instructions_enc=encrypted,
@@ -475,7 +685,12 @@ async def create_browser_guide(
         action="browser_domain_guide_created",
         object_type="browser_domain_guide",
         object_id=str(row.id),
-        metadata={"domain": domain, "instructions_sha256": hashlib.sha256(payload.instructions.strip().encode()).hexdigest()},
+        metadata={
+            "domain": domain,
+            "instructions_sha256": hashlib.sha256(
+                payload.instructions.strip().encode()
+            ).hexdigest(),
+        },
         ip_or_channel="dashboard",
     )
     await session.commit()
@@ -491,7 +706,9 @@ async def update_browser_guide(
 ) -> dict[str, Any]:
     await _require_superadmin(session, user, "system.llm.manage")
     normalized = _normalize_browser_domain(domain)
-    row = await session.scalar(select(BrowserDomainGuide).where(BrowserDomainGuide.domain == normalized))
+    row = await session.scalar(
+        select(BrowserDomainGuide).where(BrowserDomainGuide.domain == normalized)
+    )
     if row is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Không tìm thấy hướng dẫn domain")
     try:
@@ -499,7 +716,9 @@ async def update_browser_guide(
             payload.instructions.strip(), get_settings().field_encryption_key.get_secret_value()
         )
     except EncryptionError as exc:
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Chưa cấu hình khóa mã hóa hướng dẫn") from exc
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "Chưa cấu hình khóa mã hóa hướng dẫn"
+        ) from exc
     row.updated_by = user.id
     await append_audit(
         session,
@@ -507,7 +726,12 @@ async def update_browser_guide(
         action="browser_domain_guide_updated",
         object_type="browser_domain_guide",
         object_id=str(row.id),
-        metadata={"domain": normalized, "instructions_sha256": hashlib.sha256(payload.instructions.strip().encode()).hexdigest()},
+        metadata={
+            "domain": normalized,
+            "instructions_sha256": hashlib.sha256(
+                payload.instructions.strip().encode()
+            ).hexdigest(),
+        },
         ip_or_channel="dashboard",
     )
     await session.commit()
@@ -523,16 +747,23 @@ async def upload_browser_guide_image(
 ) -> dict[str, Any]:
     await _require_superadmin(session, user, "system.llm.manage")
     normalized = _normalize_browser_domain(domain)
-    row = await session.scalar(select(BrowserDomainGuide).where(BrowserDomainGuide.domain == normalized))
+    row = await session.scalar(
+        select(BrowserDomainGuide).where(BrowserDomainGuide.domain == normalized)
+    )
     if row is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Hãy lưu hướng dẫn domain trước khi tải ảnh")
     raw = await file.read(MAX_BROWSER_GUIDE_IMAGE_BYTES + 1)
     _validate_browser_guide_image(raw, file.content_type)
     digest = hashlib.sha256(raw).hexdigest()
     try:
-        row.image_enc = encrypt_field(base64.b64encode(raw).decode("ascii"), get_settings().field_encryption_key.get_secret_value())
+        row.image_enc = encrypt_field(
+            base64.b64encode(raw).decode("ascii"),
+            get_settings().field_encryption_key.get_secret_value(),
+        )
     except EncryptionError as exc:
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Chưa cấu hình khóa mã hóa ảnh") from exc
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "Chưa cấu hình khóa mã hóa ảnh"
+        ) from exc
     row.image_sha256 = digest
     row.image_bytes = len(raw)
     row.updated_by = user.id
@@ -542,7 +773,12 @@ async def upload_browser_guide_image(
         action="browser_domain_guide_image_uploaded",
         object_type="browser_domain_guide",
         object_id=str(row.id),
-        metadata={"domain": normalized, "sha256": digest, "bytes": len(raw), "media_type": "image/png"},
+        metadata={
+            "domain": normalized,
+            "sha256": digest,
+            "bytes": len(raw),
+            "media_type": "image/png",
+        },
         ip_or_channel="dashboard",
     )
     await session.commit()
@@ -557,7 +793,9 @@ async def get_browser_guide_image(
 ) -> Response:
     await _require_superadmin(session, user, "system.llm.manage")
     normalized = _normalize_browser_domain(domain)
-    row = await session.scalar(select(BrowserDomainGuide).where(BrowserDomainGuide.domain == normalized))
+    row = await session.scalar(
+        select(BrowserDomainGuide).where(BrowserDomainGuide.domain == normalized)
+    )
     if row is None or row.image_enc is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Không tìm thấy ảnh hướng dẫn")
     key = get_settings().field_encryption_key.get_secret_value()
@@ -583,7 +821,9 @@ async def delete_browser_guide_image(
 ) -> None:
     await _require_superadmin(session, user, "system.llm.manage")
     normalized = _normalize_browser_domain(domain)
-    row = await session.scalar(select(BrowserDomainGuide).where(BrowserDomainGuide.domain == normalized))
+    row = await session.scalar(
+        select(BrowserDomainGuide).where(BrowserDomainGuide.domain == normalized)
+    )
     if row is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Không tìm thấy hướng dẫn domain")
     row.image_enc = None
@@ -610,7 +850,9 @@ async def delete_browser_guide(
 ) -> None:
     await _require_superadmin(session, user, "system.llm.manage")
     normalized = _normalize_browser_domain(domain)
-    row = await session.scalar(select(BrowserDomainGuide).where(BrowserDomainGuide.domain == normalized))
+    row = await session.scalar(
+        select(BrowserDomainGuide).where(BrowserDomainGuide.domain == normalized)
+    )
     if row is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Không tìm thấy hướng dẫn domain")
     await append_audit(

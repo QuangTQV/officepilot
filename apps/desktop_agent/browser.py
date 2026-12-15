@@ -3,21 +3,21 @@
 from __future__ import annotations
 
 import os
-import secrets
 import re
+import secrets
 import tempfile
-from pathlib import Path
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Literal
 from urllib.parse import urlparse
 
+import yaml
 from fastapi import Header, HTTPException
 from pydantic import BaseModel, Field, model_validator
-import yaml
 
 from apps.desktop_agent.browser_policy import AllowedService, authorize_url
-from apps.desktop_agent.service import _auth, app
 from apps.desktop_agent.config import resolve_config_file
+from apps.desktop_agent.service import _auth, app
 
 
 class BrowserReadRequest(BaseModel):
@@ -32,14 +32,21 @@ def _allowed_services() -> list[AllowedService]:
     except (OSError, yaml.YAMLError):
         config = {}
     configured_domains = config.get("browser_allowed_domains") if isinstance(config, dict) else None
-    domains = configured_domains if isinstance(configured_domains, list) else [
-        item.strip().casefold()
-        for item in os.getenv("BROWSER_ALLOWED_DOMAINS", "").split(",")
-        if item.strip()
-    ]
+    domains = (
+        configured_domains
+        if isinstance(configured_domains, list)
+        else [
+            item.strip().casefold()
+            for item in os.getenv("BROWSER_ALLOWED_DOMAINS", "").split(",")
+            if item.strip()
+        ]
+    )
     configured_actions = config.get("browser_allowed_actions") if isinstance(config, dict) else None
     actions = configured_actions if isinstance(configured_actions, list) else ["read"]
-    return [AllowedService(domain=str(domain).casefold(), actions=frozenset(actions)) for domain in domains]
+    return [
+        AllowedService(domain=str(domain).casefold(), actions=frozenset(actions))
+        for domain in domains
+    ]
 
 
 def _allowed_actions() -> set[str]:
@@ -50,17 +57,25 @@ def _allowed_actions() -> set[str]:
     stored = config.get("browser_allowed_actions") if isinstance(config, dict) else None
     if isinstance(stored, list):
         return set(stored)
-    return {item.strip() for item in os.getenv("BROWSER_ALLOWED_ACTIONS", "read").split(",") if item.strip()}
+    return {
+        item.strip()
+        for item in os.getenv("BROWSER_ALLOWED_ACTIONS", "read").split(",")
+        if item.strip()
+    }
 
 
 class BrowserPolicyUpdate(BaseModel):
     domains: list[str] = Field(default_factory=list, max_length=100)
-    actions: list[Literal["read", "fill", "select", "click", "press", "submit"]] = Field(default_factory=lambda: ["read"], max_length=6)
+    actions: list[Literal["read", "fill", "select", "click", "press", "submit"]] = Field(
+        default_factory=lambda: ["read"], max_length=6
+    )
 
 
 def normalize_browser_policy(payload: BrowserPolicyUpdate) -> tuple[list[str], list[str]]:
     normalized = sorted({domain.strip().casefold() for domain in payload.domains})
-    hostname_pattern = re.compile(r"^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?))*$")
+    hostname_pattern = re.compile(
+        r"^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?))*$"
+    )
     if any(not hostname_pattern.fullmatch(domain) for domain in normalized):
         raise HTTPException(422, "Whitelist chỉ nhận hostname chính xác, không wildcard")
     if "read" not in payload.actions:
@@ -69,7 +84,9 @@ def normalize_browser_policy(payload: BrowserPolicyUpdate) -> tuple[list[str], l
 
 
 @app.get("/config/browser-policy")
-async def get_browser_policy(x_internal_token: str | None = Header(default=None)) -> dict[str, object]:
+async def get_browser_policy(
+    x_internal_token: str | None = Header(default=None),
+) -> dict[str, object]:
     _auth(x_internal_token)
     path = resolve_config_file()
     try:
@@ -81,14 +98,24 @@ async def get_browser_policy(x_internal_token: str | None = Header(default=None)
     domains = config.get("browser_allowed_domains")
     actions = config.get("browser_allowed_actions")
     if not isinstance(domains, list):
-        domains = [item.strip().casefold() for item in os.getenv("BROWSER_ALLOWED_DOMAINS", "").split(",") if item.strip()]
+        domains = [
+            item.strip().casefold()
+            for item in os.getenv("BROWSER_ALLOWED_DOMAINS", "").split(",")
+            if item.strip()
+        ]
     if not isinstance(actions, list):
         actions = sorted(_allowed_actions())
-    return {"domains": domains, "actions": actions, "source": "file" if "browser_allowed_domains" in config else "environment"}
+    return {
+        "domains": domains,
+        "actions": actions,
+        "source": "file" if "browser_allowed_domains" in config else "environment",
+    }
 
 
 @app.put("/config/browser-policy")
-async def set_browser_policy(payload: BrowserPolicyUpdate, x_internal_token: str | None = Header(default=None)) -> dict[str, object]:
+async def set_browser_policy(
+    payload: BrowserPolicyUpdate, x_internal_token: str | None = Header(default=None)
+) -> dict[str, object]:
     _auth(x_internal_token)
     normalized, actions = normalize_browser_policy(payload)
     path = resolve_config_file()
@@ -98,7 +125,14 @@ async def set_browser_policy(payload: BrowserPolicyUpdate, x_internal_token: str
     config["browser_allowed_actions"] = actions
     path.parent.mkdir(parents=True, exist_ok=True)
     content = yaml.safe_dump(config, sort_keys=False, allow_unicode=True)
-    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, prefix=".browser-policy.", suffix=".tmp", delete=False) as stream:
+    with tempfile.NamedTemporaryFile(
+        mode="w",
+        encoding="utf-8",
+        dir=path.parent,
+        prefix=".browser-policy.",
+        suffix=".tmp",
+        delete=False,
+    ) as stream:
         stream.write(content)
         temporary = Path(stream.name)
     temporary.replace(path)

@@ -20,11 +20,15 @@ def upgrade() -> None:
     op.execute("UPDATE document_chunks SET embedding = NULL WHERE embedding IS NOT NULL")
     op.execute("UPDATE wiki_pages SET embedding = NULL WHERE embedding IS NOT NULL")
     op.alter_column(
-        "document_chunks", "embedding", type_=Vector(1024),
+        "document_chunks",
+        "embedding",
+        type_=Vector(1024),
         postgresql_using="embedding::text::vector(1024)",
     )
     op.alter_column(
-        "wiki_pages", "embedding", type_=Vector(1024),
+        "wiki_pages",
+        "embedding",
+        type_=Vector(1024),
         postgresql_using="embedding::text::vector(1024)",
     )
     op.create_index(
@@ -49,11 +53,15 @@ def downgrade() -> None:
     op.drop_index("ix_document_chunks_embedding_hnsw", table_name="document_chunks")
     op.drop_index("ix_wiki_pages_embedding_hnsw", table_name="wiki_pages")
     op.alter_column(
-        "document_chunks", "embedding", type_=Vector(1536),
+        "document_chunks",
+        "embedding",
+        type_=Vector(1536),
         postgresql_using="embedding::text::vector(1536)",
     )
     op.alter_column(
-        "wiki_pages", "embedding", type_=Vector(1536),
+        "wiki_pages",
+        "embedding",
+        type_=Vector(1536),
         postgresql_using="embedding::text::vector(1536)",
     )
     op.create_index(

@@ -29,10 +29,17 @@ def holidays() -> set[date]:
 
 
 def day_slots(
-    start: date, end: date, start_session: str, end_session: str, current: date,
-    configured_weekdays: set[int] | None = None, configured_holidays: set[date] | None = None,
+    start: date,
+    end: date,
+    start_session: str,
+    end_session: str,
+    current: date,
+    configured_weekdays: set[int] | None = None,
+    configured_holidays: set[date] | None = None,
 ) -> set[str]:
-    if current.weekday() not in (configured_weekdays if configured_weekdays is not None else working_weekdays()) or current in (configured_holidays if configured_holidays is not None else holidays()):
+    if current.weekday() not in (
+        configured_weekdays if configured_weekdays is not None else working_weekdays()
+    ) or current in (configured_holidays if configured_holidays is not None else holidays()):
         return set()
     if start == end:
         if start_session == end_session == "full":
@@ -48,14 +55,31 @@ def day_slots(
 
 
 def count_workdays(
-    start: date, end: date, start_session: str = "full", end_session: str = "full",
-    configured_weekdays: set[int] | None = None, configured_holidays: set[date] | None = None,
+    start: date,
+    end: date,
+    start_session: str = "full",
+    end_session: str = "full",
+    configured_weekdays: set[int] | None = None,
+    configured_holidays: set[date] | None = None,
 ) -> float:
     if end < start:
         return 0.0
     total = 0.0
     current = start
     while current <= end:
-        total += len(day_slots(start, end, start_session, end_session, current, configured_weekdays, configured_holidays)) / 2
+        total += (
+            len(
+                day_slots(
+                    start,
+                    end,
+                    start_session,
+                    end_session,
+                    current,
+                    configured_weekdays,
+                    configured_holidays,
+                )
+            )
+            / 2
+        )
         current += timedelta(days=1)
     return total

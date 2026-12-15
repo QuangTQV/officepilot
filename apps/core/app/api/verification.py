@@ -38,28 +38,53 @@ class VerificationDecision(BaseModel):
     previous_end_session: Literal["full", "am", "pm"] = "full"
 
 
-def _day_slots(start: date, end: date, start_session: str, end_session: str, day: date, calendar: dict | None = None) -> set[str]:
+def _day_slots(
+    start: date,
+    end: date,
+    start_session: str,
+    end_session: str,
+    day: date,
+    calendar: dict | None = None,
+) -> set[str]:
     weekdays = set(calendar["working_days"]) if calendar else None
-    holiday_dates = {date.fromisoformat(value) for value in calendar["holidays"]} if calendar else None
+    holiday_dates = (
+        {date.fromisoformat(value) for value in calendar["holidays"]} if calendar else None
+    )
     return day_slots(start, end, start_session, end_session, day, weekdays, holiday_dates)
 
 
 def _workdays(
-    start: date, end: date, start_session: str = "full", end_session: str = "full", calendar: dict | None = None
+    start: date,
+    end: date,
+    start_session: str = "full",
+    end_session: str = "full",
+    calendar: dict | None = None,
 ) -> float:
     weekdays = set(calendar["working_days"]) if calendar else None
-    holiday_dates = {date.fromisoformat(value) for value in calendar["holidays"]} if calendar else None
+    holiday_dates = (
+        {date.fromisoformat(value) for value in calendar["holidays"]} if calendar else None
+    )
     return count_workdays(start, end, start_session, end_session, weekdays, holiday_dates)
 
 
 def _periods_overlap(
-    first: LeaveRequest, start: date, end: date, start_session: str, end_session: str, calendar: dict | None = None
+    first: LeaveRequest,
+    start: date,
+    end: date,
+    start_session: str,
+    end_session: str,
+    calendar: dict | None = None,
 ) -> bool:
     current = max(first.start_date, start)
     last = min(first.end_date, end)
     while current <= last:
         first_slots = _day_slots(
-            first.start_date, first.end_date, first.start_session, first.end_session, current, calendar
+            first.start_date,
+            first.end_date,
+            first.start_session,
+            first.end_session,
+            current,
+            calendar,
         )
         second_slots = _day_slots(start, end, start_session, end_session, current, calendar)
         if first_slots & second_slots:
@@ -316,7 +341,11 @@ async def resolve_verification_item(
             )
         replaced_request = old_candidates[0]
         new_days = _workdays(
-            payload.start_date, payload.end_date, payload.start_session, payload.end_session, calendar
+            payload.start_date,
+            payload.end_date,
+            payload.start_session,
+            payload.end_session,
+            calendar,
         )
         if new_days < 1:
             raise HTTPException(
@@ -468,7 +497,9 @@ async def resolve_verification_item(
             ).all()
         )
         if any(
-            _periods_overlap(existing, start, end, payload.start_session, payload.end_session, calendar)
+            _periods_overlap(
+                existing, start, end, payload.start_session, payload.end_session, calendar
+            )
             for existing in overlaps
         ):
             raise HTTPException(
