@@ -14,12 +14,57 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 
+import httpx
 from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
+from apps.desktop_agent.config import (
+    DEFAULT_DESKTOP_AGENT_ROOT as DEFAULT_DESKTOP_AGENT_ROOT,
+)
+from apps.desktop_agent.config import (
+    load_sandbox_root_str,
+    save_sandbox_root,
+    validate_sandbox_root,
+)
+
 TOKEN = os.getenv("DESKTOP_AGENT_TOKEN", "")
-ROOT = Path(os.getenv("DESKTOP_AGENT_ROOT", "D:/")).resolve()
-VERSIONS = ROOT / "HR_AI" / ".versions"
+_runtime_root: Path | None = None
+_runtime_root_raw: str | None = None
+
+
+def get_root() -> Path:
+    if _runtime_root is not None:
+        return _runtime_root
+    return Path(load_sandbox_root_str()).resolve()
+
+
+def get_root_str() -> str:
+    if _runtime_root_raw is not None:
+        return _runtime_root_raw
+    return load_sandbox_root_str()
+
+
+def get_versions() -> Path:
+    return get_root() / "HR_AI" / ".versions"
+
+
+def set_runtime_root(raw: str, *, persist: bool = False) -> tuple[str, Path]:
+    global _runtime_root, _runtime_root_raw
+    normalized = save_sandbox_root(raw) if persist else validate_sandbox_root(raw)
+    resolved = Path(normalized).resolve()
+    _runtime_root_raw = normalized
+    _runtime_root = resolved
+    return normalized, resolved
+
+
+def reset_runtime_root() -> None:
+    global _runtime_root, _runtime_root_raw
+    _runtime_root = None
+    _runtime_root_raw = None
+
+
+ROOT = get_root()
+VERSIONS = get_versions()
 DENIED_PARTS = {"$recycle.bin", "system volume information", "secrets", "chrome_profile"}
 DENIED_SUFFIXES = {
     ".pem",
@@ -51,11 +96,32 @@ def _configure_tesseract(pytesseract) -> None:
         pytesseract.pytesseract.tesseract_cmd = command
 
 
+async def _sync_sandbox_root_from_core() -> None:
+    token = os.getenv("INTERNAL_TOKEN", "").strip()
+    if not token:
+        return
+    base_url = os.getenv("CORE_API_URL", "http://127.0.0.1:8000/api/v1").rstrip("/")
+    try:
+        async with httpx.AsyncClient(timeout=3) as client:
+            response = await client.get(
+                f"{base_url}/internal/desktop-config",
+                headers={"X-Internal-Token": token},
+            )
+        if not response.is_success:
+            return
+        data = response.json()
+        if data.get("source") == "database" and isinstance(data.get("desktop_agent_root"), str):
+            set_runtime_root(data["desktop_agent_root"], persist=False)
+    except (httpx.HTTPError, ValueError):
+        return
+
+
 @app.on_event("startup")
 async def start_heartbeat() -> None:
     global heartbeat_task
     from apps.workers.heartbeats import heartbeat_loop
 
+    await _sync_sandbox_root_from_core()
     heartbeat_task = asyncio.create_task(heartbeat_loop("desktop_agent"))
 
 
@@ -114,6 +180,11 @@ class PrintRequest(PrintInspectRequest):
     expected_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
+class SandboxRootRequest(BaseModel):
+    path: str = Field(min_length=1, max_length=500)
+    persist: bool = True
+
+
 def _auth(token: str | None) -> None:
     if not TOKEN or not token or not hmac.compare_digest(TOKEN, token):
         raise HTTPException(401, "Unauthorized")
@@ -122,15 +193,16 @@ def _auth(token: str | None) -> None:
 
 
 def _path(raw: str, *, writing: bool = False) -> Path:
+    root = get_root()
     candidate = Path(raw)
     if not candidate.is_absolute():
-        candidate = ROOT / candidate
+        candidate = root / candidate
     resolved = candidate.resolve(strict=False)
     try:
-        resolved.relative_to(ROOT)
+        relative = resolved.relative_to(root)
     except ValueError as exc:
         raise HTTPException(400, "Path is outside the configured root") from exc
-    if any(part.casefold() in DENIED_PARTS or part.startswith(".") for part in resolved.parts):
+    if any(part.casefold() in DENIED_PARTS or part.startswith(".") for part in relative.parts):
         raise HTTPException(403, "Path is denied")
     if (
         resolved.suffix.casefold() in DENIED_SUFFIXES
@@ -146,6 +218,26 @@ def _path(raw: str, *, writing: bool = False) -> Path:
 @app.get("/health")
 async def health() -> dict[str, str]:
     return {"status": "paused" if paused else "ready"}
+
+
+@app.get("/config/sandbox-root")
+async def get_sandbox_root_endpoint(
+    x_internal_token: str | None = Header(default=None),
+) -> dict[str, str]:
+    _auth(x_internal_token)
+    return {"sandbox_root": get_root_str(), "resolved_path": str(get_root())}
+
+
+@app.put("/config/sandbox-root")
+async def update_sandbox_root_endpoint(
+    payload: SandboxRootRequest, x_internal_token: str | None = Header(default=None)
+) -> dict[str, object]:
+    _auth(x_internal_token)
+    try:
+        normalized, resolved = set_runtime_root(payload.path, persist=payload.persist)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return {"ok": True, "sandbox_root": normalized, "resolved_path": str(resolved)}
 
 
 @app.post("/fs/read")
@@ -173,7 +265,7 @@ async def search_files(
     payload: SearchRequest, x_internal_token: str | None = Header(default=None)
 ) -> dict[str, object]:
     _auth(x_internal_token)
-    root = _path(payload.root) if payload.root else ROOT
+    root = _path(payload.root) if payload.root else get_root()
     if not root.is_dir():
         raise HTTPException(400, "Search root is not a directory")
     extensions = {
@@ -356,9 +448,10 @@ async def fill_docx_template(
         raise HTTPException(422, "Tên tệp kết quả phải là một tên DOCX, không chứa đường dẫn")
     if any(char in output_name for char in '<>:"/\\|?*') or output_name.startswith("."):
         raise HTTPException(422, "Tên tệp kết quả không hợp lệ")
-    output_dir = ROOT / "HR_AI" / "contracts"
+    root = get_root()
+    output_dir = root / "HR_AI" / "contracts"
     try:
-        output_dir.resolve(strict=False).relative_to(ROOT)
+        output_dir.resolve(strict=False).relative_to(root)
     except ValueError as exc:
         raise HTTPException(403, "Thư mục hợp đồng không được phép") from exc
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -492,7 +585,7 @@ async def transform_pdf(
         raise HTTPException(422, "Tên kết quả phải là tên PDF không chứa đường dẫn")
     if any(char in output_name for char in '<>:"/\\|?*') or output_name.startswith("."):
         raise HTTPException(422, "Tên tệp kết quả không hợp lệ")
-    workspace = ROOT / "HR_AI" / "workspace"
+    workspace = get_root() / "HR_AI" / "workspace"
     workspace.mkdir(parents=True, exist_ok=True)
     inputs = []
     total_bytes = 0
@@ -554,7 +647,8 @@ async def transform_pdf(
 
 def _printable_path(raw: str) -> Path:
     path = _path(raw)
-    allowed = [ROOT / "HR_AI" / "contracts", ROOT / "HR_AI" / "workspace"]
+    root = get_root()
+    allowed = [root / "HR_AI" / "contracts", root / "HR_AI" / "workspace"]
     if not any(path == base or base in path.parents for base in allowed):
         raise HTTPException(403, "Tệp không nằm trong thư mục được phép in")
     if not path.is_file() or path.stat().st_size > 50_000_000:
@@ -625,7 +719,7 @@ async def send_to_printer(
         office = Path(office_path) if office_path else None
         if office is None or not office.is_file():
             raise HTTPException(503, "Cần cấu hình LibreOffice để chuyển DOCX sang PDF")
-        workspace = ROOT / "HR_AI" / "workspace"
+        workspace = get_root() / "HR_AI" / "workspace"
         workspace.mkdir(parents=True, exist_ok=True)
         temporary = tempfile.TemporaryDirectory(prefix="print-convert-", dir=workspace)
         pdf_path = Path(temporary.name) / path.with_suffix(".pdf").name
@@ -693,9 +787,9 @@ async def write_file(
     if path.exists() and not payload.overwrite:
         raise HTTPException(409, "File exists; explicit overwrite confirmation is required")
     if path.exists():
-        relative = path.relative_to(ROOT)
+        relative = path.relative_to(get_root())
         backup = (
-            VERSIONS
+            get_versions()
             / relative.parent
             / f"{relative.name}.{datetime.now(UTC).strftime('%Y%m%dT%H%M%S.%fZ')}.{time.time_ns()}"
         )

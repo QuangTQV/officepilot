@@ -29,3 +29,10 @@ def test_redaction_masks_sensitive_values_and_bearer_tokens() -> None:
     )
     assert RedactingFilter().filter(record)
     assert "abc.def" not in record.msg
+
+
+def test_desktop_agent_root_defaults_to_hr_agent_box() -> None:
+    from apps.desktop_agent import service
+
+    assert service.DEFAULT_DESKTOP_AGENT_ROOT == "D:/HR_Agent_Box"
+    assert service.DEFAULT_DESKTOP_AGENT_ROOT != "D:/"
