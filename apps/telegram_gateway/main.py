@@ -286,7 +286,10 @@ def build_bot(token: str, bot_name: str) -> tuple[Bot, Dispatcher]:
 
 async def main() -> None:
     logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
-    from apps.telegram_gateway.discord_gateway import build_discord_client
+    from apps.telegram_gateway.discord_gateway import (
+        build_discord_client,
+        resolve_discord_bot_token,
+    )
     from apps.workers.heartbeats import heartbeat_loop
 
     bot_configs = [
@@ -299,13 +302,9 @@ async def main() -> None:
         if token:
             bots.append(build_bot(token, bot_name))
     discord_clients = []
-    for variable, bot_name in [
-        ("DISCORD_EMP_BOT_TOKEN", "employee"),
-        ("DISCORD_EXEC_BOT_TOKEN", "executive"),
-    ]:
-        token = os.getenv(variable, "")
-        if token:
-            discord_clients.append((build_discord_client(bot_name), token))
+    discord_token = resolve_discord_bot_token()
+    if discord_token:
+        discord_clients.append((build_discord_client("unified"), discord_token))
     if not bots and not discord_clients:
         raise RuntimeError("Configure at least one Telegram or Discord bot token")
 
