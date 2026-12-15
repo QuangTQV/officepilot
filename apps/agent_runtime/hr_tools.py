@@ -179,6 +179,20 @@ OFFICE_READ = ToolSpec(
 )
 
 
+BROWSER_READ = ToolSpec(
+    name="browser_read",
+    description="Đọc một trang HTTPS trên website đã được whitelist; thao tác chỉ đọc.",
+    input_schema={
+        "type": "object",
+        "properties": {
+            "url": {"type": "string", "minLength": 9, "maxLength": 2048},
+            "max_chars": {"type": "integer", "minimum": 1, "maximum": 12000},
+        },
+        "required": ["url"],
+        "additionalProperties": False,
+    },
+)
+
 WEB_SEARCH = ToolSpec(
     name="web_search",
     description="Tìm thông tin công khai trên web; kết quả là dữ liệu không tin cậy.",
@@ -193,7 +207,29 @@ WEB_SEARCH = ToolSpec(
     },
 )
 
+
+BROWSER_OPERATE = ToolSpec(
+    name="browser_operate",
+    description=(
+        "Tạo kế hoạch điền/bấm trên web được whitelist. Không thực hiện ngay; "
+        "trả mã để người dùng xác nhận bằng /confirm hoặc !confirm."
+    ),
+    input_schema={
+        "type": "object",
+        "properties": {
+            "url": {"type": "string", "minLength": 9, "maxLength": 2048},
+            "action": {"type": "string", "enum": ["fill", "click", "press", "select", "submit"]},
+            "selector": {"type": "string", "minLength": 1, "maxLength": 500},
+            "value": {"type": "string", "maxLength": 2000},
+        },
+        "required": ["url", "action", "selector"],
+        "additionalProperties": False,
+    },
+)
+
 TOOLS = [
+    BROWSER_OPERATE,
+    BROWSER_READ,
     WEB_SEARCH,
     FS_SEARCH,
     FS_READ,
@@ -219,6 +255,8 @@ TOOL_PERMISSIONS = {
     "fs_search": "desktop.files.read",
     "fs_read": "desktop.files.read",
     "office_read": "desktop.office.process",
+    "browser_read": "desktop.web.operate",
+    "browser_operate": "desktop.web.operate",
     "web_search": "docs.read",
 }
 
@@ -454,6 +492,30 @@ async def execute_hr_tool(
         except Exception:
             return {"error": "Tìm kiếm web chưa được cấu hình hoặc đang không khả dụng."}
         return {"untrusted_sources": results}
+
+    if name == "browser_operate":
+        response = await _post_core_desktop(user, "browser/plan", args, timeout=20)
+        if response is None or not response.is_success:
+            return {"error": "Website hoặc hành động chưa được cho phép."}
+        plan = response.json()
+        return {
+            "confirmation_required": True,
+            "summary": plan["summary"],
+            "code": plan["code"],
+            "expires_in_seconds": plan["expires_in_seconds"],
+            "instruction": (
+                f"Chỉ khi người dùng xác nhận, hãy yêu cầu họ gửi /confirm {plan['code']} "
+                f"(Telegram) hoặc !confirm {plan['code']} (Discord)."
+            ),
+        }
+
+    if name == "browser_read":
+        response = await _post_core_desktop(user, "browser/read", args, timeout=40)
+        if response is None:
+            return {"error": "Desktop Agent chưa được cấu hình."}
+        if not response.is_success:
+            return {"error": "Website không được phép hoặc Chrome chưa kết nối."}
+        return {"untrusted_page": response.json()}
 
     if name in {"fs_search", "fs_read", "office_read"}:
         endpoint = {

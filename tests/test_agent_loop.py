@@ -35,14 +35,14 @@ def _make_gateway(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: Any
 
 
 @pytest.mark.asyncio
-async def test_hr_tools_disables_browser_tools_and_names_invalid_fields() -> None:
+async def test_hr_tools_keeps_browser_tools_and_names_invalid_fields() -> None:
     names = {t.name for t in hr_tools.TOOLS}
-    assert "browser_read" not in names
-    assert "browser_operate" not in names
-    assert "browser_read" not in hr_tools.TOOL_PERMISSIONS
-    assert "browser_operate" not in hr_tools.TOOL_PERMISSIONS
-    assert not hasattr(hr_tools, "BROWSER_READ")
-    assert not hasattr(hr_tools, "BROWSER_OPERATE")
+    assert "browser_read" in names
+    assert "browser_operate" in names
+    assert hr_tools.TOOL_PERMISSIONS["browser_read"] == "desktop.web.operate"
+    assert hr_tools.TOOL_PERMISSIONS["browser_operate"] == "desktop.web.operate"
+    assert hasattr(hr_tools, "BROWSER_READ")
+    assert hasattr(hr_tools, "BROWSER_OPERATE")
 
     with pytest.raises(ValueError, match="year"):
         await hr_tools.validate_tool_arguments("get_leave_balance", {"employee_code": "NV01"})
