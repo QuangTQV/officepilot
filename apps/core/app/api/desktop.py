@@ -19,7 +19,7 @@ from apps.core.app.db import get_db
 from apps.core.app.models.hr import Employee, User
 from apps.core.app.models.operations import DesktopOperationConfirmation
 from apps.core.app.rbac.authorize import authorize
-from apps.core.app.security.crypto import decrypt_field, encrypt_field
+from apps.core.app.security.crypto import EncryptionError, decrypt_field, encrypt_field
 from apps.core.app.security.internal import internal_token_matches
 from apps.core.app.services.audit import append_audit
 
@@ -102,6 +102,23 @@ class PDFTransformConfirmation(BaseModel):
     confirmation_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
+class XLSXCellEdit(BaseModel):
+    sheet: str = Field(min_length=1, max_length=100)
+    cell: str = Field(pattern=r"^[A-Za-z]{1,3}[1-9][0-9]{0,6}$")
+    value: str | int | float | bool | None
+
+
+class XLSXEditRequest(BaseModel):
+    source_path: str = Field(min_length=1, max_length=1000)
+    output_name: str = Field(min_length=1, max_length=120)
+    edits: list[XLSXCellEdit] = Field(min_length=1, max_length=500)
+
+
+class XLSXEditConfirmation(BaseModel):
+    confirmation_id: uuid.UUID
+    confirmation_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
 async def _user_for_request(
     session: AsyncSession, payload: DesktopIdentity, permission_code: str
 ) -> User:
@@ -157,6 +174,7 @@ async def _call_desktop(
     action: str,
     object_type: str,
     object_id: str | None = None,
+    commit: bool = True,
 ) -> dict[str, Any]:
     settings = get_settings()
     token = settings.desktop_agent_token.get_secret_value()
@@ -215,7 +233,8 @@ async def _call_desktop(
         metadata={"endpoint": endpoint},
         ip_or_channel="core_desktop_proxy",
     )
-    await session.commit()
+    if commit:
+        await session.commit()
     return result
 
 
@@ -400,12 +419,12 @@ async def fill_docx_template(
 
 
 def _desktop_confirmation_hash(
-    confirmation_id: uuid.UUID, user_id: uuid.UUID, payload_hash: str
+    confirmation_id: uuid.UUID, user_id: uuid.UUID, payload_hash: str, *, kind: str = "pdf"
 ) -> str:
     key = get_settings().app_secret_key.get_secret_value().encode()
     if len(key) < 32:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Chưa cấu hình khóa xác nhận")
-    value = f"desktop-pdf:{confirmation_id}:{user_id}:{payload_hash}"
+    value = f"desktop-{kind}:{confirmation_id}:{user_id}:{payload_hash}"
     return hmac.new(key, value.encode(), hashlib.sha256).hexdigest()
 
 
@@ -525,6 +544,136 @@ async def confirm_pdf_transform(
             body,
             action="desktop_pdf_transform",
             object_type="desktop_pdf",
+            object_id=body["output_name"],
+        )
+    except HTTPException:
+        row.status = "failed"
+        await session.commit()
+        raise
+    row.status = "succeeded"
+    await session.commit()
+    return result
+
+
+@router.post("/office/xlsx/prepare")
+async def prepare_xlsx_edit(
+    payload: XLSXEditRequest,
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, object]:
+    for permission_code in ("desktop.office.process", "desktop.files.write"):
+        decision = await authorize(session, user, permission_code, channel="dashboard")
+        if not decision.allowed:
+            await session.commit()
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Bạn chưa được cấp quyền sửa XLSX")
+    targets = [(item.sheet, item.cell.upper()) for item in payload.edits]
+    if len(set(targets)) != len(targets):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Một ô bị chọn nhiều lần")
+    if any(
+        isinstance(item.value, str) and item.value.lstrip().startswith("=")
+        for item in payload.edits
+    ):
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, "Không cho phép nhập công thức mới vào XLSX"
+        )
+    encoded = json.dumps(
+        payload.model_dump(mode="json"), sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    )
+    payload_hash = hashlib.sha256(encoded.encode()).hexdigest()
+    confirmation_id = uuid.uuid4()
+    encryption_key = get_settings().field_encryption_key.get_secret_value()
+    try:
+        encrypted_payload = encrypt_field(encoded, encryption_key)
+    except EncryptionError as exc:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "Chưa cấu hình khóa mã hóa xác nhận"
+        ) from exc
+    row = DesktopOperationConfirmation(
+        id=confirmation_id,
+        user_id=user.id,
+        payload_enc=encrypted_payload,
+        payload_hash=payload_hash,
+        status="pending",
+        expires_at=datetime.now(UTC) + timedelta(minutes=10),
+    )
+    session.add(row)
+    await append_audit(
+        session,
+        actor_user_id=user.id,
+        action="desktop_xlsx_edit_prepared",
+        object_type="desktop_operation_confirmation",
+        object_id=str(row.id),
+        metadata={
+            "source_path": payload.source_path,
+            "output_name": payload.output_name,
+            "edit_count": len(payload.edits),
+            "payload_hash": payload_hash,
+        },
+        ip_or_channel="dashboard",
+    )
+    await session.commit()
+    return {
+        "confirmation_id": str(row.id),
+        "confirmation_hash": _desktop_confirmation_hash(
+            row.id, user.id, payload_hash, kind="xlsx"
+        ),
+        "source_path": payload.source_path,
+        "output_name": payload.output_name,
+        "edit_count": len(payload.edits),
+        "expires_at": row.expires_at,
+    }
+
+
+@router.post("/office/xlsx/confirm")
+async def confirm_xlsx_edit(
+    payload: XLSXEditConfirmation,
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, object]:
+    row = await session.scalar(
+        select(DesktopOperationConfirmation)
+        .where(DesktopOperationConfirmation.id == payload.confirmation_id)
+        .with_for_update()
+    )
+    if row is None or row.user_id != user.id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Không tìm thấy xác nhận XLSX")
+    for permission_code in ("desktop.office.process", "desktop.files.write"):
+        decision = await authorize(session, user, permission_code, channel="dashboard")
+        if not decision.allowed:
+            row.status = "revoked"
+            await session.commit()
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Bạn không còn quyền sửa XLSX")
+    if row.status != "pending" or row.expires_at <= datetime.now(UTC):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "Xác nhận XLSX đã hết hạn hoặc đã được sử dụng"
+        )
+    expected_hash = _desktop_confirmation_hash(
+        row.id, user.id, row.payload_hash, kind="xlsx"
+    )
+    if not hmac.compare_digest(expected_hash, payload.confirmation_hash):
+        raise HTTPException(status.HTTP_409_CONFLICT, "Mã xác nhận không khớp với thao tác đã lưu")
+    key = get_settings().field_encryption_key.get_secret_value()
+    try:
+        encoded = decrypt_field(row.payload_enc, key)
+        if not hmac.compare_digest(hashlib.sha256(encoded.encode()).hexdigest(), row.payload_hash):
+            raise ValueError("payload_hash_mismatch")
+        body = json.loads(encoded)
+        XLSXEditRequest.model_validate(body)
+    except (ValueError, TypeError) as exc:
+        row.status = "failed"
+        await session.commit()
+        raise HTTPException(status.HTTP_409_CONFLICT, "Payload xác nhận không còn hợp lệ") from exc
+    row.status = "executing"
+    row.confirmed_at = datetime.now(UTC)
+    await session.commit()
+    try:
+        result = await _call_desktop(
+            session,
+            user,
+            "/office/xlsx/edit",
+            body,
+            action="desktop_xlsx_edit",
+            object_type="desktop_file",
             object_id=body["output_name"],
         )
     except HTTPException:

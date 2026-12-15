@@ -48,5 +48,6 @@ class DocumentSearchHit(BaseModel):
     document_no: str | None
     version: str | None
     source_name: str
+    applies_to: str | None = None
     chunk: str
     score: float

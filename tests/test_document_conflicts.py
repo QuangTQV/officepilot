@@ -1,4 +1,21 @@
+import pytest
+from pydantic import ValidationError
+
+from apps.core.app.api.documents import DocumentConflictDecisionRequest
 from apps.core.app.services.document_conflicts import ConflictAnalysis, supported_differences
+
+
+def test_apply_both_requires_a_scope_note() -> None:
+    with pytest.raises(ValidationError):
+        DocumentConflictDecisionRequest(choice="apply_both")
+
+
+def test_apply_both_accepts_a_bounded_scope_note() -> None:
+    request = DocumentConflictDecisionRequest(
+        choice="apply_both", note="Áp dụng cho khối văn phòng"
+    )
+    assert request.choice == "apply_both"
+    assert request.note == "Áp dụng cho khối văn phòng"
 
 
 def test_conflict_analysis_only_keeps_verifiable_nontrivial_evidence() -> None:

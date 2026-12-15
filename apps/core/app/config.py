@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     internal_token: SecretStr = SecretStr("")
     desktop_agent_url: str = "http://127.0.0.1:8765"
     desktop_agent_token: SecretStr = SecretStr("")
+    telegram_exec_bot_token: SecretStr = SecretStr("")
     max_concurrent_jobs: int = Field(default=3, ge=1, le=20)
 
 

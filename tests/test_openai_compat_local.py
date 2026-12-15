@@ -1,4 +1,5 @@
 import json
+import socket
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +15,7 @@ from packages.llm_gateway.types import (
     ChatRequest,
     ContextTooLongError,
     Message,
+    ProviderUnavailable,
     RateLimitError,
 )
 
@@ -272,6 +274,26 @@ async def test_openai_compat_chat_stream_maps_http_errors(
         await provider.chat_stream(
             ChatRequest(messages=[Message("user", [Block("text", text="hi")])])
         )
+
+
+@pytest.mark.asyncio
+async def test_openai_compat_reports_dns_failure_without_exposing_endpoint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError(
+            "Could not connect to https://private-resource.example/v1", request=request
+        ) from socket.gaierror(socket.EAI_NONAME, "name not known")
+
+    _patch_httpx_transport(monkeypatch, httpx.MockTransport(handler))
+    provider = OpenAICompatProvider(
+        base_url="https://private-resource.example/v1", model="test-model"
+    )
+    with pytest.raises(ProviderUnavailable, match="hostname could not be resolved") as error:
+        await provider.chat(ChatRequest(messages=[Message("user", [Block("text", text="Hi")])]))
+
+    assert "private-resource.example" not in str(error.value)
+    assert "check the endpoint setting and DNS" in str(error.value)
 
 
 @pytest.mark.asyncio
