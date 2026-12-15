@@ -83,6 +83,21 @@ def _normalize_browser_domain(value: str) -> str:
     return domain
 
 
+def _validate_browser_guide_image(raw: bytes, content_type: str | None) -> None:
+    if len(raw) > MAX_BROWSER_GUIDE_IMAGE_BYTES:
+        raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, "Ảnh vượt quá 4 MB")
+    if (
+        content_type != "image/png"
+        or len(raw) < 24
+        or raw[:8] != b"\x89PNG\r\n\x1a\n"
+        or raw[12:16] != b"IHDR"
+    ):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Chỉ nhận ảnh PNG hợp lệ")
+    width, height = struct.unpack(">II", raw[16:24])
+    if not width or not height or width > 10_000 or height > 10_000 or width * height > 25_000_000:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Kích thước ảnh vượt giới hạn")
+
+
 def _browser_guide_summary(row: BrowserDomainGuide) -> dict[str, Any]:
     return {
         "domain": row.domain,
@@ -512,18 +527,7 @@ async def upload_browser_guide_image(
     if row is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Hãy lưu hướng dẫn domain trước khi tải ảnh")
     raw = await file.read(MAX_BROWSER_GUIDE_IMAGE_BYTES + 1)
-    if len(raw) > MAX_BROWSER_GUIDE_IMAGE_BYTES:
-        raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, "Ảnh vượt quá 4 MB")
-    if (
-        file.content_type != "image/png"
-        or len(raw) < 24
-        or raw[:8] != b"\x89PNG\r\n\x1a\n"
-        or raw[12:16] != b"IHDR"
-    ):
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Chỉ nhận ảnh PNG hợp lệ")
-    width, height = struct.unpack(">II", raw[16:24])
-    if not width or not height or width > 10_000 or height > 10_000 or width * height > 25_000_000:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Kích thước ảnh vượt giới hạn")
+    _validate_browser_guide_image(raw, file.content_type)
     digest = hashlib.sha256(raw).hexdigest()
     try:
         row.image_enc = encrypt_field(base64.b64encode(raw).decode("ascii"), get_settings().field_encryption_key.get_secret_value())

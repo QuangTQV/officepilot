@@ -74,7 +74,10 @@ def test_load_sandbox_root_precedence_env_over_yaml_over_default(
     assert load_sandbox_root_str(cfg) == "E:/EnvBox/HR"
 
 
-def test_desktop_enabled_setting_persists_without_overwriting_other_config(tmp_path: Path) -> None:
+def test_desktop_enabled_setting_persists_without_overwriting_other_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("DESKTOP_AGENT_ROOT", raising=False)
     cfg = tmp_path / "desktop_agent.yaml"
     save_sandbox_root("/tmp/hr-box", cfg)
 

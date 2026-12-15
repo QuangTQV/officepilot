@@ -1,12 +1,18 @@
 from __future__ import annotations
 
+import struct
 from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
 
 from apps.core.app.api.llm_config import LLMProfileUpdate
-from apps.core.app.api.tool_config import LeaveAutoApprovalUpdate, _extract_reference_text
+from apps.core.app.api.tool_config import (
+    LeaveAutoApprovalUpdate,
+    _extract_reference_text,
+    _normalize_browser_domain,
+    _validate_browser_guide_image,
+)
 from apps.core.app.services.tool_configuration import get_leave_auto_approval_config
 
 
@@ -69,6 +75,27 @@ def test_reference_text_upload_rejects_unknown_extension() -> None:
 def test_reference_text_upload_rejects_empty_content() -> None:
     with pytest.raises(HTTPException, match="Không trích xuất được văn bản"):
         _extract_reference_text(b"  \x00\n", "policy.txt")
+
+
+def test_browser_guide_normalizes_exact_hostname_and_rejects_url_or_wildcard() -> None:
+    assert _normalize_browser_domain(" HR.Example.vn. ") == "hr.example.vn"
+    for invalid in ("https://hr.example.vn", "*.example.vn", "hr.example.vn:443"):
+        with pytest.raises(HTTPException):
+            _normalize_browser_domain(invalid)
+
+
+def test_browser_guide_image_accepts_small_png_header_and_rejects_invalid_or_oversized() -> None:
+    png_header = b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR"
+    valid_header = png_header + struct.pack(">II", 640, 480)
+    _validate_browser_guide_image(valid_header, "image/png")
+
+    with pytest.raises(HTTPException):
+        _validate_browser_guide_image(b"not an image", "image/png")
+    with pytest.raises(HTTPException):
+        _validate_browser_guide_image(b"x" * 4_000_001, "image/png")
+    huge_header = png_header + struct.pack(">II", 10_000, 10_000)
+    with pytest.raises(HTTPException):
+        _validate_browser_guide_image(huge_header, "image/png")
 
 
 def test_llm_profile_rejects_credentials_embedded_in_endpoint() -> None:
