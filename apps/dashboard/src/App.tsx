@@ -84,6 +84,7 @@ type LeaveAutoApprovalConfig = { enabled: boolean; max_days: number; source: "da
 type GmailWatcherConfig = { query: string; mailbox: string; poll_seconds: number; source: string };
 type LeaveCalendar = { working_days: number[]; holidays: string[]; source: string };
 type BrowserPolicy = { domains: string[]; actions: Array<"read" | "fill" | "select" | "click" | "press" | "submit">; source: string };
+type BrowserDomainGuide = { domain: string; instructions: string; has_image: boolean; image_sha256: string | null; image_bytes: number | null; created_at: string; updated_at: string };
 type ConfigurableTool = { name: string; description: string; permission: string; reference_count: number };
 type ToolReference = { id: string; tool_name: string; title: string; source_name: string; sha256: string; created_at: string };
 type AdminOverview = {
@@ -223,6 +224,11 @@ export default function App() {
   const [embeddingKey, setEmbeddingKey] = useState("");
   const [browserPolicy, setBrowserPolicy] = useState<BrowserPolicy>({ domains: [], actions: ["read"], source: "environment" });
   const [browserDomainsInput, setBrowserDomainsInput] = useState("");
+  const [browserGuides, setBrowserGuides] = useState<BrowserDomainGuide[]>([]);
+  const [browserGuideDomain, setBrowserGuideDomain] = useState("");
+  const [browserGuideInstructions, setBrowserGuideInstructions] = useState("");
+  const [browserGuideImage, setBrowserGuideImage] = useState<File | null>(null);
+  const [savingBrowserGuide, setSavingBrowserGuide] = useState(false);
   const [desktopEnabled, setDesktopEnabled] = useState(true);
 
   const api = useCallback(async <T,>(path: string, init: RequestInit = {}): Promise<T> => {
@@ -332,8 +338,8 @@ export default function App() {
 
   useEffect(() => {
     if (!user || user.role !== "superadmin" || tab !== "operations") return;
-    Promise.all([api<BrowserPolicy>("/desktop/config/browser-policy"), api<{ enabled: boolean }>("/desktop/config/enabled")])
-      .then(([policy, enabled]) => { setBrowserPolicy(policy); setBrowserDomainsInput(policy.domains.join(", ")); setDesktopEnabled(enabled.enabled); })
+    Promise.all([api<BrowserPolicy>("/desktop/config/browser-policy"), api<{ enabled: boolean }>("/desktop/config/enabled"), api<BrowserDomainGuide[]>("/tool-config/browser-guides")])
+      .then(([policy, enabled, guides]) => { setBrowserPolicy(policy); setBrowserDomainsInput(policy.domains.join(", ")); setDesktopEnabled(enabled.enabled); setBrowserGuides(guides); })
       .catch((cause: unknown) => setError(message(cause)));
   }, [api, tab, user]);
 
@@ -954,6 +960,58 @@ export default function App() {
     } catch (cause) { setError(message(cause)); }
   }
 
+  async function saveBrowserGuide(event: FormEvent) {
+    event.preventDefault();
+    const domain = browserGuideDomain.trim().toLowerCase().replace(/\.$/, "");
+    const existing = browserGuides.find((guide) => guide.domain === domain);
+    setSavingBrowserGuide(true);
+    try {
+      const saved = await api<BrowserDomainGuide>(existing
+        ? `/tool-config/browser-guides/${encodeURIComponent(domain)}`
+        : "/tool-config/browser-guides", {
+          method: existing ? "PUT" : "POST",
+          body: JSON.stringify(existing
+            ? { instructions: browserGuideInstructions }
+            : { domain, instructions: browserGuideInstructions }),
+        });
+      if (browserGuideImage) {
+        const form = new FormData();
+        form.append("file", browserGuideImage);
+        await api<BrowserDomainGuide>(`/tool-config/browser-guides/${encodeURIComponent(domain)}/image`, { method: "PUT", body: form });
+      }
+      const guides = await api<BrowserDomainGuide[]>("/tool-config/browser-guides");
+      setBrowserGuides(guides);
+      setBrowserGuideDomain(""); setBrowserGuideInstructions(""); setBrowserGuideImage(null);
+      setNotice(`Đã lưu hướng dẫn cho ${saved.domain}. Ảnh tham khảo chỉ được gửi đến profile LLM local-only.`);
+    } catch (cause) { setError(message(cause)); }
+    finally { setSavingBrowserGuide(false); }
+  }
+
+  function editBrowserGuide(guide: BrowserDomainGuide) {
+    setBrowserGuideDomain(guide.domain);
+    setBrowserGuideInstructions(guide.instructions);
+    setBrowserGuideImage(null);
+  }
+
+  async function deleteBrowserGuide(domain: string) {
+    if (!window.confirm(`Xóa hướng dẫn và ảnh tham khảo của ${domain}?`)) return;
+    try {
+      await api(`/tool-config/browser-guides/${encodeURIComponent(domain)}`, { method: "DELETE" });
+      setBrowserGuides(await api<BrowserDomainGuide[]>("/tool-config/browser-guides"));
+      if (browserGuideDomain === domain) { setBrowserGuideDomain(""); setBrowserGuideInstructions(""); setBrowserGuideImage(null); }
+      setNotice(`Đã xóa hướng dẫn cho ${domain}.`);
+    } catch (cause) { setError(message(cause)); }
+  }
+
+  async function deleteBrowserGuideImage(domain: string) {
+    if (!window.confirm(`Xóa ảnh hướng dẫn của ${domain}?`)) return;
+    try {
+      await api(`/tool-config/browser-guides/${encodeURIComponent(domain)}/image`, { method: "DELETE" });
+      setBrowserGuides(await api<BrowserDomainGuide[]>("/tool-config/browser-guides"));
+      setNotice(`Đã xóa ảnh hướng dẫn của ${domain}.`);
+    } catch (cause) { setError(message(cause)); }
+  }
+
   async function saveDesktopEnabled(event: FormEvent) {
     event.preventDefault();
     if (!desktopEnabled && !window.confirm("Tắt Desktop Agent? Các thao tác file, Office, in và trình duyệt sẽ dừng cho đến khi được bật lại.")) { setDesktopEnabled(true); return; }
@@ -1359,6 +1417,16 @@ export default function App() {
             <p className="muted wide-field">Nguồn hiện tại: {browserPolicy.source === "file" ? "cấu hình Desktop Agent" : "biến môi trường"}. Cấu hình này được lưu trực tiếp trên máy chạy Desktop Agent.</p>
             <button className="primary">Lưu chính sách trình duyệt</button>
           </form>
+          <h2>Hướng dẫn agent theo domain</h2>
+          <p className="muted">Mỗi hostname chính xác có thể có quy trình riêng. Agent chỉ nhận hướng dẫn khi URL thuộc đúng hostname và website đã nằm trong whitelist. Nội dung trang và ảnh là dữ liệu tham khảo không tin cậy; ảnh chỉ gửi qua profile LLM local-only có hỗ trợ vision (không hỗ trợ thì request lỗi, không gửi lên cloud). Hãy che dữ liệu cá nhân trước khi tải ảnh.</p>
+          <form className="form-grid" onSubmit={saveBrowserGuide}>
+            <label>Hostname chính xác<input value={browserGuideDomain} onChange={(event) => setBrowserGuideDomain(event.target.value)} placeholder="hr.example.vn" required readOnly={browserGuides.some((guide) => guide.domain === browserGuideDomain.trim().toLowerCase().replace(/\.$/, ""))} /></label>
+            <label className="wide-field">Chỉ dẫn cho agent<textarea value={browserGuideInstructions} onChange={(event) => setBrowserGuideInstructions(event.target.value)} rows={6} maxLength={12000} placeholder="Ví dụ: mở mục Hồ sơ nhân viên, tìm theo mã nhân viên, chỉ đọc các trường được yêu cầu. Không bấm Lưu/Gửi nếu chưa có xác nhận của người dùng." required /></label>
+            <label className="wide-field">Ảnh hướng dẫn PNG (tùy chọn, tối đa 4 MB)<input type="file" accept="image/png,.png" onChange={(event) => setBrowserGuideImage(event.target.files?.[0] ?? null)} /><small>Ảnh mới sẽ thay ảnh cũ. Dùng screenshot đã che tên, email, mã nhân viên và dữ liệu nhạy cảm.</small></label>
+            {browserGuideImage && <p className="muted wide-field">Ảnh sẽ tải lên: {browserGuideImage.name} ({Math.ceil(browserGuideImage.size / 1024)} KB)</p>}
+            <div className="button-row wide-field"><button className="primary" disabled={savingBrowserGuide || !browserGuideDomain.trim() || !browserGuideInstructions.trim()}>{savingBrowserGuide ? "Đang lưu..." : "Lưu hướng dẫn domain"}</button><button type="button" className="secondary" onClick={() => { setBrowserGuideDomain(""); setBrowserGuideInstructions(""); setBrowserGuideImage(null); }}>Làm mới biểu mẫu</button></div>
+          </form>
+          <div className="table-wrap"><table><thead><tr><th>DOMAIN</th><th>HƯỚNG DẪN</th><th>ẢNH</th><th></th></tr></thead><tbody>{browserGuides.map((guide) => <tr key={guide.domain}><td><code>{guide.domain}</code></td><td>{guide.instructions.slice(0, 180)}{guide.instructions.length > 180 ? "…" : ""}</td><td>{guide.has_image ? <><a href={`/api/v1/tool-config/browser-guides/${encodeURIComponent(guide.domain)}/image`} target="_blank" rel="noreferrer">Xem PNG</a><small>{guide.image_bytes ? ` ${Math.ceil(guide.image_bytes / 1024)} KB` : ""}</small><button className="danger-link" onClick={() => void deleteBrowserGuideImage(guide.domain)}>Gỡ ảnh</button></> : "Không có"}</td><td><div className="button-row"><button type="button" className="secondary" onClick={() => editBrowserGuide(guide)}>Sửa</button><button type="button" className="danger-link" onClick={() => void deleteBrowserGuide(guide.domain)}>Xóa</button></div></td></tr>)}{browserGuides.length === 0 && <tr><td colSpan={4} className="empty">Chưa có hướng dẫn theo domain.</td></tr>}</tbody></table></div>
         </>}
         <h2>Cấu hình worker & sao lưu</h2><p className="muted">Lịch sao lưu dùng giờ theo múi giờ hệ thống. Tăng số job tối đa yêu cầu đủ tài nguyên và provider LLM đáp ứng tải.</p>
         <form className="form-grid" onSubmit={saveOperationsConfig}>

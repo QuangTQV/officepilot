@@ -1,14 +1,16 @@
 from __future__ import annotations
 
+import base64
 import hashlib
 import re
+import struct
 import uuid
 from io import BytesIO
 from pathlib import Path
 from typing import Any
 from zipfile import BadZipFile, ZipFile
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,8 +21,8 @@ from apps.core.app.config import get_settings
 from apps.core.app.db import get_db
 from apps.core.app.models.hr import Role, User
 from apps.core.app.models.operations import SystemSetting
-from apps.core.app.models.tool_config import ToolReferenceDocument
-from apps.core.app.security.crypto import EncryptionError, encrypt_field
+from apps.core.app.models.tool_config import BrowserDomainGuide, ToolReferenceDocument
+from apps.core.app.security.crypto import EncryptionError, decrypt_field, encrypt_field
 from apps.core.app.services.audit import append_audit
 from apps.core.app.services.tool_configuration import (
     LEAVE_AUTO_APPROVAL_KEY,
@@ -35,6 +37,7 @@ from apps.core.app.services.tool_configuration import (
 router = APIRouter(prefix="/tool-config", tags=["tool configuration"])
 MAX_REFERENCE_BYTES = 10_000_000
 MAX_REFERENCE_CHARS = 100_000
+MAX_BROWSER_GUIDE_IMAGE_BYTES = 4_000_000
 REFERENCE_TOOL_NAMES = {tool.name for tool in TOOLS if tool.name != "search_tool_references"}
 
 
@@ -58,6 +61,38 @@ class GmailWatcherConfigUpdate(BaseModel):
 class LeaveCalendarUpdate(BaseModel):
     working_days: list[int] = Field(min_length=1, max_length=7)
     holidays: list[str] = Field(default_factory=list, max_length=500)
+
+
+class BrowserDomainGuideCreate(BaseModel):
+    domain: str = Field(min_length=1, max_length=253)
+    instructions: str = Field(min_length=1, max_length=12_000)
+
+
+class BrowserDomainGuideUpdate(BaseModel):
+    instructions: str = Field(min_length=1, max_length=12_000)
+
+
+def _normalize_browser_domain(value: str) -> str:
+    domain = value.strip().rstrip(".").casefold()
+    pattern = re.compile(
+        r"^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)"
+        r"(?:\.(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?))*$"
+    )
+    if not pattern.fullmatch(domain):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Chỉ nhập hostname chính xác, không nhập URL hoặc wildcard")
+    return domain
+
+
+def _browser_guide_summary(row: BrowserDomainGuide) -> dict[str, Any]:
+    return {
+        "domain": row.domain,
+        "instructions": decrypt_field(row.instructions_enc, get_settings().field_encryption_key.get_secret_value()),
+        "has_image": row.image_enc is not None,
+        "image_sha256": row.image_sha256,
+        "image_bytes": row.image_bytes,
+        "created_at": row.created_at,
+        "updated_at": row.updated_at,
+    }
 
 
 async def _require_superadmin(
@@ -369,6 +404,218 @@ async def delete_tool_reference(
         object_type="tool_reference_document",
         object_id=str(row.id),
         metadata={"tool_name": row.tool_name, "sha256": row.content_sha256},
+        ip_or_channel="dashboard",
+    )
+    await session.delete(row)
+    await session.commit()
+
+
+@router.get("/browser-guides")
+async def list_browser_guides(
+    session: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> list[dict[str, Any]]:
+    await _require_superadmin(session, user, "system.llm.manage")
+    rows = list(
+        (await session.scalars(select(BrowserDomainGuide).order_by(BrowserDomainGuide.domain))).all()
+    )
+    await append_audit(
+        session,
+        actor_user_id=user.id,
+        action="browser_domain_guides_listed",
+        object_type="browser_domain_guide",
+        metadata={"count": len(rows)},
+        ip_or_channel="dashboard",
+    )
+    await session.commit()
+    return [_browser_guide_summary(row) for row in rows]
+
+
+@router.post("/browser-guides", status_code=status.HTTP_201_CREATED)
+async def create_browser_guide(
+    payload: BrowserDomainGuideCreate,
+    session: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    await _require_superadmin(session, user, "system.llm.manage")
+    domain = _normalize_browser_domain(payload.domain)
+    if await session.scalar(select(BrowserDomainGuide.id).where(BrowserDomainGuide.domain == domain)):
+        raise HTTPException(status.HTTP_409_CONFLICT, "Domain này đã có hướng dẫn")
+    key = get_settings().field_encryption_key.get_secret_value()
+    try:
+        encrypted = encrypt_field(payload.instructions.strip(), key)
+    except EncryptionError as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Chưa cấu hình khóa mã hóa hướng dẫn") from exc
+    row = BrowserDomainGuide(
+        domain=domain,
+        instructions_enc=encrypted,
+        created_by=user.id,
+        updated_by=user.id,
+    )
+    session.add(row)
+    await session.flush()
+    await append_audit(
+        session,
+        actor_user_id=user.id,
+        action="browser_domain_guide_created",
+        object_type="browser_domain_guide",
+        object_id=str(row.id),
+        metadata={"domain": domain, "instructions_sha256": hashlib.sha256(payload.instructions.strip().encode()).hexdigest()},
+        ip_or_channel="dashboard",
+    )
+    await session.commit()
+    return _browser_guide_summary(row)
+
+
+@router.put("/browser-guides/{domain}")
+async def update_browser_guide(
+    domain: str,
+    payload: BrowserDomainGuideUpdate,
+    session: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    await _require_superadmin(session, user, "system.llm.manage")
+    normalized = _normalize_browser_domain(domain)
+    row = await session.scalar(select(BrowserDomainGuide).where(BrowserDomainGuide.domain == normalized))
+    if row is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Không tìm thấy hướng dẫn domain")
+    try:
+        row.instructions_enc = encrypt_field(
+            payload.instructions.strip(), get_settings().field_encryption_key.get_secret_value()
+        )
+    except EncryptionError as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Chưa cấu hình khóa mã hóa hướng dẫn") from exc
+    row.updated_by = user.id
+    await append_audit(
+        session,
+        actor_user_id=user.id,
+        action="browser_domain_guide_updated",
+        object_type="browser_domain_guide",
+        object_id=str(row.id),
+        metadata={"domain": normalized, "instructions_sha256": hashlib.sha256(payload.instructions.strip().encode()).hexdigest()},
+        ip_or_channel="dashboard",
+    )
+    await session.commit()
+    return _browser_guide_summary(row)
+
+
+@router.put("/browser-guides/{domain}/image")
+async def upload_browser_guide_image(
+    domain: str,
+    file: UploadFile = File(...),
+    session: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    await _require_superadmin(session, user, "system.llm.manage")
+    normalized = _normalize_browser_domain(domain)
+    row = await session.scalar(select(BrowserDomainGuide).where(BrowserDomainGuide.domain == normalized))
+    if row is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Hãy lưu hướng dẫn domain trước khi tải ảnh")
+    raw = await file.read(MAX_BROWSER_GUIDE_IMAGE_BYTES + 1)
+    if len(raw) > MAX_BROWSER_GUIDE_IMAGE_BYTES:
+        raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, "Ảnh vượt quá 4 MB")
+    if (
+        file.content_type != "image/png"
+        or len(raw) < 24
+        or raw[:8] != b"\x89PNG\r\n\x1a\n"
+        or raw[12:16] != b"IHDR"
+    ):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Chỉ nhận ảnh PNG hợp lệ")
+    width, height = struct.unpack(">II", raw[16:24])
+    if not width or not height or width > 10_000 or height > 10_000 or width * height > 25_000_000:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Kích thước ảnh vượt giới hạn")
+    digest = hashlib.sha256(raw).hexdigest()
+    try:
+        row.image_enc = encrypt_field(base64.b64encode(raw).decode("ascii"), get_settings().field_encryption_key.get_secret_value())
+    except EncryptionError as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Chưa cấu hình khóa mã hóa ảnh") from exc
+    row.image_sha256 = digest
+    row.image_bytes = len(raw)
+    row.updated_by = user.id
+    await append_audit(
+        session,
+        actor_user_id=user.id,
+        action="browser_domain_guide_image_uploaded",
+        object_type="browser_domain_guide",
+        object_id=str(row.id),
+        metadata={"domain": normalized, "sha256": digest, "bytes": len(raw), "media_type": "image/png"},
+        ip_or_channel="dashboard",
+    )
+    await session.commit()
+    return _browser_guide_summary(row)
+
+
+@router.get("/browser-guides/{domain}/image")
+async def get_browser_guide_image(
+    domain: str,
+    session: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> Response:
+    await _require_superadmin(session, user, "system.llm.manage")
+    normalized = _normalize_browser_domain(domain)
+    row = await session.scalar(select(BrowserDomainGuide).where(BrowserDomainGuide.domain == normalized))
+    if row is None or row.image_enc is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Không tìm thấy ảnh hướng dẫn")
+    key = get_settings().field_encryption_key.get_secret_value()
+    raw = base64.b64decode(decrypt_field(row.image_enc, key), validate=True)
+    await append_audit(
+        session,
+        actor_user_id=user.id,
+        action="browser_domain_guide_image_viewed",
+        object_type="browser_domain_guide",
+        object_id=str(row.id),
+        metadata={"domain": normalized, "sha256": row.image_sha256},
+        ip_or_channel="dashboard",
+    )
+    await session.commit()
+    return Response(raw, media_type="image/png", headers={"Cache-Control": "private, no-store"})
+
+
+@router.delete("/browser-guides/{domain}/image", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_browser_guide_image(
+    domain: str,
+    session: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> None:
+    await _require_superadmin(session, user, "system.llm.manage")
+    normalized = _normalize_browser_domain(domain)
+    row = await session.scalar(select(BrowserDomainGuide).where(BrowserDomainGuide.domain == normalized))
+    if row is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Không tìm thấy hướng dẫn domain")
+    row.image_enc = None
+    row.image_sha256 = None
+    row.image_bytes = None
+    row.updated_by = user.id
+    await append_audit(
+        session,
+        actor_user_id=user.id,
+        action="browser_domain_guide_image_deleted",
+        object_type="browser_domain_guide",
+        object_id=str(row.id),
+        metadata={"domain": normalized},
+        ip_or_channel="dashboard",
+    )
+    await session.commit()
+
+
+@router.delete("/browser-guides/{domain}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_browser_guide(
+    domain: str,
+    session: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> None:
+    await _require_superadmin(session, user, "system.llm.manage")
+    normalized = _normalize_browser_domain(domain)
+    row = await session.scalar(select(BrowserDomainGuide).where(BrowserDomainGuide.domain == normalized))
+    if row is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Không tìm thấy hướng dẫn domain")
+    await append_audit(
+        session,
+        actor_user_id=user.id,
+        action="browser_domain_guide_deleted",
+        object_type="browser_domain_guide",
+        object_id=str(row.id),
+        metadata={"domain": normalized},
         ip_or_channel="dashboard",
     )
     await session.delete(row)

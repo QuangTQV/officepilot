@@ -181,9 +181,11 @@ class LLMGateway:
         if profile not in profiles:
             raise ProviderUnavailable(f"LLM profile is not configured: {profile}")
         config = profiles[profile]
+        local_required = request.require_local or (
+            request.sensitivity == "high" and self.sensitive_data_local_only
+        )
         if (
-            request.sensitivity == "high"
-            and self.sensitive_data_local_only
+            local_required
             and not self._is_local(config)
         ):
             candidates = [item for item in profiles.values() if self._is_local(item)]
@@ -198,13 +200,7 @@ class LLMGateway:
         except (ProviderUnavailable, TimeoutError):
             for fallback_name in config.get("fallback", []):
                 fallback = profiles.get(fallback_name)
-                if not fallback or (self._is_local(config) and not self._is_local(fallback)):
-                    continue
-                if (
-                    request.sensitivity == "high"
-                    and self.sensitive_data_local_only
-                    and not self._is_local(fallback)
-                ):
+                if not fallback or (local_required and not self._is_local(fallback)):
                     continue
                 return await invoke(self._provider(fallback))
             raise

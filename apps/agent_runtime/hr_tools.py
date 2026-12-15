@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
 from decimal import Decimal
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 from sqlalchemy import and_, or_, select
@@ -21,7 +23,7 @@ from apps.core.app.models.hr import (
     User,
 )
 from apps.core.app.models.operations import MCPServer, MCPTool
-from apps.core.app.models.tool_config import ToolReferenceDocument
+from apps.core.app.models.tool_config import BrowserDomainGuide, ToolReferenceDocument
 from apps.core.app.rbac.authorize import ResourceContext, authorize
 from apps.core.app.security.crypto import decrypt_field
 from apps.core.app.services.audit import append_audit
@@ -199,7 +201,10 @@ OFFICE_READ = ToolSpec(
 
 BROWSER_READ = ToolSpec(
     name="browser_read",
-    description="Đọc một trang HTTPS trên website đã được whitelist; thao tác chỉ đọc.",
+    description=(
+        "Đọc một trang HTTPS trên website đã được whitelist; thao tác chỉ đọc. "
+        "Nếu Superadmin có hướng dẫn cho đúng domain, hướng dẫn và ảnh tham khảo sẽ đi kèm kết quả."
+    ),
     input_schema={
         "type": "object",
         "properties": {
@@ -230,7 +235,8 @@ BROWSER_OPERATE = ToolSpec(
     name="browser_operate",
     description=(
         "Tạo kế hoạch điền/bấm trên web được whitelist. Không thực hiện ngay; "
-        "trả mã để người dùng xác nhận bằng /confirm hoặc !confirm."
+        "trả mã để người dùng xác nhận bằng /confirm hoặc !confirm. "
+        "Hướng dẫn và ảnh tham khảo của Superadmin cho đúng domain (nếu có) đi kèm kết quả."
     ),
     input_schema={
         "type": "object",
@@ -308,6 +314,41 @@ async def _post_core_desktop(
             )
     except httpx.HTTPError:
         return None
+
+
+async def _browser_domain_guide(
+    session: AsyncSession, user: User, url: str
+) -> dict[str, Any]:
+    parsed = urlparse(url)
+    if parsed.scheme != "https" or not parsed.hostname:
+        return {}
+    domain = parsed.hostname.rstrip(".").casefold()
+    row = await session.scalar(
+        select(BrowserDomainGuide).where(BrowserDomainGuide.domain == domain)
+    )
+    if row is None:
+        return {}
+    key = get_settings().field_encryption_key.get_secret_value()
+    guidance: dict[str, Any] = {
+        "domain": domain,
+        "instructions": decrypt_field(row.instructions_enc, key),
+        "source": "admin_browser_guide",
+    }
+    output: dict[str, Any] = {"browser_guide": guidance}
+    if row.image_enc is not None:
+        raw = base64.b64decode(decrypt_field(row.image_enc, key), validate=True)
+        output["_llm_images"] = [raw]
+        guidance["reference_image_attached"] = True
+    await append_audit(
+        session,
+        actor_user_id=user.id,
+        action="browser_domain_guide_used",
+        object_type="browser_domain_guide",
+        object_id=str(row.id),
+        metadata={"domain": domain, "image_attached": row.image_enc is not None},
+        ip_or_channel="agent_tool",
+    )
+    return output
 
 
 async def available_tools(session: AsyncSession, user: User) -> list[ToolSpec]:
@@ -599,7 +640,9 @@ async def execute_hr_tool(
         if response is None or not response.is_success:
             return {"error": "Website hoặc hành động chưa được cho phép."}
         plan = response.json()
+        guide = await _browser_domain_guide(session, user, args["url"])
         return {
+            **guide,
             "confirmation_required": True,
             "summary": plan["summary"],
             "code": plan["code"],
@@ -616,7 +659,8 @@ async def execute_hr_tool(
             return {"error": "Desktop Agent chưa được cấu hình."}
         if not response.is_success:
             return {"error": "Website không được phép hoặc Chrome chưa kết nối."}
-        return {"untrusted_page": response.json()}
+        guide = await _browser_domain_guide(session, user, args["url"])
+        return {**guide, "untrusted_page": response.json()}
 
     if name in {"fs_search", "fs_read", "office_read"}:
         endpoint = {

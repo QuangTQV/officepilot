@@ -11,4 +11,5 @@ dist/
 build/
 *.egg-info/
 node_modules/
+hr_agent_sandbox/
 
