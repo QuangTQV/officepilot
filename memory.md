@@ -2,9 +2,7 @@
 
 Cập nhật lần cuối: 2026-12-15
 
-> **Trạng thái hiện hành (2026-12-15, nhánh `feat/phase0-local-llm-sandbox` từ `2a13ed0`):** Đã chuyển `config/llm.yaml` (`agent_main`, `extraction`) sang local Mac `http://100.127.77.5:8080/v1` (`qwen-sea-lion-v5-9b`, `context_tokens: 65536`, `data_policy: local_only`), hỗ trợ override `LOCAL_LLM_BASE_URL`, đặt mặc định `MAX_CONCURRENT_JOBS=1`, giữ nguyên `browser_read`/`browser_operate` trong `apps/agent_runtime/hr_tools.py` theo quyết định chủ sở hữu, khóa mặc định `DESKTOP_AGENT_ROOT` sang `D:/HR_Agent_Box`, và bổ sung cấu hình thư mục sandbox động qua `config/desktop_agent.yaml`, `DESKTOP_AGENT_ROOT`, API `GET/PUT /config/sandbox-root`, `GET/PUT /api/v1/settings/desktop_agent_root`, `GET /api/v1/internal/desktop-config`, cùng giao diện chỉnh trong Dashboard (`Vận hành` và `Tài liệu máy HR`). Đã ghi quy ước GitHub Flow + Conventional Commits vào `AGENTS.md`. Đã chạy `pytest` (55 passed), `ruff`, `check_provider_boundaries.py`, `alembic upgrade head --sql`, kiểm tra cú pháp TSX cho `App.tsx`, và live smoke `LLMGateway` tới `http://100.127.77.5:8080/v1` (HTTP 200, `qwen-sea-lion-v5-9b` trả `OK`). Chưa chạy `npm run build` trong `apps/dashboard` trên máy này (chưa cài `node_modules`) và chưa chạy PostgreSQL thực tế.
-
-> **Ghi chú trước đó (2026-12-15, commit `2a13ed0`):** `main` đã merge `feat/pi-agent-loop` qua PR #1 (`514056e`) và khôi phục panel chi tiết nhân viên trong Dashboard (`npm run build` đã qua trên máy cài sẵn dependency). Chưa milestone nào được xác nhận hoàn tất theo DoD; `alembic history` tới `0016` nhưng chưa áp dụng vào DB đích.
+> **Trạng thái hiện hành (2026-12-15):** `agent_main` và `extraction` dùng Qwen cục bộ qua `LOCAL_LLM_BASE_URL`, với `data_policy: local_only`; `MAX_CONCURRENT_JOBS=1`. Desktop sandbox root được cấu hình qua YAML/environment và Dashboard. Nhánh tính năng bổ sung apply-both theo scope, cảnh báo xung đột có retry, chỉnh XLSX trên bản sao, quy trình hợp đồng DOCX/PDF và embedding BGE-M3 cục bộ 1024 chiều. Migrations hiện đến `0020_local_bge_m3_embeddings`; chưa áp dụng vào DB. Các vector cũ cần tạo lại bằng `python scripts/rebuild_embeddings.py`. Unit tests Gateway/embedding (9 tests), Ruff và `alembic history` đã pass; chưa có Sentence Transformers/PyTorch nên chưa chạy embedding model thật. Trước đó Qwen qua OpenRouter đã qua live smoke với dữ liệu tổng hợp; cấu hình hiện hành trên `main` vẫn là model Qwen cục bộ. Chưa xác minh đầy đủ trên PostgreSQL/Windows; môi trường `.venv` hiện là Python 3.13 trong khi dự án yêu cầu 3.12. Quy ước GitHub Flow/Conventional Commits nằm trong `AGENTS.md`.
 
 Tài liệu này giúp AI agent tiếp tục công việc giữa các phiên. Đây là ghi chú tiến độ; yêu cầu chuẩn vẫn nằm trong `AGENTS.md`, đặc tả dự án và tài liệu use case.
 
@@ -20,21 +18,23 @@ Tài liệu này giúp AI agent tiếp tục công việc giữa các phiên. Đ
 
 ### Trạng thái sau đợt bổ sung 2026-12-14
 
-- M8 có registry metadata mẫu, draft hợp đồng lưu replacement đã mã hóa và confirmation hash, tạo DOCX/PDF qua Desktop Agent, đánh dấu active sau ký ngoài hệ thống, và in một lần theo checksum + xác nhận. Chưa có tải/kiểm định file mẫu qua UI hoặc kiểm chứng trên Windows/thiết bị in.
+- M8 có tải mẫu DOCX qua Dashboard, kiểm tra placeholder và hash, tái kiểm định mẫu legacy chưa có hash, preview văn bản đã điền, draft thay thế mã hóa và confirmation hash, tạo DOCX/PDF qua Desktop Agent, đánh dấu active sau ký ngoài hệ thống, và in một lần theo checksum + xác nhận. Preview hiện là văn bản trích xuất, không phải render bố cục trang. Chưa kiểm chứng trên Windows/thiết bị in.
 - M9 có CSV/Google Sheets OAuth inspect và commit đúng snapshot theo hash, màn hình heartbeats/incidents/backup, Core + PostgreSQL heartbeat, cảnh báo Telegram cho incident mới/mở lại tới Superadmin/CEO đã liên kết, backup mã hóa AES-GCM tải Drive và kiểm tra lại checksum, restore vào DB trống sau xác nhận. Unit suite đã chạy; backup/restore và OAuth/Sheets/Telegram chưa kiểm tra với dịch vụ thật.
 - M10 có cấu hình server, discovery, duyệt tool gắn definition hash, stdio command allowlist, transport HTTP/SSE và adapter runtime qua RBAC. Side effect yêu cầu payload đã lưu mã hóa, xác nhận bởi đúng sender, hiệu lực 10 phút, kiểm tra definition/permission/policy trước khi chạy một lần. FakeMcpServer và security suite đã chạy trong toàn bộ pytest hiện tại (31 passed).
-- M3/M4 có Wiki versioning, hybrid lexical/vector retrieval trả citations và cảnh báo nguồn có conflict; semantic conflict analysis qua LLM Gateway lọc bằng evidence trích nguyên văn từ hai nguồn. Chưa có apply-both theo scope hoặc cảnh báo Executive Bot.
+- M3/M4 có Wiki versioning, hybrid lexical/vector retrieval trả citations và semantic conflict analysis qua LLM Gateway lọc bằng evidence trích nguyên văn từ hai nguồn. Quyết định apply-both lưu scope note cho cả hai tài liệu; nội dung Wiki nguồn cần review. Cảnh báo gửi tới người có quyền qua Executive Bot Telegram với retry tối đa 5 lần. Chưa có nút quyết định trực tiếp trong Telegram; quyết định thực hiện trong Dashboard.
+- M6 có thao tác sửa XLSX thành bản sao mới, giữ công thức cũ, chặn công thức nhập mới và xác nhận bền vững qua Core. Chưa có version history chung cho mọi thao tác ghi file; chưa kiểm tra whitelist/CDP hoặc Office trên Windows. XLSX tests chạy thành công trên openpyxl 3.1.5.
 - M5 API và Dashboard HR hiện hỗ trợ buổi nghỉ AM/PM; auto-approval chỉ nhận ngày đầy đủ. Lịch ngày làm việc/ngày lễ cấu hình qua `WORKING_DAYS`/`HR_HOLIDAYS`.
-- Các migration đến `0016` chưa áp dụng vào DB đích; `alembic current` chưa kiểm tra được vì PostgreSQL không có role `hr_ai`. Dashboard build đã qua ngày 2026-12-15; E2E chưa chạy.
+- Các migration đến `0018` chưa áp dụng vào DB đích; `alembic current` chưa kiểm tra được vì PostgreSQL không có role `hr_ai`. Dashboard build đã qua ngày 2026-12-15; E2E chưa chạy.
 
 ### Còn thiếu để hoàn tất
 
-- Quản lý/upload/kiểm định mẫu hợp đồng và hoàn thiện lifecycle/preview; test in/không in lặp trên Windows thực.
-- Hoàn thiện M6 versioning chung cho mọi thao tác ghi file, XLSX editing và kiểm tra whitelist/CDP trên máy HR.
-- Hoàn thiện M3/M4 apply-both theo scope và thông báo người liên quan.
-- Khắc phục môi trường Python 3.12 và PostgreSQL (hiện thiếu role `hr_ai`); chạy migration trên DB thử nghiệm trống, test scope/RBAC, queue concurrency, M5 bộ 30 email, path traversal, browser/MCP và restore từ backup. Backend unit suite hiện 31 test qua, nhưng chưa bao phủ các xác minh E2E nói trên.
-- Điều tra kết nối Azure: live smoke tới `agent_main` không phân giải được endpoint DNS trong môi trường hiện tại. Chưa xác định nếu nguyên nhân là giá trị endpoint/network/DNS hay cấu hình Azure khác; không ghi endpoint hoặc secret vào log.
-- `npm run build` hiện qua sau khi phục hồi UI chi tiết nhân viên; `package-lock.json` mới tạo. Cần giữ lockfile cùng thay đổi UI khi review.
+- Kiểm chứng contract preview, DOCX/PDF, và in/không in lặp trên Windows thực.
+- Hoàn thiện M6 version history chung cho mọi thao tác ghi file và kiểm tra whitelist/CDP, Office/PDF/OCR trên máy HR Windows.
+- Hoàn thiện M3/M4 notification actions tới Dashboard/Telegram, thông báo người liên quan sau quyết định và kiểm chứng retry thực tế.
+- Khắc phục môi trường Python 3.12 và PostgreSQL (hiện thiếu role `hr_ai`); chạy migration trên DB thử nghiệm trống, test scope/RBAC, queue concurrency, M5 bộ 30 email, path traversal, browser/MCP và restore từ backup. Chưa chạy full suite sau merge.
+- LLM Gateway hiện dùng Qwen cục bộ qua `LOCAL_LLM_BASE_URL` cho cả `agent_main` và `extraction`, `data_policy: local_only`; `AgentConfig` mặc định `sensitivity=high` nên dữ liệu HR không gửi cloud. OpenRouter Qwen đã qua live smoke text, structured output, tool-loop và vision với dữ liệu tổng hợp trước khi `main` chuyển lại sang local Qwen. 24 targeted pytest của lần tích hợp OpenRouter trước đó pass; lần kiểm tra merge gần nhất chạy nhóm test liên quan (44 passed). Chưa chạy full suite/benchmark.
+- Embedding đổi từ Azure sang BAAI BGE-M3 qua Sentence Transformers chạy CPU, 1024 chiều, `data_policy: local_only`; các call embedding trong Wiki/tài liệu đánh dấu high sensitivity để Gateway từ chối provider cloud. Cần cài `pip install -e '.[local-embeddings]'`; model được tải vào Hugging Face cache ở lần chạy đầu. Migration `0020_local_bge_m3_embeddings` xóa vector Azure cũ và đổi cột/index sang 1024 chiều. Unit tests dùng model giả pass (9 tests gồm Gateway), `ruff` và `alembic history` pass; chưa có Sentence Transformers/PyTorch trong `.venv`, chưa chạy inference model thật hay áp migration. Tạo lại vector cũ bằng `python scripts/rebuild_embeddings.py` sau migration.
+- Dashboard TypeScript check và Vite production build qua sau khi ghép XLSX UI với cấu hình sandbox root động. `package-lock.json` đã được push trong commit `2a13ed0`.
 - Cấu hình bí mật/tài khoản Google, model local theo local-only policy, máy Windows/Desktop Agent, LibreOffice/Sumatra, Chrome CDP, máy in và MCP server thuộc môi trường đích; workspace không thể tự tạo các tài nguyên này.
 
 - M0 đã có khung nền: FastAPI, cấu hình, SQLAlchemy/Alembic, PostgreSQL, audit append-only, mã hóa trường và LLM Gateway.
@@ -70,9 +70,9 @@ Tài liệu này giúp AI agent tiếp tục công việc giữa các phiên. Đ
 ## Cấu hình và dữ liệu nhạy cảm
 
 - `.env` đã tồn tại trong workspace, được ignore bởi Git. Không đọc ra output, không commit, không ghi secret vào `memory.md`, log, fixture hoặc tài liệu.
-- Chat Azure lấy cấu hình từ dự án Learnly; embedding Azure dùng cấu hình dự án Power Plant. Mapping biến môi trường nằm trong `.env.example` và profile trong `config/llm.yaml`; chỉ cập nhật nếu cần và không thay thế giá trị `.env` hiện có.
+- Chat/extraction đang dùng Qwen cục bộ; embedding dùng BGE-M3 cục bộ. Azure/OpenRouter variables còn trong `.env.example` chỉ dành cho cấu hình provider thay thế, không phải profile đang chạy.
 - Không chạy lệnh `cp .env.example .env` vô điều kiện; README đã dùng điều kiện để tránh ghi đè `.env`.
-- Embedding thông thường gửi tới Azure. Với `SENSITIVE_DATA_LOCAL_ONLY=true`, dữ liệu đánh dấu `sensitivity=high` không được gửi Azure; nếu không có profile local phù hợp thì gateway phải từ chối.
+- Các luồng embedding tài liệu/Wiki gắn `sensitivity=high`; khi embedding profile không phải local-only, Gateway từ chối request.
 - CCCD lưu mã hóa bằng Fernet qua `FIELD_ENCRYPTION_KEY`. Không ghi CCCD/lương/password/token rõ trong audit hoặc log.
 - API nên bind `127.0.0.1`; Vite dev server cũng cấu hình host `127.0.0.1` và proxy `/api` về API local.
 - Cookie session HttpOnly/SameSite Strict, CSRF token, timeout idle 30 phút; đăng nhập khóa 15 phút sau 5 lần sai.

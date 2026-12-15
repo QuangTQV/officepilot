@@ -28,6 +28,8 @@ SYSTEM_PROMPT = "\n".join(
         "nêu tên tài liệu, số hiệu/phiên bản",
         "và ngày hiệu lực trong mục Nguồn. Nếu nguồn có cảnh báo xung đột hoặc không đủ căn cứ,",
         "phải nói rõ cảnh báo hoặc thiếu căn cứ thay vì kết luận.",
+        "Nếu tài liệu nêu phạm vi áp dụng, chỉ áp dụng trong phạm vi đó; khi chưa xác định được "
+        "người hỏi hoặc tình huống thuộc phạm vi nào, phải hỏi lại, không tự suy rộng.",
         "Không bịa dữ liệu. Không tuyên bố đã thực hiện hành động web trước khi chính người gửi",
         "xác nhận bằng /confirm hoặc !confirm. Nếu tool MCP trả về mã xác nhận, chỉ báo lại mã đó",
         "và chờ đúng người gửi xác nhận; không gọi lại tool với payload tự sửa.",

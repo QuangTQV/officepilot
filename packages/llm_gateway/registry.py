@@ -9,6 +9,9 @@ from dotenv import load_dotenv
 
 from packages.llm_gateway.base import LLMProvider
 from packages.llm_gateway.embeddings.azure_openai import AzureOpenAIEmbeddingProvider
+from packages.llm_gateway.embeddings.local_sentence_transformers import (
+    LocalSentenceTransformerEmbeddingProvider,
+)
 from packages.llm_gateway.providers.anthropic import AnthropicProvider
 from packages.llm_gateway.providers.fake import FakeProvider
 from packages.llm_gateway.providers.openai_compat import OpenAICompatProvider
@@ -47,8 +50,17 @@ class LLMGateway:
         self._mtime: int | None = None
         self._profiles: dict[str, dict[str, Any]] = {}
 
-    def _embedding_provider(self, config: dict[str, Any]) -> AzureOpenAIEmbeddingProvider:
+    def _embedding_provider(
+        self, config: dict[str, Any]
+    ) -> AzureOpenAIEmbeddingProvider | LocalSentenceTransformerEmbeddingProvider:
         provider = config.get("provider")
+        if provider == "sentence_transformers":
+            return LocalSentenceTransformerEmbeddingProvider(
+                model=str(config.get("model", "BAAI/bge-m3")),
+                dimensions=int(config.get("dimensions", 1024)),
+                batch_size=int(config.get("batch_size", 32)),
+                cache_folder=config.get("cache_folder"),
+            )
         if provider != "azure_openai":
             raise ProviderUnavailable(f"Unsupported embedding provider: {provider}")
         endpoint = os.getenv(config.get("endpoint_env", "AZURE_OPENAI_ENDPOINT"), "")
@@ -214,6 +226,6 @@ class LLMGateway:
             raise ProviderUnavailable("LLM embedding profile is not configured")
         if sensitivity == "high" and self.sensitive_data_local_only and not self._is_local(config):
             raise ProviderUnavailable(
-                "Dữ liệu nhạy cảm bị chặn: embedding hiện chỉ được cấu hình qua Azure OpenAI."
+                "Dữ liệu nhạy cảm bị chặn: embedding cục bộ chưa được cấu hình."
             )
         return await self._embedding_provider(config).embed(texts)

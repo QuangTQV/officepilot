@@ -5,7 +5,7 @@ import uuid
 from datetime import UTC, date, datetime, timedelta
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, UploadFile, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -28,6 +28,7 @@ from apps.core.app.schemas.documents import (
 )
 from apps.core.app.security.internal import internal_token_matches
 from apps.core.app.services.audit import append_audit
+from apps.core.app.services.document_conflict_alerts import enqueue_conflict_alerts
 from apps.core.app.services.document_conflicts import compare_documents
 from packages.llm_gateway import LLMGateway
 
@@ -100,7 +101,7 @@ async def ingest_document(
     )
     query_vector = None
     try:
-        query_vector = (await gateway.embed([payload.content[:1200]], sensitivity="normal"))[0]
+        query_vector = (await gateway.embed([payload.content[:1200]], sensitivity="high"))[0]
     except Exception:
         query_vector = None
     normalized_title = payload.title.strip().casefold()
@@ -227,6 +228,7 @@ async def ingest_document(
         session.add(conflict)
         await session.flush()
         conflicts.append(conflict)
+        await enqueue_conflict_alerts(session, conflict)
         await append_audit(
             session,
             actor_user_id=user.id,
@@ -243,7 +245,7 @@ async def ingest_document(
         )
     embeddings: list[list[float] | None] = [None] * len(parts)
     try:
-        vectors = await gateway.embed(parts, sensitivity="normal")
+        vectors = await gateway.embed(parts, sensitivity="high")
         embeddings = vectors
     except Exception:
         # Keep ingestion available; lexical retrieval remains available without vectors.
@@ -310,7 +312,7 @@ async def search_documents(
             await LLMGateway(
                 get_settings().llm_config_file,
                 sensitive_data_local_only=get_settings().sensitive_data_local_only,
-            ).embed([payload.query], sensitivity="normal")
+            ).embed([payload.query], sensitivity="high")
         )[0]
     except Exception:
         pass
@@ -372,6 +374,7 @@ async def search_documents(
             document_no=doc.document_no,
             version=doc.version,
             source_name=doc.source_name,
+            applies_to=doc.applies_to,
             chunk=chunk.content,
             score=round(score, 4),
         )
@@ -475,8 +478,14 @@ class DocumentReviewRequest(BaseModel):
 
 
 class DocumentConflictDecisionRequest(BaseModel):
-    choice: str = Field(pattern=r"^(apply_a|apply_b|reject_b)$")
+    choice: str = Field(pattern=r"^(apply_a|apply_b|apply_both|reject_b)$")
     note: str | None = Field(default=None, max_length=1000)
+
+    @model_validator(mode="after")
+    def require_scope_for_both(self):
+        if self.choice == "apply_both" and not (self.note or "").strip():
+            raise ValueError("Cần ghi rõ phạm vi áp dụng cho từng tài liệu")
+        return self
 
 
 async def _require_document_decision(session: AsyncSession, user: User) -> None:
@@ -516,6 +525,7 @@ async def list_documents(
             "document_no": row.document_no,
             "version": row.version,
             "status": row.status,
+            "applies_to": row.applies_to,
             "source_name": row.source_name,
             "effective_from": row.effective_from.isoformat() if row.effective_from else None,
             "effective_to": row.effective_to.isoformat() if row.effective_to else None,
@@ -549,7 +559,12 @@ async def get_document_for_review(
         ip_or_channel="dashboard",
     )
     await session.commit()
-    return {"id": str(document.id), "title": document.title, "content": document.content_text}
+    return {
+        "id": str(document.id),
+        "title": document.title,
+        "content": document.content_text,
+        "applies_to": document.applies_to,
+    }
 
 
 @router.patch("/{document_id}/review")
@@ -630,6 +645,7 @@ async def list_document_conflicts(
                     "document_no": document_a.document_no,
                     "version": document_a.version,
                     "status": document_a.status,
+                    "applies_to": document_a.applies_to,
                 },
                 "document_b": {
                     "id": str(document_b.id),
@@ -637,6 +653,7 @@ async def list_document_conflicts(
                     "document_no": document_b.document_no,
                     "version": document_b.version,
                     "status": document_b.status,
+                    "applies_to": document_b.applies_to,
                 },
                 "resolution": conflict.resolution,
             }
@@ -690,6 +707,7 @@ async def get_document_conflict(
             if document_a.effective_from
             else None,
             "content": document_a.content_text,
+            "applies_to": document_a.applies_to,
         },
         "document_b": {
             "id": str(document_b.id),
@@ -700,6 +718,7 @@ async def get_document_conflict(
             if document_b.effective_from
             else None,
             "content": document_b.content_text,
+            "applies_to": document_b.applies_to,
         },
     }
 
@@ -727,14 +746,19 @@ async def decide_document_conflict(
     )
     if document_a is None or document_b is None:
         raise HTTPException(status.HTTP_409_CONFLICT, "Thiếu tài liệu nguồn của xung đột")
-    if payload.choice == "apply_a":
-        winner, loser = document_a, document_b
+    if payload.choice == "apply_both":
+        scope_note = (payload.note or "").strip()
+        document_a.status = "active"
+        document_b.status = "active"
+        document_a.applies_to = scope_note
+        document_b.applies_to = scope_note
+        winner = loser = None
     else:
-        winner, loser = document_b, document_a
-    winner.status = "active"
-    loser.status = "superseded"
-    if payload.choice == "reject_b":
-        winner, loser = document_a, document_b
+        winner, loser = (
+            (document_a, document_b)
+            if payload.choice in {"apply_a", "reject_b"}
+            else (document_b, document_a)
+        )
         winner.status = "active"
         loser.status = "superseded"
     conflict.status = "resolved"
@@ -757,16 +781,29 @@ async def decide_document_conflict(
         object_id=str(conflict.id),
         metadata={
             "choice": payload.choice,
-            "winner_document_id": str(winner.id),
-            "loser_document_id": str(loser.id),
+            "winner_document_id": str(winner.id) if winner else None,
+            "loser_document_id": str(loser.id) if loser else None,
+            "scope_note_present": payload.choice == "apply_both",
         },
         ip_or_channel="dashboard",
+    )
+    affected_ids = (
+        [str(document_a.id), str(document_b.id)]
+        if payload.choice == "apply_both"
+        else [str(loser.id)]
     )
     affected_wiki_pages = list(
         (
             await session.scalars(
                 select(WikiPage)
-                .where(WikiPage.source_document_ids.contains([str(loser.id)]))
+                .where(
+                    or_(
+                        *(
+                            WikiPage.source_document_ids.contains([document_id])
+                            for document_id in affected_ids
+                        )
+                    )
+                )
                 .with_for_update()
             )
         ).all()
@@ -781,13 +818,18 @@ async def decide_document_conflict(
             object_id=str(page.id),
             metadata={
                 "slug": page.slug,
-                "source_document_id": str(loser.id),
+                "source_document_ids": affected_ids,
                 "conflict_id": str(conflict.id),
             },
             ip_or_channel="dashboard",
         )
     await session.commit()
-    return {"id": str(conflict.id), "status": conflict.status, "resolution": payload.choice}
+    return {
+        "id": str(conflict.id),
+        "status": conflict.status,
+        "resolution": payload.choice,
+        "applies_to": (payload.note or "").strip() if payload.choice == "apply_both" else "",
+    }
 
 
 @router.post("/conflicts/{conflict_id}/reopen")
@@ -815,7 +857,12 @@ async def reopen_document_conflict(
     if document_a is None or document_b is None:
         raise HTTPException(status.HTTP_409_CONFLICT, "Thiếu tài liệu nguồn của xung đột")
     previous_resolution = conflict.resolution
-    if previous_resolution in {"apply_a", "reject_b"}:
+    if previous_resolution == "apply_both":
+        document_a.status = "active"
+        document_b.status = "disputed"
+        document_a.applies_to = None
+        document_b.applies_to = None
+    elif previous_resolution in {"apply_a", "reject_b"}:
         document_a.status = "active"
         document_b.status = "disputed"
     else:

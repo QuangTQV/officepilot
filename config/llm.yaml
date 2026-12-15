@@ -26,12 +26,10 @@ profiles:
     data_policy: local_only
     fallback: []
   embedding:
-    provider: azure_openai
-    endpoint_env: AZURE_OPENAI_ENDPOINT
-    api_key_env: AZURE_OPENAI_API_KEY
-    deployment_env: AZURE_EMBEDDING_DEPLOYMENT
-    dimensions: 1536
-    batch_size: 64
+    provider: sentence_transformers
+    model: BAAI/bge-m3
+    dimensions: 1024
+    batch_size: 32
     timeout_s: 60
-    data_policy: allow_cloud
+    data_policy: local_only
 

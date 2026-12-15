@@ -190,7 +190,7 @@ async def upsert_wiki_page(
             await LLMGateway(
                 get_settings().llm_config_file,
                 sensitive_data_local_only=get_settings().sensitive_data_local_only,
-            ).embed([f"{payload.title}\n{payload.content_md}"], sensitivity="normal")
+            ).embed([f"{payload.title}\n{payload.content_md}"], sensitivity="high")
         )[0]
     except Exception:
         # Lexical search remains available if the embedding provider is offline.
@@ -332,7 +332,7 @@ async def search_wiki(
             await LLMGateway(
                 get_settings().llm_config_file,
                 sensitive_data_local_only=get_settings().sensitive_data_local_only,
-            ).embed([payload.query], sensitivity="normal")
+            ).embed([payload.query], sensitivity="high")
         )[0]
         vector_ids = list(
             (
