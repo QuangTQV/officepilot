@@ -4,15 +4,20 @@ from __future__ import annotations
 
 import os
 import secrets
+import re
+import tempfile
+from pathlib import Path
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 from urllib.parse import urlparse
 
 from fastapi import Header, HTTPException
 from pydantic import BaseModel, Field, model_validator
+import yaml
 
 from apps.desktop_agent.browser_policy import AllowedService, authorize_url
 from apps.desktop_agent.service import _auth, app
+from apps.desktop_agent.config import resolve_config_file
 
 
 class BrowserReadRequest(BaseModel):
@@ -21,12 +26,83 @@ class BrowserReadRequest(BaseModel):
 
 
 def _allowed_services() -> list[AllowedService]:
-    domains = [
+    config_path = resolve_config_file()
+    try:
+        config = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError):
+        config = {}
+    configured_domains = config.get("browser_allowed_domains") if isinstance(config, dict) else None
+    domains = configured_domains if isinstance(configured_domains, list) else [
         item.strip().casefold()
         for item in os.getenv("BROWSER_ALLOWED_DOMAINS", "").split(",")
         if item.strip()
     ]
-    return [AllowedService(domain=domain, actions=frozenset({"read"})) for domain in domains]
+    configured_actions = config.get("browser_allowed_actions") if isinstance(config, dict) else None
+    actions = configured_actions if isinstance(configured_actions, list) else ["read"]
+    return [AllowedService(domain=str(domain).casefold(), actions=frozenset(actions)) for domain in domains]
+
+
+def _allowed_actions() -> set[str]:
+    try:
+        config = yaml.safe_load(resolve_config_file().read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError):
+        config = {}
+    stored = config.get("browser_allowed_actions") if isinstance(config, dict) else None
+    if isinstance(stored, list):
+        return set(stored)
+    return {item.strip() for item in os.getenv("BROWSER_ALLOWED_ACTIONS", "read").split(",") if item.strip()}
+
+
+class BrowserPolicyUpdate(BaseModel):
+    domains: list[str] = Field(default_factory=list, max_length=100)
+    actions: list[Literal["read", "fill", "select", "click", "press", "submit"]] = Field(default_factory=lambda: ["read"], max_length=6)
+
+
+def normalize_browser_policy(payload: BrowserPolicyUpdate) -> tuple[list[str], list[str]]:
+    normalized = sorted({domain.strip().casefold() for domain in payload.domains})
+    hostname_pattern = re.compile(r"^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?))*$")
+    if any(not hostname_pattern.fullmatch(domain) for domain in normalized):
+        raise HTTPException(422, "Whitelist chỉ nhận hostname chính xác, không wildcard")
+    if "read" not in payload.actions:
+        raise HTTPException(422, "Hành động cần có quyền read trên website")
+    return normalized, sorted(set(payload.actions))
+
+
+@app.get("/config/browser-policy")
+async def get_browser_policy(x_internal_token: str | None = Header(default=None)) -> dict[str, object]:
+    _auth(x_internal_token)
+    path = resolve_config_file()
+    try:
+        config = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError):
+        config = {}
+    if not isinstance(config, dict):
+        config = {}
+    domains = config.get("browser_allowed_domains")
+    actions = config.get("browser_allowed_actions")
+    if not isinstance(domains, list):
+        domains = [item.strip().casefold() for item in os.getenv("BROWSER_ALLOWED_DOMAINS", "").split(",") if item.strip()]
+    if not isinstance(actions, list):
+        actions = sorted(_allowed_actions())
+    return {"domains": domains, "actions": actions, "source": "file" if "browser_allowed_domains" in config else "environment"}
+
+
+@app.put("/config/browser-policy")
+async def set_browser_policy(payload: BrowserPolicyUpdate, x_internal_token: str | None = Header(default=None)) -> dict[str, object]:
+    _auth(x_internal_token)
+    normalized, actions = normalize_browser_policy(payload)
+    path = resolve_config_file()
+    config = yaml.safe_load(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    config = config if isinstance(config, dict) else {}
+    config["browser_allowed_domains"] = normalized
+    config["browser_allowed_actions"] = actions
+    path.parent.mkdir(parents=True, exist_ok=True)
+    content = yaml.safe_dump(config, sort_keys=False, allow_unicode=True)
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, prefix=".browser-policy.", suffix=".tmp", delete=False) as stream:
+        stream.write(content)
+        temporary = Path(stream.name)
+    temporary.replace(path)
+    return {"domains": normalized, "actions": actions, "source": "file"}
 
 
 @app.post("/browser/read")
@@ -114,12 +190,7 @@ async def browser_plan(
 ) -> dict[str, str]:
     _auth(x_internal_token)
     services = _allowed_services()
-    configured_actions = {
-        item.strip()
-        for item in os.getenv(
-            "BROWSER_ALLOWED_ACTIONS", "read,fill,select,click,press,submit"
-        ).split(",")
-    }
+    configured_actions = _allowed_actions()
     if payload.action not in configured_actions or not authorize_url(payload.url, services, "read"):
         raise HTTPException(403, "Website hoặc hành động không nằm trong whitelist")
     if payload.action in {"fill", "select"}:
@@ -190,6 +261,8 @@ async def browser_confirm(
     services = _allowed_services()
     if not authorize_url(plan.url, services, "read"):
         raise HTTPException(403, "Website không còn nằm trong whitelist")
+    if plan.action not in _allowed_actions():
+        raise HTTPException(403, "Hành động không còn nằm trong chính sách trình duyệt")
     endpoint = os.getenv("CHROME_CDP_URL", "http://127.0.0.1:9222")
     try:
         from playwright.async_api import async_playwright

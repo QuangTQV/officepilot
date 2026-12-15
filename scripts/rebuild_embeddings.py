@@ -6,20 +6,16 @@ import asyncio
 
 from sqlalchemy import select, update
 
-from apps.core.app.config import get_settings
 from apps.core.app.db import SessionLocal, engine
 from apps.core.app.models.documents import DocumentChunk, WikiPage
 from apps.core.app.services.audit import append_audit
-from packages.llm_gateway.registry import LLMGateway
+from apps.core.app.services.llm_runtime import create_llm_gateway
 
 BATCH_SIZE = 32
 
 
 async def rebuild() -> tuple[int, int]:
-    gateway = LLMGateway(
-        get_settings().llm_config_file,
-        sensitive_data_local_only=get_settings().sensitive_data_local_only,
-    )
+    gateway = create_llm_gateway()
     chunk_count = 0
     page_count = 0
     try:

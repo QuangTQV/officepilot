@@ -11,11 +11,13 @@ from apps.core.app.api.desktop import router as desktop_router
 from apps.core.app.api.documents import router as documents_router
 from apps.core.app.api.employees import router as employees_router
 from apps.core.app.api.imports import router as imports_router
+from apps.core.app.api.llm_config import router as llm_config_router
 from apps.core.app.api.jobs import router as jobs_router
 from apps.core.app.api.mcp import router as mcp_router
 from apps.core.app.api.operations import router as operations_router
 from apps.core.app.api.rbac import router as rbac_router
 from apps.core.app.api.telegram import router as telegram_router
+from apps.core.app.api.tool_config import router as tool_config_router
 from apps.core.app.api.verification import router as verification_router
 from apps.core.app.api.wiki import router as wiki_router
 from apps.core.app.logging import configure_logging
@@ -59,11 +61,13 @@ app.include_router(desktop_router, prefix="/api/v1")
 app.include_router(documents_router, prefix="/api/v1")
 app.include_router(employees_router, prefix="/api/v1")
 app.include_router(imports_router, prefix="/api/v1")
+app.include_router(llm_config_router, prefix="/api/v1")
 app.include_router(jobs_router, prefix="/api/v1")
 app.include_router(mcp_router, prefix="/api/v1")
 app.include_router(operations_router, prefix="/api/v1")
 app.include_router(rbac_router, prefix="/api/v1")
 app.include_router(telegram_router, prefix="/api/v1")
+app.include_router(tool_config_router, prefix="/api/v1")
 app.include_router(verification_router, prefix="/api/v1")
 app.include_router(wiki_router, prefix="/api/v1")
 
