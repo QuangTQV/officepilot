@@ -142,8 +142,12 @@ def save_desktop_enabled(enabled: bool, config_file: str | Path | None = None) -
     config["desktop_enabled"] = enabled
     content = yaml.safe_dump(config, sort_keys=False, allow_unicode=True)
     with tempfile.NamedTemporaryFile(
-        mode="w", encoding="utf-8", dir=cfg_path.parent,
-        prefix=".desktop_agent.", suffix=".tmp", delete=False,
+        mode="w",
+        encoding="utf-8",
+        dir=cfg_path.parent,
+        prefix=".desktop_agent.",
+        suffix=".tmp",
+        delete=False,
     ) as tmp:
         tmp.write(content)
         tmp_path = Path(tmp.name)

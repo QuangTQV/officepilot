@@ -35,15 +35,11 @@ def format_conflict_alert(document_a: Document, document_b: Document) -> str:
     )[:3000]
 
 
-async def enqueue_conflict_alerts(
-    session: AsyncSession, conflict: DocumentConflict
-) -> int:
+async def enqueue_conflict_alerts(session: AsyncSession, conflict: DocumentConflict) -> int:
     recipients = list(
         (
             await session.scalars(
-                select(User).where(
-                    User.is_active.is_(True), User.telegram_user_id.is_not(None)
-                )
+                select(User).where(User.is_active.is_(True), User.telegram_user_id.is_not(None))
             )
         ).all()
     )
@@ -132,9 +128,7 @@ async def retry_document_conflict_alerts(
                     if not token:
                         raise RuntimeError("bot_token_missing")
                     response = await client.post(
-                        "https://api.telegram.org/bot"
-                        + token
-                        + "/sendMessage",
+                        "https://api.telegram.org/bot" + token + "/sendMessage",
                         json={
                             "chat_id": recipient.telegram_user_id,
                             "text": format_conflict_alert(row_a, row_b),
@@ -156,9 +150,7 @@ async def retry_document_conflict_alerts(
                     if delivery.attempts >= MAX_ATTEMPTS:
                         delivery.status = "failed"
                     else:
-                        delay = RETRY_MINUTES[
-                            min(delivery.attempts - 1, len(RETRY_MINUTES) - 1)
-                        ]
+                        delay = RETRY_MINUTES[min(delivery.attempts - 1, len(RETRY_MINUTES) - 1)]
                         delivery.next_attempt_at = now + timedelta(minutes=delay)
             await append_audit(
                 session,

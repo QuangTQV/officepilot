@@ -40,7 +40,9 @@ class LLMProfileUpdate(BaseModel):
     max_tokens: int = Field(default=4096, ge=1, le=100_000)
     timeout_s: int = Field(default=60, ge=1, le=600)
     fallback: list[str] = Field(default_factory=list, max_length=5)
-    api_key_header: str = Field(default="Authorization", pattern=r"^(Authorization|api-key|x-api-key)$")
+    api_key_header: str = Field(
+        default="Authorization", pattern=r"^(Authorization|api-key|x-api-key)$"
+    )
     api_key_prefix: str = Field(default="Bearer ", pattern=r"^(|Bearer |Api-Key )$")
     api_key_env: str | None = Field(default=None, pattern=r"^[A-Z][A-Z0-9_]{0,99}$")
     api_key: SecretStr | None = Field(default=None, max_length=4096)
@@ -63,17 +65,22 @@ class LLMProfileUpdate(BaseModel):
         if self.provider == "anthropic":
             raise ValueError("Anthropic là dịch vụ đám mây; không thể gắn nhãn local_only")
         host = urlparse(self.base_url).hostname or ""
-        local_host = host.casefold() in {"localhost", "host.docker.internal"} or host.casefold().endswith(
-            (".local", ".lan", ".internal", ".home")
-        )
+        local_host = host.casefold() in {
+            "localhost",
+            "host.docker.internal",
+        } or host.casefold().endswith((".local", ".lan", ".internal", ".home"))
         try:
             address = ipaddress.ip_address(host)
-            local_host = local_host or address.is_private or address.is_loopback or address.is_link_local
+            local_host = (
+                local_host or address.is_private or address.is_loopback or address.is_link_local
+            )
             local_host = local_host or address in ipaddress.ip_network("100.64.0.0/10")
         except ValueError:
             pass
         if not local_host:
-            raise ValueError("local_only yêu cầu endpoint nội bộ; endpoint công khai phải dùng allow_cloud")
+            raise ValueError(
+                "local_only yêu cầu endpoint nội bộ; endpoint công khai phải dùng allow_cloud"
+            )
         return self
 
 
@@ -126,10 +133,14 @@ def _read_base_profiles() -> dict[str, dict[str, Any]]:
     try:
         raw = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
     except (OSError, yaml.YAMLError) as exc:
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Không đọc được cấu hình LLM") from exc
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "Không đọc được cấu hình LLM"
+        ) from exc
     profiles = raw.get("profiles", {})
     if not isinstance(profiles, dict):
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Cấu hình profile LLM không hợp lệ")
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "Cấu hình profile LLM không hợp lệ"
+        )
     return profiles
 
 
@@ -160,8 +171,10 @@ async def list_llm_profiles(
             os.getenv(str(base_url_env), "") if base_url_env else ""
         ) or effective.get("base_url", "")
         effective_model = (
-            os.getenv(str(model_env), "") if model_env else ""
-        ) or effective.get("model") or os.getenv("LLM_MODEL", "")
+            (os.getenv(str(model_env), "") if model_env else "")
+            or effective.get("model")
+            or os.getenv("LLM_MODEL", "")
+        )
         key_env = effective.get("api_key_env")
         key_configured = bool(override.get("api_key_enc")) or bool(
             key_env and os.getenv(str(key_env), "")
@@ -182,7 +195,11 @@ async def list_llm_profiles(
                 "api_key_prefix": effective.get("api_key_prefix", "Bearer "),
                 "api_key_env": effective.get("api_key_env"),
                 "api_key_configured": key_configured,
-                "api_key_source": "database" if override.get("api_key_enc") else "environment" if key_configured else "missing",
+                "api_key_source": "database"
+                if override.get("api_key_enc")
+                else "environment"
+                if key_configured
+                else "missing",
                 "source": "database" if name in stored else "file",
             }
         )
@@ -191,7 +208,9 @@ async def list_llm_profiles(
 
 
 @router.get("/embedding")
-async def get_embedding_profile(session: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+async def get_embedding_profile(
+    session: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)
+):
     await _require_superadmin(session, user)
     base = _read_base_profiles().get("embedding", {})
     row = await session.get(SystemSetting, LLM_PROFILE_SETTING_KEY)
@@ -200,8 +219,13 @@ async def get_embedding_profile(session: AsyncSession = Depends(get_db), user: U
     env_key = effective.get("api_key_env", "AZURE_OPENAI_API_KEY")
     result = {
         **effective,
-        "api_key_configured": bool(override.get("api_key_enc")) or bool(os.getenv(str(env_key), "")),
-        "api_key_source": "database" if override.get("api_key_enc") else "environment" if os.getenv(str(env_key), "") else "missing",
+        "api_key_configured": bool(override.get("api_key_enc"))
+        or bool(os.getenv(str(env_key), "")),
+        "api_key_source": "database"
+        if override.get("api_key_enc")
+        else "environment"
+        if os.getenv(str(env_key), "")
+        else "missing",
         "source": "database" if override else "file",
     }
     result.pop("api_key_enc", None)
@@ -210,14 +234,24 @@ async def get_embedding_profile(session: AsyncSession = Depends(get_db), user: U
 
 
 @router.put("/embedding")
-async def update_embedding_profile(payload: EmbeddingProfileUpdate, session: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+async def update_embedding_profile(
+    payload: EmbeddingProfileUpdate,
+    session: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
     await _require_superadmin(session, user)
     if payload.provider == "azure_openai" and (not payload.endpoint or not payload.deployment):
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Azure cần endpoint và deployment")
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, "Azure cần endpoint và deployment"
+        )
     if payload.data_policy == "local_only" and payload.provider == "azure_openai":
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Azure OpenAI là dịch vụ đám mây")
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, "Azure OpenAI là dịch vụ đám mây"
+        )
     row = await session.get(SystemSetting, LLM_PROFILE_SETTING_KEY)
-    profiles = {key: dict(value) for key, value in _stored_profiles(row).items() if isinstance(value, dict)}
+    profiles = {
+        key: dict(value) for key, value in _stored_profiles(row).items() if isinstance(value, dict)
+    }
     previous = profiles.get("embedding", {})
     value = payload.model_dump(exclude={"api_key", "clear_api_key"})
     value["endpoint_env"] = None
@@ -225,9 +259,13 @@ async def update_embedding_profile(payload: EmbeddingProfileUpdate, session: Asy
     key_value = payload.api_key.get_secret_value() if payload.api_key else ""
     if key_value:
         try:
-            value["api_key_enc"] = encrypt_field(key_value, get_settings().field_encryption_key.get_secret_value())
+            value["api_key_enc"] = encrypt_field(
+                key_value, get_settings().field_encryption_key.get_secret_value()
+            )
         except EncryptionError as exc:
-            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Chưa cấu hình khóa mã hóa") from exc
+            raise HTTPException(
+                status.HTTP_503_SERVICE_UNAVAILABLE, "Chưa cấu hình khóa mã hóa"
+            ) from exc
     elif payload.clear_api_key:
         value.pop("api_key_enc", None)
     elif previous.get("api_key_enc"):
@@ -235,37 +273,75 @@ async def update_embedding_profile(payload: EmbeddingProfileUpdate, session: Asy
     profiles["embedding"] = value
     setting_value = {"profiles": profiles}
     if row is None:
-        session.add(SystemSetting(key=LLM_PROFILE_SETTING_KEY, value=setting_value, updated_by=user.id))
+        session.add(
+            SystemSetting(key=LLM_PROFILE_SETTING_KEY, value=setting_value, updated_by=user.id)
+        )
     else:
         row.value = setting_value
         row.updated_by = user.id
-    await append_audit(session, actor_user_id=user.id, action="llm_embedding_profile_changed", object_type="llm_profile", object_id="embedding", metadata={"provider": payload.provider, "model": payload.model, "dimensions": payload.dimensions, "data_policy": payload.data_policy, "credential_changed": bool(key_value or payload.clear_api_key)}, ip_or_channel="dashboard")
+    await append_audit(
+        session,
+        actor_user_id=user.id,
+        action="llm_embedding_profile_changed",
+        object_type="llm_profile",
+        object_id="embedding",
+        metadata={
+            "provider": payload.provider,
+            "model": payload.model,
+            "dimensions": payload.dimensions,
+            "data_policy": payload.data_policy,
+            "credential_changed": bool(key_value or payload.clear_api_key),
+        },
+        ip_or_channel="dashboard",
+    )
     await session.commit()
     return {"status": "saved", "source": "database"}
 
 
 @router.get("/agent-prompt")
-async def get_agent_prompt(session: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+async def get_agent_prompt(
+    session: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)
+):
     await _require_superadmin(session, user)
     from apps.agent_runtime.loop import SYSTEM_PROMPT
 
     row = await session.get(SystemSetting, AGENT_PROMPT_SETTING_KEY)
-    content = row.value.get("content", SYSTEM_PROMPT) if row and isinstance(row.value, dict) else SYSTEM_PROMPT
+    content = (
+        row.value.get("content", SYSTEM_PROMPT)
+        if row and isinstance(row.value, dict)
+        else SYSTEM_PROMPT
+    )
     await session.commit()
     return {"content": content, "source": "database" if row else "built_in"}
 
 
 @router.put("/agent-prompt")
-async def update_agent_prompt(payload: AgentPromptUpdate, session: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+async def update_agent_prompt(
+    payload: AgentPromptUpdate,
+    session: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
     await _require_superadmin(session, user)
     row = await session.get(SystemSetting, AGENT_PROMPT_SETTING_KEY)
     content = payload.content.strip()
     if row is None:
-        session.add(SystemSetting(key=AGENT_PROMPT_SETTING_KEY, value={"content": content}, updated_by=user.id))
+        session.add(
+            SystemSetting(
+                key=AGENT_PROMPT_SETTING_KEY, value={"content": content}, updated_by=user.id
+            )
+        )
     else:
         row.value = {"content": content}
         row.updated_by = user.id
-    await append_audit(session, actor_user_id=user.id, action="agent_system_prompt_changed", object_type="llm_prompt", object_id="agent_main", metadata={"characters": len(content)}, ip_or_channel="dashboard")
+    await append_audit(
+        session,
+        actor_user_id=user.id,
+        action="agent_system_prompt_changed",
+        object_type="llm_prompt",
+        object_id="agent_main",
+        metadata={"characters": len(content)},
+        ip_or_channel="dashboard",
+    )
     await session.commit()
     return {"source": "database", "status": "saved"}
 
@@ -282,7 +358,9 @@ async def update_llm_profile(
     if profile_name not in base_profiles or profile_name == "embedding":
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Không tìm thấy profile chat")
     if profile_name in payload.fallback:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Profile không thể fallback vào chính nó")
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, "Profile không thể fallback vào chính nó"
+        )
     if any(name not in base_profiles or name == "embedding" for name in payload.fallback):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Profile fallback không hợp lệ")
     if payload.data_policy == "local_only" and payload.provider == "anthropic":
@@ -293,7 +371,9 @@ async def update_llm_profile(
 
     row = await session.get(SystemSetting, LLM_PROFILE_SETTING_KEY)
     before_profiles = _stored_profiles(row)
-    profiles = {key: dict(value) for key, value in before_profiles.items() if isinstance(value, dict)}
+    profiles = {
+        key: dict(value) for key, value in before_profiles.items() if isinstance(value, dict)
+    }
     previous = dict(profiles.get(profile_name, {}))
     effective = payload.model_dump(exclude={"api_key", "clear_api_key"})
     api_key = payload.api_key.get_secret_value() if payload.api_key is not None else ""
@@ -306,7 +386,9 @@ async def update_llm_profile(
                 api_key, get_settings().field_encryption_key.get_secret_value()
             )
         except EncryptionError as exc:
-            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Chưa cấu hình khóa mã hóa") from exc
+            raise HTTPException(
+                status.HTTP_503_SERVICE_UNAVAILABLE, "Chưa cấu hình khóa mã hóa"
+            ) from exc
     elif payload.clear_api_key:
         effective.pop("api_key_enc", None)
     elif previous.get("api_key_enc"):
@@ -333,7 +415,11 @@ async def update_llm_profile(
         ip_or_channel="dashboard",
     )
     await session.commit()
-    return {"profile": profile_name, "source": "database", "api_key_configured": bool(effective.get("api_key_enc"))}
+    return {
+        "profile": profile_name,
+        "source": "database",
+        "api_key_configured": bool(effective.get("api_key_enc")),
+    }
 
 
 @router.post("/profiles/{profile_name}/test")

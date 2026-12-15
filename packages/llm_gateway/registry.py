@@ -68,8 +68,12 @@ class LLMGateway:
             )
         if provider != "azure_openai":
             raise ProviderUnavailable(f"Unsupported embedding provider: {provider}")
-        endpoint = config.get("endpoint") or os.getenv(config.get("endpoint_env", "AZURE_OPENAI_ENDPOINT"), "")
-        api_key = config.get("api_key") or os.getenv(config.get("api_key_env", "AZURE_OPENAI_API_KEY"), "")
+        endpoint = config.get("endpoint") or os.getenv(
+            config.get("endpoint_env", "AZURE_OPENAI_ENDPOINT"), ""
+        )
+        api_key = config.get("api_key") or os.getenv(
+            config.get("api_key_env", "AZURE_OPENAI_API_KEY"), ""
+        )
         deployment = os.getenv(
             config.get("deployment_env", "AZURE_EMBEDDING_DEPLOYMENT"), ""
         ) or config.get("deployment", "")
@@ -144,9 +148,9 @@ class LLMGateway:
                     }
             else:
                 base_url_env = config.get("base_url_env")
-                base_url = (
-                    (os.getenv(base_url_env, "") if base_url_env else "") or config["base_url"]
-                )
+                base_url = (os.getenv(base_url_env, "") if base_url_env else "") or config[
+                    "base_url"
+                ]
                 query_params = config.get("query_params", {})
             return OpenAICompatProvider(
                 base_url=base_url,
@@ -184,10 +188,7 @@ class LLMGateway:
         local_required = request.require_local or (
             request.sensitivity == "high" and self.sensitive_data_local_only
         )
-        if (
-            local_required
-            and not self._is_local(config)
-        ):
+        if local_required and not self._is_local(config):
             candidates = [item for item in profiles.values() if self._is_local(item)]
             if not candidates:
                 raise ProviderUnavailable(

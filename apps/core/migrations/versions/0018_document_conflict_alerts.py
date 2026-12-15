@@ -41,7 +41,5 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.drop_index(
-        "ix_conflict_alert_delivery_due", table_name="document_conflict_alert_deliveries"
-    )
+    op.drop_index("ix_conflict_alert_delivery_due", table_name="document_conflict_alert_deliveries")
     op.drop_table("document_conflict_alert_deliveries")

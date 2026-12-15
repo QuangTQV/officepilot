@@ -18,13 +18,11 @@ import httpx
 from fastapi import FastAPI, File, Header, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
+from apps.desktop_agent.config import DEFAULT_DESKTOP_AGENT_ROOT as DEFAULT_DESKTOP_AGENT_ROOT
 from apps.desktop_agent.config import (
-    DEFAULT_DESKTOP_AGENT_ROOT as DEFAULT_DESKTOP_AGENT_ROOT,
     load_desktop_enabled,
-    save_desktop_enabled,
-)
-from apps.desktop_agent.config import (
     load_sandbox_root_str,
+    save_desktop_enabled,
     save_sandbox_root,
     validate_sandbox_root,
 )
@@ -232,7 +230,9 @@ async def get_enabled(x_internal_token: str | None = Header(default=None)) -> di
 
 
 @app.put("/config/enabled")
-async def set_enabled(payload: DesktopEnabledUpdate, x_internal_token: str | None = Header(default=None)) -> dict[str, bool]:
+async def set_enabled(
+    payload: DesktopEnabledUpdate, x_internal_token: str | None = Header(default=None)
+) -> dict[str, bool]:
     global paused
     _auth_internal(x_internal_token)
     save_desktop_enabled(payload.enabled)
@@ -883,10 +883,7 @@ def _docx_preview_text(document, max_chars: int = 20000) -> str:
 
 
 def _contract_template_path(file_name: str) -> Path:
-    if (
-        not re.fullmatch(r"[A-Za-z0-9._-]{1,120}\.docx", file_name)
-        or file_name.startswith(".")
-    ):
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,120}\.docx", file_name) or file_name.startswith("."):
         raise HTTPException(422, "Tên mẫu DOCX không hợp lệ")
     root = get_root()
     directory = root / "HR_AI" / "templates" / "contracts"

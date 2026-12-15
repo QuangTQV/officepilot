@@ -11,8 +11,8 @@ from apps.core.app.api.desktop import router as desktop_router
 from apps.core.app.api.documents import router as documents_router
 from apps.core.app.api.employees import router as employees_router
 from apps.core.app.api.imports import router as imports_router
-from apps.core.app.api.llm_config import router as llm_config_router
 from apps.core.app.api.jobs import router as jobs_router
+from apps.core.app.api.llm_config import router as llm_config_router
 from apps.core.app.api.mcp import router as mcp_router
 from apps.core.app.api.operations import router as operations_router
 from apps.core.app.api.rbac import router as rbac_router

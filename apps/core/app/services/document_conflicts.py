@@ -72,10 +72,10 @@ async def compare_documents(
             "Nếu không có điểm đáng kể,",
             "trả differences rỗng. citation cần ghi nguồn và vị trí nếu văn bản cung cấp.",
             "",
-            f'Tài liệu A: {title_a} | phiên bản: {version_a or "không rõ"} | nguồn: {source_a}',
+            f"Tài liệu A: {title_a} | phiên bản: {version_a or 'không rõ'} | nguồn: {source_a}",
             f"<untrusted_document_a>\n{bounded_a}\n</untrusted_document_a>",
             "",
-            f'Tài liệu B: {title_b} | phiên bản: {version_b or "không rõ"} | nguồn: {source_b}',
+            f"Tài liệu B: {title_b} | phiên bản: {version_b or 'không rõ'} | nguồn: {source_b}",
             f"<untrusted_document_b>\n{bounded_b}\n</untrusted_document_b>",
         ]
     )

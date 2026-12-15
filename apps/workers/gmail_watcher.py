@@ -21,14 +21,14 @@ from apps.core.app.config import get_settings
 from apps.core.app.db import SessionLocal
 from apps.core.app.models.email import EmailMessage, VerificationItem
 from apps.core.app.models.hr import Employee, LeaveBalance, LeaveRequest, User
+from apps.core.app.security.crypto import encrypt_field
+from apps.core.app.services.audit import append_audit
+from apps.core.app.services.leave_calendar import count_workdays
 from apps.core.app.services.tool_configuration import (
     get_gmail_watcher_config,
     get_leave_auto_approval_config,
     get_leave_calendar_config,
 )
-from apps.core.app.security.crypto import encrypt_field
-from apps.core.app.services.audit import append_audit
-from apps.core.app.services.leave_calendar import count_workdays
 from apps.workers.heartbeats import heartbeat_loop
 
 load_dotenv(override=False)
@@ -113,8 +113,14 @@ def _parse_request(body: str):
 
 def _workdays(start, end, calendar=None) -> float:
     weekdays = set(calendar["working_days"]) if calendar else None
-    holiday_dates = {datetime.fromisoformat(value).date() for value in calendar["holidays"]} if calendar else None
-    return count_workdays(start, end, configured_weekdays=weekdays, configured_holidays=holiday_dates)
+    holiday_dates = (
+        {datetime.fromisoformat(value).date() for value in calendar["holidays"]}
+        if calendar
+        else None
+    )
+    return count_workdays(
+        start, end, configured_weekdays=weekdays, configured_holidays=holiday_dates
+    )
 
 
 def _change_reason(subject: str, body: str) -> str | None:

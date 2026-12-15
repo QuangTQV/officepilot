@@ -193,7 +193,11 @@ async def _prune_old_backups(http: httpx.AsyncClient, token: str, folder_id: str
         setting = await session.get(SystemSetting, "backup_retention")
         if setting and isinstance(setting.value, dict):
             configured = setting.value.get("value")
-            if isinstance(configured, int) and not isinstance(configured, bool) and 1 <= configured <= 100:
+            if (
+                isinstance(configured, int)
+                and not isinstance(configured, bool)
+                and 1 <= configured <= 100
+            ):
                 retention = configured
     query = f"'{folder_id}' in parents and trashed = false and name contains 'officepilot-backup-'"
     response = await http.get(
@@ -268,7 +272,9 @@ async def _schedule_weekly_backup() -> None:
         setting = await session.get(SystemSetting, "backup_schedule")
         if setting and isinstance(setting.value, dict):
             schedule = setting.value
-    if schedule and all(isinstance(schedule.get(key), int) for key in ("weekday", "hour", "minute")):
+    if schedule and all(
+        isinstance(schedule.get(key), int) for key in ("weekday", "hour", "minute")
+    ):
         weekday = max(0, min(6, schedule["weekday"]))
         hour = max(0, min(23, schedule["hour"]))
         minute = max(0, min(59, schedule["minute"]))
