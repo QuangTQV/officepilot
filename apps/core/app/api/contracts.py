@@ -242,9 +242,7 @@ async def upload_contract_template(
         )
         await session.commit()
         mapped = (
-            code
-            if code in {400, 403, 404, 409, 413, 415, 422}
-            else status.HTTP_502_BAD_GATEWAY
+            code if code in {400, 403, 404, 409, 413, 415, 422} else status.HTTP_502_BAD_GATEWAY
         )
         raise HTTPException(mapped, "Desktop Agent từ chối tệp mẫu DOCX") from exc
     except (httpx.HTTPError, ValueError) as exc:
@@ -309,9 +307,7 @@ async def set_contract_template_active(
 ) -> dict[str, object]:
     await require_permission(session, user, "contract.create")
     template = await session.scalar(
-        select(ContractTemplate)
-        .where(ContractTemplate.id == template_id)
-        .with_for_update()
+        select(ContractTemplate).where(ContractTemplate.id == template_id).with_for_update()
     )
     if template is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Không tìm thấy mẫu hợp đồng")

@@ -316,9 +316,7 @@ async def _post_core_desktop(
         return None
 
 
-async def _browser_domain_guide(
-    session: AsyncSession, user: User, url: str
-) -> dict[str, Any]:
+async def _browser_domain_guide(session: AsyncSession, user: User, url: str) -> dict[str, Any]:
     parsed = urlparse(url)
     if parsed.scheme != "https" or not parsed.hostname:
         return {}
@@ -375,7 +373,10 @@ async def available_tools(session: AsyncSession, user: User) -> list[ToolSpec]:
         )
         if reference_tools:
             decision = await authorize(
-                session, user, TOOL_PERMISSIONS[SEARCH_TOOL_REFERENCES.name], channel="agent_runtime"
+                session,
+                user,
+                TOOL_PERMISSIONS[SEARCH_TOOL_REFERENCES.name],
+                channel="agent_runtime",
             )
             if decision.allowed:
                 schema = json.loads(json.dumps(SEARCH_TOOL_REFERENCES.input_schema))
@@ -588,9 +589,7 @@ async def execute_hr_tool(
             ).all()
         )
         key = get_settings().field_encryption_key.get_secret_value()
-        query_terms = {
-            term for term in re.findall(r"[\w-]{2,}", args["query"].casefold()) if term
-        }
+        query_terms = {term for term in re.findall(r"[\w-]{2,}", args["query"].casefold()) if term}
         matches: list[tuple[int, str, str, str]] = []
         for row in rows:
             content = decrypt_field(row.content_enc, key)

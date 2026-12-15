@@ -304,9 +304,7 @@ async def search_documents(
     query_words = {word.casefold() for word in payload.query.split() if len(word) > 1}
     query_vector = None
     try:
-        query_vector = (
-            await create_llm_gateway().embed([payload.query], sensitivity="high")
-        )[0]
+        query_vector = (await create_llm_gateway().embed([payload.query], sensitivity="high"))[0]
     except Exception:
         pass
     if query_vector:

@@ -27,7 +27,6 @@ from apps.core.app.models.hr import (
     UserScopeDepartment,
 )
 from apps.core.app.models.jobs import Job
-from apps.core.app.models.tool_config import BrowserDomainGuide, ToolReferenceDocument
 from apps.core.app.models.operations import (
     BackupRun,
     ComponentHeartbeat,
@@ -44,6 +43,7 @@ from apps.core.app.models.operations import (
     PrintJob,
     SystemSetting,
 )
+from apps.core.app.models.tool_config import BrowserDomainGuide, ToolReferenceDocument
 
 __all__ = [
     "AuditLog",

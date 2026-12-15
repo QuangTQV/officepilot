@@ -78,12 +78,26 @@ async def get_leave_calendar_config(session: AsyncSession) -> dict[str, Any]:
             days = []
         if not isinstance(dates, list):
             dates = []
-        return {"working_days": sorted({d for d in days if isinstance(d, int) and not isinstance(d, bool) and 0 <= d <= 6}), "holidays": sorted({date.fromisoformat(d).isoformat() for d in dates if isinstance(d, str) and _valid_date(d)}), "source": "database"}
+        return {
+            "working_days": sorted(
+                {d for d in days if isinstance(d, int) and not isinstance(d, bool) and 0 <= d <= 6}
+            ),
+            "holidays": sorted(
+                {
+                    date.fromisoformat(d).isoformat()
+                    for d in dates
+                    if isinstance(d, str) and _valid_date(d)
+                }
+            ),
+            "source": "database",
+        }
     configured = os.getenv("WORKING_DAYS", "MON-FRI").strip().upper()
     if configured == "MON-FRI":
         days = [0, 1, 2, 3, 4]
     else:
-        days = sorted({WEEKDAY_CODES[p.strip()] for p in configured.split(",") if p.strip() in WEEKDAY_CODES}) or [0, 1, 2, 3, 4]
+        days = sorted(
+            {WEEKDAY_CODES[p.strip()] for p in configured.split(",") if p.strip() in WEEKDAY_CODES}
+        ) or [0, 1, 2, 3, 4]
     holidays = []
     for value in os.getenv("HR_HOLIDAYS", "").split(","):
         if _valid_date(value.strip()):

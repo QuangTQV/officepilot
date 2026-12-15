@@ -2,11 +2,11 @@ from __future__ import annotations
 
 from typing import Any
 
+from apps.agent_runtime.loop import SYSTEM_PROMPT
 from apps.core.app.config import get_settings
 from apps.core.app.db import SessionLocal
 from apps.core.app.models.operations import SystemSetting
 from apps.core.app.security.crypto import decrypt_field
-from apps.agent_runtime.loop import SYSTEM_PROMPT
 from packages.llm_gateway import LLMGateway
 
 LLM_PROFILE_SETTING_KEY = "llm_provider_profiles"
