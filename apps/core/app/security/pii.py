@@ -5,8 +5,47 @@ import hmac
 import re
 import unicodedata
 from dataclasses import dataclass
+from typing import Any
 
 from apps.core.app.security.crypto import decrypt_field, encrypt_field
+
+CHAT_TIER1_DENIED_FIELDS = frozenset(
+    {
+        "national_id",
+        "national_id_enc",
+        "base_salary",
+        "base_salary_enc",
+        "allowances",
+        "allowances_enc",
+        "bank_account",
+        "bank_account_enc",
+        "bank_account_masked",
+        "address",
+        "address_enc",
+        "permanent_address",
+        "permanent_address_enc",
+        "temporary_address",
+        "temporary_address_enc",
+        "emergency_contact_phone",
+        "emergency_contact_phone_enc",
+    }
+)
+CHAT_DASHBOARD_ONLY_MESSAGE = (
+    "Thông tin lương, CCCD, tài khoản ngân hàng và địa chỉ nhà chỉ được xem trên "
+    "HR Dashboard nội bộ, không gửi qua Discord hoặc Telegram."
+)
+
+
+def strip_chat_tier1_fields(payload: Any) -> Any:
+    if isinstance(payload, dict):
+        return {
+            k: strip_chat_tier1_fields(v)
+            for k, v in payload.items()
+            if str(k).casefold() not in CHAT_TIER1_DENIED_FIELDS
+        }
+    if isinstance(payload, list):
+        return [strip_chat_tier1_fields(item) for item in payload]
+    return payload
 
 
 @dataclass(frozen=True, slots=True)

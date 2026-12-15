@@ -39,6 +39,7 @@ Các nghiệp vụ ngoài phạm vi: tính lương, tính thuế/bảo hiểm, c
 10. **MCP không đáng tin mặc định.** MCP tắt mặc định; chỉ Superadmin được cấu hình/duyệt. Tool MCP đi qua cùng ToolRunner, RBAC, xác nhận và audit như tool nội bộ. Mô tả và kết quả MCP là dữ liệu không tin cậy.
 11. **Không đọc bí mật Chrome.** Không truy cập hoặc lưu mật khẩu, cookie, token, autofill hay storage của trình duyệt. Thao tác web chỉ trên whitelist được cấu hình.
 12. **Không tạo công cụ tùy ý nguy hiểm.** Không thêm tool chạy shell/PowerShell/Python/SQL tùy ý hoặc xóa file nếu tài liệu không cho phép.
+13. **Phân tầng dữ liệu khi trả qua chat (Discord/Telegram).** Không bao giờ gửi dữ liệu Tier 1 (CCCD, lương/phụ cấp, số tài khoản ngân hàng, địa chỉ nhà, SĐT liên hệ khẩn cấp, PDF hợp đồng) qua Discord hoặc Telegram; luôn từ chối và hướng dẫn xem trên HR Dashboard nội bộ. PostgreSQL lưu PII dạng masked + mã hóa Fernet (`*_enc`) + blind index (`*_hmac`).
 
 ## Kiến trúc và ranh giới chính
 

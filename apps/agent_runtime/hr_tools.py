@@ -1,9 +1,7 @@
 from __future__ import annotations
 
-import json
 import os
 import re
-from decimal import Decimal
 from typing import Any
 
 import httpx
@@ -14,7 +12,6 @@ from apps.core.app.config import get_settings
 from apps.core.app.models.hr import (
     Department,
     Employee,
-    EmployeeCompensation,
     EmployeeContract,
     LeaveBalance,
     LeaveRequest,
@@ -22,8 +19,12 @@ from apps.core.app.models.hr import (
 )
 from apps.core.app.models.operations import MCPServer, MCPTool
 from apps.core.app.rbac.authorize import ResourceContext, authorize
-from apps.core.app.security.crypto import decrypt_field
-from apps.core.app.security.pii import normalize_search_text, reveal_field
+from apps.core.app.security.pii import (
+    CHAT_DASHBOARD_ONLY_MESSAGE,
+    normalize_search_text,
+    reveal_field,
+    strip_chat_tier1_fields,
+)
 from apps.core.app.services.audit import append_audit
 from packages.llm_gateway import ToolSpec
 
@@ -70,18 +71,6 @@ GET_EMPLOYEE_PROFILE = ToolSpec(
 GET_CONTRACT_INFO = ToolSpec(
     name="get_contract_info",
     description="Liệt kê thông tin hợp đồng của nhân viên theo mã, không trả đường dẫn tệp.",
-    input_schema={
-        "type": "object",
-        "properties": {"employee_code": {"type": "string", "maxLength": 40}},
-        "required": ["employee_code"],
-        "additionalProperties": False,
-    },
-)
-
-
-GET_SALARY_INFO = ToolSpec(
-    name="get_salary_info",
-    description="Tra cứu lương/phụ cấp khi người gửi có quyền hr.salary.read; dữ liệu nhạy cảm.",
     input_schema={
         "type": "object",
         "properties": {"employee_code": {"type": "string", "maxLength": 40}},
@@ -242,7 +231,6 @@ TOOLS = [
     GET_CONTRACT_INFO,
     GET_LEAVE_BALANCE,
     LIST_LEAVE_REQUESTS,
-    GET_SALARY_INFO,
 ]
 TOOL_PERMISSIONS = {
     "search_employees": "hr.profile.read",
@@ -250,7 +238,6 @@ TOOL_PERMISSIONS = {
     "get_contract_info": "hr.contract.read",
     "get_leave_balance": "hr.leave.read",
     "list_leave_requests": "hr.leave.read",
-    "get_salary_info": "hr.salary.read",
     "search_knowledge": "docs.read",
     "search_wiki": "docs.read",
     "fs_search": "desktop.files.read",
@@ -487,6 +474,29 @@ async def execute_hr_tool(
     platform: str | None = None,
     platform_user_id: int | None = None,
 ) -> dict[str, Any]:
+    result = await _execute_hr_tool_raw(
+        session,
+        user,
+        name,
+        args,
+        platform=platform,
+        platform_user_id=platform_user_id,
+    )
+    sanitized: dict[str, Any] = strip_chat_tier1_fields(result)
+    return sanitized
+
+
+async def _execute_hr_tool_raw(
+    session: AsyncSession,
+    user: User,
+    name: str,
+    args: dict[str, Any],
+    *,
+    platform: str | None = None,
+    platform_user_id: int | None = None,
+) -> dict[str, Any]:
+    if name == "get_salary_info":
+        return {"error": CHAT_DASHBOARD_ONLY_MESSAGE}
     if name == "web_search":
         query = args["query"].strip()
         if re.search(
@@ -669,56 +679,6 @@ async def execute_hr_tool(
                 }
                 for item in contracts
             ],
-        }
-
-    if name == "get_salary_info":
-        employee = await session.scalar(
-            select(Employee).where(
-                Employee.employee_code == args["employee_code"], Employee.status == "active"
-            )
-        )
-        if employee is None or not await _allowed_employee(
-            session, user, employee, "hr.salary.read"
-        ):
-            return {"error": "Không tìm thấy nhân viên trong phạm vi được phép."}
-        row = await session.scalar(
-            select(EmployeeCompensation)
-            .where(EmployeeCompensation.employee_id == employee.id)
-            .order_by(EmployeeCompensation.effective_from.desc())
-            .limit(1)
-        )
-        if row is None:
-            return {
-                "employee": _employee_display_name(employee),
-                "message": "Chưa có dữ liệu lương.",
-            }
-        key = get_settings().field_encryption_key.get_secret_value()
-        base_salary = Decimal(decrypt_field(row.base_salary_enc, key))
-        allowances = (
-            {}
-            if row.allowances_enc == "{}"
-            else json.loads(
-                decrypt_field(row.allowances_enc, key), parse_float=Decimal, parse_int=Decimal
-            )
-        )
-        await append_audit(
-            session,
-            actor_user_id=user.id,
-            action="salary_read_via_agent",
-            object_type="employee_compensation",
-            object_id=str(row.id),
-            metadata={
-                "employee_id": str(employee.id),
-                "effective_from": row.effective_from.isoformat(),
-            },
-            ip_or_channel="agent_tool",
-        )
-        return {
-            "employee": _employee_display_name(employee),
-            "effective_from": row.effective_from.isoformat(),
-            "currency": row.currency,
-            "base_salary": str(base_salary),
-            "allowances": {str(name): str(value) for name, value in allowances.items()},
         }
 
     if name == "list_leave_requests":

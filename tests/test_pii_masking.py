@@ -7,6 +7,7 @@ import pytest
 from cryptography.fernet import Fernet
 from pydantic import SecretStr
 
+from apps.agent_runtime import hr_tools
 from apps.core.app.api import employees as employees_api
 from apps.core.app.api import hr_records
 from apps.core.app.config import Settings
@@ -15,6 +16,7 @@ from apps.core.app.models.hr import Employee, EmployeeHistory, EmployeeVehicle
 from apps.core.app.schemas.employees import EmployeeCreate
 from apps.core.app.schemas.rbac import UserResponse
 from apps.core.app.security.pii import (
+    CHAT_DASHBOARD_ONLY_MESSAGE,
     mask_bank_account,
     mask_email,
     mask_full_name,
@@ -25,6 +27,7 @@ from apps.core.app.security.pii import (
     protect_full_name,
     protect_vehicle_plate,
     reveal_field,
+    strip_chat_tier1_fields,
 )
 
 
@@ -210,3 +213,37 @@ async def test_employee_and_vehicle_writes_store_only_masked_and_encrypted_pii(
     assert veh_resp.license_plate == "29A-123.45"
     assert veh_resp.license_plate_masked == "29*-***.45"
     assert veh_resp.employee_name == "Nguyễn Văn Anh"
+
+
+@pytest.mark.asyncio
+async def test_chat_egress_blocks_salary_and_strips_tier1_pii() -> None:
+    tool_names = {tool.name for tool in hr_tools.TOOLS}
+    assert "get_salary_info" not in tool_names
+    assert "get_salary_info" not in hr_tools.TOOL_PERMISSIONS
+
+    refusal = await hr_tools.execute_hr_tool(
+        None,  # type: ignore[arg-type]
+        None,  # type: ignore[arg-type]
+        "get_salary_info",
+        {"employee_code": "NV0001"},
+    )
+    assert refusal == {"error": CHAT_DASHBOARD_ONLY_MESSAGE}
+
+    sanitized = strip_chat_tier1_fields(
+        {
+            "employee_code": "NV0001",
+            "remaining_days": 8.5,
+            "base_salary": "35000000",
+            "national_id": "001200012345",
+            "nested": {
+                "bank_account": "190355551234",
+                "permanent_address": "123 Nguyễn Trãi",
+                "license_plate_masked": "29*-***.45",
+            },
+        }
+    )
+    assert sanitized == {
+        "employee_code": "NV0001",
+        "remaining_days": 8.5,
+        "nested": {"license_plate_masked": "29*-***.45"},
+    }
