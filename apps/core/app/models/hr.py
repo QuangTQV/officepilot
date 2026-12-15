@@ -411,12 +411,16 @@ class EmployeeVehicle(Timestamped, Base):
             name="ck_employee_vehicles_vehicle_type",
         ),
         Index("ix_employee_vehicles_employee_id", "employee_id"),
+        Index("ix_employee_vehicles_owner_name_hmac", "owner_name_hmac"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     employee_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("employees.id", ondelete="CASCADE"), nullable=True
     )
+    owner_name_masked: Mapped[str | None] = mapped_column(String(240), nullable=True)
+    owner_name_enc: Mapped[str | None] = mapped_column(Text, nullable=True)
+    owner_name_hmac: Mapped[str | None] = mapped_column(String(64), nullable=True)
     license_plate_masked: Mapped[str] = mapped_column(String(40), nullable=False)
     license_plate_enc: Mapped[str] = mapped_column(Text, nullable=False)
     license_plate_hmac: Mapped[str] = mapped_column(String(64), nullable=False)
@@ -532,6 +536,129 @@ class InternshipRegistration(Timestamped, Base):
     )
     confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class EmployeeAsset(Timestamped, Base):
+    __tablename__ = "employee_assets"
+    __table_args__ = (
+        UniqueConstraint("asset_code", name="uq_employee_assets_asset_code"),
+        CheckConstraint(
+            "status IN ('in_stock', 'assigned', 'maintenance', 'retired')",
+            name="ck_employee_assets_status",
+        ),
+        Index("ix_employee_assets_assigned_employee", "assigned_employee_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    asset_code: Mapped[str] = mapped_column(String(60), nullable=False)
+    company_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("companies.id", ondelete="RESTRICT"), nullable=True
+    )
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    category: Mapped[str] = mapped_column(
+        String(60), nullable=False, default="other", server_default="other"
+    )
+    serial_number: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    status: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="in_stock", server_default="in_stock"
+    )
+    assigned_employee_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("employees.id", ondelete="SET NULL"), nullable=True
+    )
+    assigned_at: Mapped[date | None] = mapped_column(Date, nullable=True)
+    purchase_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class AssetHandover(Base):
+    __tablename__ = "asset_handovers"
+    __table_args__ = (
+        CheckConstraint("action IN ('assign', 'return')", name="ck_asset_handovers_action"),
+        Index("ix_asset_handovers_asset_date", "asset_id", "handover_date"),
+        Index("ix_asset_handovers_employee_date", "employee_id", "handover_date"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    asset_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("employee_assets.id", ondelete="CASCADE"), nullable=False
+    )
+    employee_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("employees.id", ondelete="RESTRICT"), nullable=False
+    )
+    action: Mapped[str] = mapped_column(String(20), nullable=False)
+    handover_date: Mapped[date] = mapped_column(Date, nullable=False)
+    condition_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    document_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("employee_documents.id", ondelete="SET NULL"), nullable=True
+    )
+    recorded_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
+class DocumentTemplate(Timestamped, Base):
+    __tablename__ = "document_templates"
+    __table_args__ = (
+        UniqueConstraint("code", "version", name="uq_document_templates_code_version"),
+        CheckConstraint(
+            "category IN ('contract', 'handover', 'decision', 'parking', 'other')",
+            name="ck_document_templates_category",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    code: Mapped[str] = mapped_column(String(80), nullable=False)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    company_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("companies.id", ondelete="RESTRICT"), nullable=True
+    )
+    category: Mapped[str] = mapped_column(String(40), nullable=False)
+    version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1, server_default=text("1")
+    )
+    relative_path: Mapped[str] = mapped_column(Text, nullable=False)
+    sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    required_placeholders: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
+    )
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("true")
+    )
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+
+
+class GeneratedDocument(Base):
+    __tablename__ = "generated_documents"
+    __table_args__ = (Index("ix_generated_documents_employee_id", "employee_id"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    template_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("document_templates.id", ondelete="RESTRICT"), nullable=False
+    )
+    employee_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("employees.id", ondelete="SET NULL"), nullable=True
+    )
+    company_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("companies.id", ondelete="RESTRICT"), nullable=True
+    )
+    output_docx_path: Mapped[str] = mapped_column(Text, nullable=False)
+    output_docx_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    preview_pdf_path: Mapped[str | None] = mapped_column(Text, nullable=True)
+    preview_pdf_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    printed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    printed_by: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    printer_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    generated_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
 
 
 class DashboardSession(Base):

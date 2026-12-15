@@ -27,6 +27,7 @@ from apps.core.app.security.crypto import EncryptionError
 from apps.core.app.security.pii import (
     normalize_plate,
     normalize_search_text,
+    protect_full_name,
     protect_vehicle_plate,
     reveal_field,
 )
@@ -95,6 +96,7 @@ class EmployeeDocumentResponse(BaseModel):
 
 class EmployeeVehicleCreate(BaseModel):
     employee_id: uuid.UUID | None = None
+    owner_name: str | None = Field(default=None, max_length=240)
     license_plate: str = Field(min_length=4, max_length=40)
     color: str | None = Field(default=None, max_length=60)
     brand_model: str | None = Field(default=None, max_length=120)
@@ -106,6 +108,7 @@ class EmployeeVehicleCreate(BaseModel):
 
 class EmployeeVehicleUpdate(BaseModel):
     employee_id: uuid.UUID | None = None
+    owner_name: str | None = Field(default=None, max_length=240)
     license_plate: str | None = Field(default=None, min_length=4, max_length=40)
     color: str | None = Field(default=None, max_length=60)
     brand_model: str | None = Field(default=None, max_length=120)
@@ -120,6 +123,7 @@ class EmployeeVehicleResponse(BaseModel):
     employee_id: uuid.UUID | None
     employee_code: str | None = None
     employee_name: str | None = None
+    owner_name_masked: str | None = None
     license_plate: str
     license_plate_masked: str
     color: str | None
@@ -169,8 +173,9 @@ def _serialize_vehicle(
         employee_name = (
             reveal_field(employee.full_name_enc, employee.full_name, key)
             if employee is not None
-            else None
+            else reveal_field(vehicle.owner_name_enc, vehicle.owner_name_masked, key)
         )
+        owner_masked = employee.full_name if employee is not None else vehicle.owner_name_masked
     except EncryptionError as exc:
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -181,6 +186,7 @@ def _serialize_vehicle(
         employee_id=vehicle.employee_id,
         employee_code=employee.employee_code if employee is not None else None,
         employee_name=employee_name,
+        owner_name_masked=owner_masked,
         license_plate=plate,
         license_plate_masked=vehicle.license_plate_masked,
         color=vehicle.color,
@@ -516,6 +522,11 @@ async def create_vehicle(
     key = _require_key()
     try:
         protected = protect_vehicle_plate(payload.license_plate, key)
+        protected_owner = (
+            protect_full_name(payload.owner_name, key)
+            if payload.owner_name and payload.owner_name.strip()
+            else None
+        )
     except EncryptionError as exc:
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -523,6 +534,9 @@ async def create_vehicle(
         ) from exc
     vehicle = EmployeeVehicle(
         employee_id=payload.employee_id,
+        owner_name_masked=protected_owner.masked if protected_owner else None,
+        owner_name_enc=protected_owner.encrypted if protected_owner else None,
+        owner_name_hmac=protected_owner.hmac if protected_owner else None,
         license_plate_masked=protected.masked,
         license_plate_enc=protected.encrypted,
         license_plate_hmac=protected.hmac,
@@ -571,6 +585,17 @@ async def update_vehicle(
     if "employee_id" in updates and updates["employee_id"] is not None:
         if await session.get(Employee, updates["employee_id"]) is None:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Nhân viên không tồn tại")
+    if "owner_name" in updates:
+        raw_owner = updates.pop("owner_name")
+        if raw_owner and raw_owner.strip():
+            protected_owner = protect_full_name(raw_owner, key)
+            vehicle.owner_name_masked = protected_owner.masked
+            vehicle.owner_name_enc = protected_owner.encrypted
+            vehicle.owner_name_hmac = protected_owner.hmac
+        else:
+            vehicle.owner_name_masked = None
+            vehicle.owner_name_enc = None
+            vehicle.owner_name_hmac = None
     if "license_plate" in updates and updates["license_plate"] is not None:
         protected = protect_vehicle_plate(updates.pop("license_plate"), key)
         vehicle.license_plate_masked = protected.masked
