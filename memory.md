@@ -1,8 +1,8 @@
 # Project Memory – OfficePilot HR AI Agent
 
-Cập nhật lần cuối: 2026-12-14
+Cập nhật lần cuối: 2026-12-15
 
-> **Trạng thái hiện hành (2026-12-14):** chưa milestone nào được xác nhận hoàn tất theo DoD. Đợt bổ sung sau commit `d69cd53` thêm migration `0014_confirmations_import_alerts`, `0015_wiki_embeddings`, `0016_desktop_operation_confirmations`; sau đó sửa Azure LLM Gateway để nhận base `/openai/v1` và `/openai/v1/responses` kiểu PowerPlant, giữ tương thích resource-root API cũ; profile GPT-5 bỏ tham số `temperature` không được Azure hỗ trợ. head dự kiến `0016_desktop_operation_confirmations`. Có mapping cột import, retry cảnh báo incident, Wiki hybrid retrieval/citations, semantic conflict analysis, xác nhận MCP side effects đã mã hóa và khóa với đúng sender/tool/definition/payload, FakeMcpServer/security tests, OCR setup và PDF merge/rotate/extract có xác nhận bền vững. Đã cài dependency thiếu trong `.venv`, chạy toàn bộ pytest: 17 passed; targeted Ruff và compileall qua. Live LLM smoke UC-17/18/19 vẫn gặp ConnectError từ môi trường thực thi sau khi đã sửa route Azure v1; chưa có kết quả model. Không chạy migration hoặc Dashboard build; chưa xác minh Windows/E2E. Các thay đổi hiện tại chưa commit/push.
+> **Trạng thái hiện hành (2026-12-15):** `main` đã merge `feat/pi-agent-loop` qua PR #1 (`514056e`) và working tree sạch trước các sửa đổi hiện tại. Agent loop, streaming SSE/UTF-8, worker wiring và các test đã có trên main. Chưa milestone nào được xác nhận hoàn tất theo DoD. Sau khi cài dependency Dashboard và khôi phục panel chi tiết nhân viên bị thiếu trong render, `npm run build` đã qua. `.venv` dùng Python 3.13 trong khi dự án yêu cầu Python 3.12; chưa cài được interpreter 3.12. Hiện kiểm thử backend: `31 passed`, Ruff và compileall qua; có 3 deprecation warnings trong test import. `alembic history` đọc được đến revision `0016`, nhưng `alembic current` không kết nối do PostgreSQL báo role `hr_ai` không tồn tại; chưa chạy migration. Azure live smoke với prompt không nhạy cảm thất bại ở DNS (`ConnectError`), chưa nhận phản hồi model. Chưa kiểm chứng Windows/E2E. Các sửa đổi Dashboard và lockfile trong working tree cần được xem xét/commit riêng.
 
 Tài liệu này giúp AI agent tiếp tục công việc giữa các phiên. Đây là ghi chú tiến độ; yêu cầu chuẩn vẫn nằm trong `AGENTS.md`, đặc tả dự án và tài liệu use case.
 
@@ -19,18 +19,20 @@ Tài liệu này giúp AI agent tiếp tục công việc giữa các phiên. Đ
 ### Trạng thái sau đợt bổ sung 2026-12-14
 
 - M8 có registry metadata mẫu, draft hợp đồng lưu replacement đã mã hóa và confirmation hash, tạo DOCX/PDF qua Desktop Agent, đánh dấu active sau ký ngoài hệ thống, và in một lần theo checksum + xác nhận. Chưa có tải/kiểm định file mẫu qua UI hoặc kiểm chứng trên Windows/thiết bị in.
-- M9 có CSV/Google Sheets OAuth inspect và commit đúng snapshot theo hash, màn hình heartbeats/incidents/backup, Core + PostgreSQL heartbeat, cảnh báo Telegram cho incident mới/mở lại tới Superadmin/CEO đã liên kết, backup mã hóa AES-GCM tải Drive và kiểm tra lại checksum, restore vào DB trống sau xác nhận. Backup/restore chưa chạy; mapping cột và retry cảnh báo lỗi đã có code nhưng chưa kiểm thử.
-- M10 có cấu hình server, discovery, duyệt tool gắn definition hash, stdio command allowlist, transport HTTP/SSE và adapter runtime qua RBAC. Side effect yêu cầu payload đã lưu mã hóa, xác nhận bởi đúng sender, hiệu lực 10 phút, kiểm tra definition/permission/policy trước khi chạy một lần. FakeMcpServer và security suite đã thêm nhưng chưa chạy.
+- M9 có CSV/Google Sheets OAuth inspect và commit đúng snapshot theo hash, màn hình heartbeats/incidents/backup, Core + PostgreSQL heartbeat, cảnh báo Telegram cho incident mới/mở lại tới Superadmin/CEO đã liên kết, backup mã hóa AES-GCM tải Drive và kiểm tra lại checksum, restore vào DB trống sau xác nhận. Unit suite đã chạy; backup/restore và OAuth/Sheets/Telegram chưa kiểm tra với dịch vụ thật.
+- M10 có cấu hình server, discovery, duyệt tool gắn definition hash, stdio command allowlist, transport HTTP/SSE và adapter runtime qua RBAC. Side effect yêu cầu payload đã lưu mã hóa, xác nhận bởi đúng sender, hiệu lực 10 phút, kiểm tra definition/permission/policy trước khi chạy một lần. FakeMcpServer và security suite đã chạy trong toàn bộ pytest hiện tại (31 passed).
 - M3/M4 có Wiki versioning, hybrid lexical/vector retrieval trả citations và cảnh báo nguồn có conflict; semantic conflict analysis qua LLM Gateway lọc bằng evidence trích nguyên văn từ hai nguồn. Chưa có apply-both theo scope hoặc cảnh báo Executive Bot.
 - M5 API và Dashboard HR hiện hỗ trợ buổi nghỉ AM/PM; auto-approval chỉ nhận ngày đầy đủ. Lịch ngày làm việc/ngày lễ cấu hình qua `WORKING_DAYS`/`HR_HOLIDAYS`.
-- Các migration đến `0016` chưa áp dụng vào DB đích. Migration/E2E và Dashboard build chưa chạy; targeted lint và một test unit đã chạy theo yêu cầu hoàn thiện.
+- Các migration đến `0016` chưa áp dụng vào DB đích; `alembic current` chưa kiểm tra được vì PostgreSQL không có role `hr_ai`. Dashboard build đã qua ngày 2026-12-15; E2E chưa chạy.
 
 ### Còn thiếu để hoàn tất
 
 - Quản lý/upload/kiểm định mẫu hợp đồng và hoàn thiện lifecycle/preview; test in/không in lặp trên Windows thực.
 - Hoàn thiện M6 versioning chung cho mọi thao tác ghi file, XLSX editing và kiểm tra whitelist/CDP trên máy HR.
 - Hoàn thiện M3/M4 apply-both theo scope và thông báo người liên quan.
-- Chạy bộ test mới và các smoke test đổi provider, migration DB trống, scope/RBAC, queue concurrency, M5 bộ 30 email, path traversal, browser/MCP, restore từ backup; rồi mới đánh giá DoD.
+- Khắc phục môi trường Python 3.12 và PostgreSQL (hiện thiếu role `hr_ai`); chạy migration trên DB thử nghiệm trống, test scope/RBAC, queue concurrency, M5 bộ 30 email, path traversal, browser/MCP và restore từ backup. Backend unit suite hiện 31 test qua, nhưng chưa bao phủ các xác minh E2E nói trên.
+- Điều tra kết nối Azure: live smoke tới `agent_main` không phân giải được endpoint DNS trong môi trường hiện tại. Chưa xác định nếu nguyên nhân là giá trị endpoint/network/DNS hay cấu hình Azure khác; không ghi endpoint hoặc secret vào log.
+- `npm run build` hiện qua sau khi phục hồi UI chi tiết nhân viên; `package-lock.json` mới tạo. Cần giữ lockfile cùng thay đổi UI khi review.
 - Cấu hình bí mật/tài khoản Google, model local theo local-only policy, máy Windows/Desktop Agent, LibreOffice/Sumatra, Chrome CDP, máy in và MCP server thuộc môi trường đích; workspace không thể tự tạo các tài nguyên này.
 
 - M0 đã có khung nền: FastAPI, cấu hình, SQLAlchemy/Alembic, PostgreSQL, audit append-only, mã hóa trường và LLM Gateway.
