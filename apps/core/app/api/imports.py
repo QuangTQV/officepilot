@@ -24,6 +24,7 @@ from apps.core.app.db import get_db
 from apps.core.app.models.hr import Department, Employee, EmployeeHistory, User
 from apps.core.app.models.operations import ImportBatch, ImportMapping
 from apps.core.app.security.crypto import encrypt_field
+from apps.core.app.security.pii import protect_email, protect_full_name, protect_phone
 from apps.core.app.services.audit import append_audit
 
 router = APIRouter(prefix="/imports", tags=["imports"])
@@ -475,14 +476,25 @@ async def commit_import(
     created = []
     key = get_settings().field_encryption_key.get_secret_value()
     for row in rows:
+        protected_name = protect_full_name(row["full_name"], key)
+        protected_email = (
+            protect_email(row["personal_email"], key) if row.get("personal_email") else None
+        )
+        protected_phone = protect_phone(row["phone"], key) if row.get("phone") else None
+        raw_address = (row.get("address") or "").strip()
         employee = Employee(
             employee_code=row["employee_code"],
-            full_name=row["full_name"],
+            full_name=protected_name.masked,
+            full_name_enc=protected_name.encrypted,
+            full_name_hmac=protected_name.hmac,
             dob=date.fromisoformat(row["dob"]) if row.get("dob") else None,
             gender=row.get("gender") or None,
             work_email=row.get("work_email") or None,
-            personal_email=row.get("personal_email") or None,
-            phone=row.get("phone") or None,
+            personal_email=protected_email.masked if protected_email else None,
+            personal_email_enc=protected_email.encrypted if protected_email else None,
+            personal_email_hmac=protected_email.hmac if protected_email else None,
+            phone=protected_phone.masked if protected_phone else None,
+            phone_enc=protected_phone.encrypted if protected_phone else None,
             department_id=uuid.UUID(row["department_id"]) if row.get("department_id") else None,
             manager_id=uuid.UUID(row["manager_id"]) if row.get("manager_id") else None,
             position=row.get("position") or None,
@@ -494,7 +506,8 @@ async def commit_import(
             national_id_enc=encrypt_field(row["national_id"], key)
             if row.get("national_id")
             else None,
-            address=row.get("address") or None,
+            address="[REDACTED]" if raw_address else None,
+            address_enc=encrypt_field(raw_address, key) if raw_address else None,
             notes=row.get("notes") or None,
         )
         session.add(employee)

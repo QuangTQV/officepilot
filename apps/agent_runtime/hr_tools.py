@@ -23,6 +23,7 @@ from apps.core.app.models.hr import (
 from apps.core.app.models.operations import MCPServer, MCPTool
 from apps.core.app.rbac.authorize import ResourceContext, authorize
 from apps.core.app.security.crypto import decrypt_field
+from apps.core.app.security.pii import normalize_search_text, reveal_field
 from apps.core.app.services.audit import append_audit
 from packages.llm_gateway import ToolSpec
 
@@ -259,6 +260,13 @@ TOOL_PERMISSIONS = {
     "browser_operate": "desktop.web.operate",
     "web_search": "docs.read",
 }
+
+
+def _employee_display_name(employee: Employee) -> str:
+    key = get_settings().field_encryption_key.get_secret_value()
+    if employee.full_name_enc and key:
+        return reveal_field(employee.full_name_enc, employee.full_name, key) or employee.full_name
+    return employee.full_name
 
 
 def _gateway_identity(user: User) -> dict[str, Any] | None:
@@ -576,22 +584,18 @@ async def execute_hr_tool(
         query = args["query"].strip()
         if not query:
             return {"error": "Nhập tên hoặc mã nhân viên."}
+        needle = normalize_search_text(query)
         candidates = list(
-            (
-                await session.scalars(
-                    select(Employee)
-                    .where(
-                        Employee.status == "active",
-                        (Employee.full_name.ilike(f"%{query}%"))
-                        | (Employee.employee_code.ilike(f"%{query}%")),
-                    )
-                    .order_by(Employee.full_name)
-                    .limit(50)
-                )
-            ).all()
+            (await session.scalars(select(Employee).where(Employee.status == "active"))).all()
         )
         visible = []
         for employee in candidates:
+            full_name = _employee_display_name(employee)
+            if (
+                needle not in normalize_search_text(full_name)
+                and needle not in normalize_search_text(employee.employee_code)
+            ):
+                continue
             if await _allowed_employee(session, user, employee, "hr.profile.read"):
                 department = (
                     await session.scalar(
@@ -603,15 +607,14 @@ async def execute_hr_tool(
                 visible.append(
                     {
                         "employee_code": employee.employee_code,
-                        "full_name": employee.full_name,
+                        "full_name": full_name,
                         "department": department,
                         "position": employee.position,
                         "status": employee.status,
                     }
                 )
-                if len(visible) >= args.get("limit", 5):
-                    break
-        return {"employees": visible}
+        visible.sort(key=lambda item: normalize_search_text(str(item["full_name"])))
+        return {"employees": visible[: args.get("limit", 5)]}
 
     if name in {"get_employee_profile", "get_contract_info"}:
         employee = await session.scalar(
@@ -630,16 +633,13 @@ async def execute_hr_tool(
                 if employee.department_id
                 else None
             )
-            manager_name = (
-                await session.scalar(
-                    select(Employee.full_name).where(Employee.id == employee.manager_id)
-                )
-                if employee.manager_id
-                else None
+            manager = (
+                await session.get(Employee, employee.manager_id) if employee.manager_id else None
             )
+            manager_name = _employee_display_name(manager) if manager is not None else None
             return {
                 "employee_code": employee.employee_code,
-                "full_name": employee.full_name,
+                "full_name": _employee_display_name(employee),
                 "department": department,
                 "position": employee.position,
                 "manager": manager_name,
@@ -657,7 +657,7 @@ async def execute_hr_tool(
             ).all()
         )
         return {
-            "employee": employee.full_name,
+            "employee": _employee_display_name(employee),
             "contracts": [
                 {
                     "contract_no": item.contract_no,
@@ -688,7 +688,10 @@ async def execute_hr_tool(
             .limit(1)
         )
         if row is None:
-            return {"employee": employee.full_name, "message": "Chưa có dữ liệu lương."}
+            return {
+                "employee": _employee_display_name(employee),
+                "message": "Chưa có dữ liệu lương.",
+            }
         key = get_settings().field_encryption_key.get_secret_value()
         base_salary = Decimal(decrypt_field(row.base_salary_enc, key))
         allowances = (
@@ -711,7 +714,7 @@ async def execute_hr_tool(
             ip_or_channel="agent_tool",
         )
         return {
-            "employee": employee.full_name,
+            "employee": _employee_display_name(employee),
             "effective_from": row.effective_from.isoformat(),
             "currency": row.currency,
             "base_salary": str(base_salary),
@@ -739,7 +742,7 @@ async def execute_hr_tool(
             ).all()
         )
         return {
-            "employee": employee.full_name,
+            "employee": _employee_display_name(employee),
             "requests": [
                 {
                     "start_date": item.start_date.isoformat(),
@@ -769,12 +772,12 @@ async def execute_hr_tool(
         )
         if balance is None:
             return {
-                "employee": employee.full_name,
+                "employee": _employee_display_name(employee),
                 "year": args["year"],
                 "message": "Chưa có dữ liệu phép.",
             }
         return {
-            "employee": employee.full_name,
+            "employee": _employee_display_name(employee),
             "year": balance.year,
             "entitled_days": balance.entitled_days,
             "used_days": balance.used_days,

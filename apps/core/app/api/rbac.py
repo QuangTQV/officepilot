@@ -230,6 +230,7 @@ async def list_users(
             id=item.id,
             dashboard_username=item.dashboard_username,
             employee_id=item.employee_id,
+            discord_user_id=str(item.discord_user_id) if item.discord_user_id is not None else None,
             role_id=item.role_id,
             role_code=role_code,
             is_active=item.is_active,

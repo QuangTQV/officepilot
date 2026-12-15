@@ -43,6 +43,7 @@ class UserResponse(BaseModel):
     id: uuid.UUID
     dashboard_username: str | None
     employee_id: uuid.UUID | None
+    discord_user_id: str | None = None
     role_id: uuid.UUID | None
     role_code: str | None
     is_active: bool
