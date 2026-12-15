@@ -11,6 +11,7 @@ from apps.core.app.api.departments import router as departments_router
 from apps.core.app.api.desktop import router as desktop_router
 from apps.core.app.api.discord_fast import router as discord_fast_router
 from apps.core.app.api.documents import router as documents_router
+from apps.core.app.api.documents_gen import router as documents_gen_router
 from apps.core.app.api.employees import router as employees_router
 from apps.core.app.api.hr_records import router as hr_records_router
 from apps.core.app.api.imports import router as imports_router
@@ -62,6 +63,7 @@ app.include_router(departments_router, prefix="/api/v1")
 app.include_router(desktop_router, prefix="/api/v1")
 app.include_router(discord_fast_router, prefix="/api/v1")
 app.include_router(documents_router, prefix="/api/v1")
+app.include_router(documents_gen_router, prefix="/api/v1")
 app.include_router(employees_router, prefix="/api/v1")
 app.include_router(hr_records_router, prefix="/api/v1")
 app.include_router(imports_router, prefix="/api/v1")

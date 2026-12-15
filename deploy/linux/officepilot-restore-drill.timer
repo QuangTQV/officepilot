@@ -1,0 +1,9 @@
+[Unit]
+Description=Monthly OfficePilot Restore Drill Timer (runs on wake if missed)
+
+[Timer]
+OnCalendar=*-*-01 03:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
