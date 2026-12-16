@@ -92,6 +92,15 @@ Nhân viên có quyền `leave.request.submit` (mặc định cấp cho mọi va
 
 Sau khi cập nhật cần chạy `alembic upgrade head` (migration `0024_chat_leave_submissions`) và `python scripts/seed_rbac.py` để thêm quyền mới cho các vai trò hiện có. Thông báo kết quả được gửi bởi Gmail watcher, nên tiến trình này phải chạy.
 
+## Nhắc việc chủ động cho HR
+
+`python -m apps.workers.hr_reminders` gửi mỗi ngày một bản tổng hợp qua Telegram Executive Bot (`TELEGRAM_EXEC_BOT_TOKEN`), từ giờ `HR_REMINDER_HOUR` theo `TZ`:
+
+- Hợp đồng `active` hết hạn trong `HR_REMINDER_CONTRACT_DAYS` ngày tới, bỏ qua nhân viên đã có hợp đồng nối tiếp (active/draft). Gửi cho người có `contract.create`, và mỗi dòng chỉ hiện nếu người nhận có `hr.contract.read` với nhân viên đó (phạm vi phòng ban được tôn trọng).
+- Số yêu cầu nghỉ (email và chat) chờ xác minh quá `HR_REMINDER_STALE_HOURS` giờ, gửi cho người có `leave.verify.resolve`.
+
+Mỗi người nhận tối đa một bản/ngày; lần gửi lỗi được thử lại ở chu kỳ sau (10 phút). Tắt bằng `HR_REMINDERS_ENABLED=false`. Test tích hợp với PostgreSQL chạy khi đặt `OFFICEPILOT_TEST_DATABASE_URL` tới một database thử nghiệm đã migrate.
+
 ## Import, hợp đồng, vận hành và MCP
 
 - Tab **Import hồ sơ** nhận CSV UTF-8 hoặc đọc vùng ô Google Sheets bằng OAuth đến 10 MB/10.000 dòng. Import chỉ tạo mã nhân viên mới, có bước kiểm tra và xác nhận đúng snapshot; không ghi đè hồ sơ. Có thể lưu mapping tên cột nguồn sang trường API theo từng người dùng; dữ liệu cột chưa map sẽ bị bỏ. Google OAuth cần quyền đọc Spreadsheet.
