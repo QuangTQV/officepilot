@@ -26,6 +26,13 @@ from apps.desktop_agent.config import (
     save_sandbox_root,
     validate_sandbox_root,
 )
+from apps.desktop_agent.ocr_settings import (
+    OcrSettingsUpdate,
+    describe,
+    load_ocr_settings,
+    save_ocr_settings,
+    tesseract_options,
+)
 
 TOKEN = os.getenv("DESKTOP_AGENT_TOKEN", "")
 _runtime_root: Path | None = None
@@ -240,6 +247,26 @@ async def set_enabled(
     return {"enabled": not paused}
 
 
+@app.get("/config/ocr")
+async def get_ocr_settings(
+    x_internal_token: str | None = Header(default=None),
+) -> dict[str, object]:
+    _auth_internal(x_internal_token)
+    return describe(load_ocr_settings())
+
+
+@app.put("/config/ocr")
+async def set_ocr_settings(
+    payload: OcrSettingsUpdate, x_internal_token: str | None = Header(default=None)
+) -> dict[str, object]:
+    _auth_internal(x_internal_token)
+    try:
+        saved = save_ocr_settings(payload)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return describe(saved)
+
+
 def _path(raw: str, *, writing: bool = False) -> Path:
     root = get_root()
     candidate = Path(raw)
@@ -431,39 +458,51 @@ async def read_office(
             pages = reader.pages[:200]
             extracted_pages = []
             ocr_pages = 0
+            ocr_skipped = 0
+            ocr = load_ocr_settings()
             for index, page in enumerate(pages):
                 page_text = page.extract_text() or ""
-                if not page_text.strip() and ocr_pages < 20:
-                    import pytesseract
-                    from pdf2image import convert_from_path
+                if not page_text.strip():
+                    if not ocr.enabled or ocr_pages >= ocr.max_pages:
+                        ocr_skipped += 1
+                    else:
+                        import pytesseract
+                        from pdf2image import convert_from_path
 
-                    _configure_tesseract(pytesseract)
-                    rendered = convert_from_path(
-                        str(path),
-                        first_page=index + 1,
-                        last_page=index + 1,
-                        dpi=150,
-                        poppler_path=os.getenv("POPPLER_PATH") or None,
-                    )
-                    if rendered:
-                        page_text = pytesseract.image_to_string(
-                            rendered[0], lang=os.getenv("OCR_LANGUAGES", "vie+eng")
+                        _configure_tesseract(pytesseract)
+                        rendered = convert_from_path(
+                            str(path),
+                            first_page=index + 1,
+                            last_page=index + 1,
+                            dpi=ocr.dpi,
+                            poppler_path=os.getenv("POPPLER_PATH") or None,
                         )
-                        ocr_pages += 1
+                        if rendered:
+                            page_text = pytesseract.image_to_string(
+                                rendered[0], **tesseract_options(ocr)
+                            )
+                            ocr_pages += 1
                 extracted_pages.append(f"[Trang {index + 1}]\n{page_text}")
             content = "\n".join(extracted_pages)
             metadata = {"pages": len(reader.pages), "pages_read": len(pages)}
             metadata["ocr_pages"] = ocr_pages
+            if ocr_skipped:
+                # Tell the reader that scanned pages were not read, rather than return silence.
+                metadata["ocr_skipped_pages"] = ocr_skipped
+                metadata["ocr_skipped_reason"] = "disabled" if not ocr.enabled else "page_limit"
         elif extension in {".png", ".jpg", ".jpeg"}:
             from io import BytesIO
 
             import pytesseract
             from PIL import Image
 
+            ocr = load_ocr_settings()
+            if not ocr.enabled:
+                raise HTTPException(422, "OCR đang tắt trên Desktop Agent")
             _configure_tesseract(pytesseract)
             Image.MAX_IMAGE_PIXELS = 40_000_000
             image = Image.open(BytesIO(path.read_bytes()))
-            content = pytesseract.image_to_string(image, lang=os.getenv("OCR_LANGUAGES", "vie+eng"))
+            content = pytesseract.image_to_string(image, **tesseract_options(ocr))
             metadata = {"image_ocr": True}
         else:
             raise HTTPException(415, "Chỉ hỗ trợ DOCX, XLSX, PDF, PNG, JPG và JPEG")
