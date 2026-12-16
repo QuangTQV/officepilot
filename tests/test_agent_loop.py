@@ -335,6 +335,8 @@ class _FakeJob:
         self.bot = "employee"
         self.request_text = request_text
         self.status = "running"
+        self.started_at: Any = "claim-1"
+        self.heartbeat_at: Any = "claim-1"
         self.cancel_requested = False
         self.result: dict[str, Any] | None = None
         self.error: str | None = None
@@ -358,7 +360,7 @@ class _FakeSession:
     async def __aexit__(self, *_exc: object) -> None:
         return None
 
-    async def get(self, model: Any, key: Any) -> Any:
+    async def get(self, model: Any, key: Any, **_kwargs: Any) -> Any:
         name = getattr(model, "__name__", "")
         if name == "Job":
             return self.jobs.get(key)
