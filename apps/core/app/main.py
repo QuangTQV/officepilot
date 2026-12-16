@@ -10,6 +10,7 @@ from apps.core.app.api.departments import router as departments_router
 from apps.core.app.api.desktop import router as desktop_router
 from apps.core.app.api.documents import router as documents_router
 from apps.core.app.api.employees import router as employees_router
+from apps.core.app.api.hr_handoffs import router as hr_handoffs_router
 from apps.core.app.api.imports import router as imports_router
 from apps.core.app.api.jobs import router as jobs_router
 from apps.core.app.api.leave_submissions import router as leave_submissions_router
@@ -61,6 +62,7 @@ app.include_router(departments_router, prefix="/api/v1")
 app.include_router(desktop_router, prefix="/api/v1")
 app.include_router(documents_router, prefix="/api/v1")
 app.include_router(employees_router, prefix="/api/v1")
+app.include_router(hr_handoffs_router, prefix="/api/v1")
 app.include_router(imports_router, prefix="/api/v1")
 app.include_router(llm_config_router, prefix="/api/v1")
 app.include_router(jobs_router, prefix="/api/v1")
