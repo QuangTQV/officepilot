@@ -23,6 +23,59 @@ async def post_job_api(path: str, payload: dict[str, Any]) -> httpx.Response | N
         return None
 
 
+DEFAULT_FILE_REQUEST = "Đọc và tóm tắt nội dung file này giúp tôi."
+DEFAULT_IMAGE_REQUEST = "Đọc và mô tả nội dung ảnh này giúp tôi."
+
+
+async def post_chat_file(
+    platform: str, platform_user_id: int, bot: str, filename: str, content: bytes
+) -> httpx.Response | None:
+    """Hand a file to Core so the assistant can read it in this person's next job."""
+    token = os.getenv("INTERNAL_TOKEN", "")
+    if not token:
+        return None
+    try:
+        async with httpx.AsyncClient(timeout=90) as client:
+            return await client.post(
+                f"{CORE_API_URL}/chat-files",
+                headers={"X-Internal-Token": token},
+                data={
+                    "platform": platform,
+                    "bot": bot,
+                    f"{platform}_user_id": str(platform_user_id),
+                },
+                files={"file": (filename, content, "application/octet-stream")},
+            )
+    except httpx.HTTPError:
+        return None
+
+
+def chat_file_error(response: httpx.Response | None) -> str:
+    if response is None:
+        return "Chưa gửi được file cho trợ lý. Vui lòng thử lại sau."
+    if response.status_code == 403:
+        return "Bạn chưa được cấp quyền gửi file cho trợ lý."
+    if response.status_code == 422:
+        try:
+            detail = response.json().get("detail")
+        except ValueError:
+            detail = None
+        if isinstance(detail, str) and len(detail) < 200:
+            return detail
+    return "Trợ lý chưa đọc được file này. Hỗ trợ PDF, DOCX, XLSX, CSV, TXT, MD, ảnh; tối đa 20 MB."
+
+
+def ack_text(result: dict[str, Any]) -> str:
+    """Short receipt for a queued request; the answer follows in the same chat."""
+    short_id = str(result.get("id", ""))[:8]
+    position = result.get("queue_position")
+    if isinstance(position, int) and position > 1:
+        return (
+            f"Đã nhận yêu cầu {short_id}, đang chờ ở vị trí {position}. Trợ lý sẽ trả lời tại đây."
+        )
+    return f"Đã nhận yêu cầu {short_id}, trợ lý đang xử lý."
+
+
 def format_job_status(data: dict[str, Any]) -> str:
     lines: list[str] = []
     running = data.get("running")

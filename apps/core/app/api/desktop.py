@@ -74,6 +74,7 @@ class FileReadRequest(DesktopIdentity):
 class BrowserReadRequest(DesktopIdentity):
     url: str = Field(min_length=9, max_length=2048)
     max_chars: int = Field(default=12000, ge=1, le=12000)
+    offset: int = Field(default=0, ge=0, le=400000)
 
 
 BrowserAction = Literal["fill", "click", "press", "select", "submit"]

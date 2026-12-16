@@ -27,7 +27,7 @@ from apps.core.app.models.hr import (
     UserPermissionOverride,
     UserScopeDepartment,
 )
-from apps.core.app.models.jobs import Job
+from apps.core.app.models.jobs import ChatFile, Job
 from apps.core.app.models.operations import (
     BackupRun,
     ComponentHeartbeat,
@@ -59,6 +59,7 @@ __all__ = [
     "DocumentConflictDecision",
     "WikiPage",
     "WikiPageVersion",
+    "ChatFile",
     "Job",
     "DashboardSession",
     "Department",

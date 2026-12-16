@@ -80,3 +80,11 @@
 - Thư đọc từ Chrome không có header xác thực nên **không bao giờ được tự duyệt nghỉ phép**; luôn vào hàng HR xác minh. Mở thư trong Gmail sẽ đánh dấu đã đọc. Thời điểm nhận ghi là lúc watcher đọc thấy thư.
 - Chưa thử với hộp thư Gmail thật; selector giao diện Gmail có thể cần chỉnh.
 
+
+## File và link gửi cho trợ lý (16/12/2026)
+
+- File gửi trong chat được giữ mã hóa 24 giờ (`CHAT_FILE_TTL_HOURS`, 1–168) để trợ lý đọc lại trong cuộc trò chuyện; quá hạn thì bị xóa ở lần tải file kế tiếp. Thời hạn này là giả định, cần người có thẩm quyền xác nhận.
+- File gửi kèm chú thích được trợ lý đọc; file gửi không chú thích vẫn vào kho tri thức như UC-11 (giữ tương thích), trừ khi người gửi không có quyền tải tài liệu.
+- "Xử lý tùy biến" dùng tool phân tích bảng có các phép cố định thay vì chạy code tùy ý, vì AGENTS.md nguyên tắc 12 cấm tool chạy Python/SQL tùy ý.
+- Link chỉ được mở trong whitelist trình duyệt; link khác trên trang được liệt kê với `allowed=false` để người dùng biết, agent không mở.
+- Sửa lỗi: cột `verification_items.status` chỉ có 20 ký tự nên trạng thái `awaiting_confirmation` (21 ký tự) của đơn nghỉ gửi qua chat không lưu được trên PostgreSQL; migration `0030` nới lên 30.
