@@ -17,6 +17,7 @@ from apps.core.app.api.dependencies import (
 )
 from apps.core.app.db import get_db
 from apps.core.app.models.hr import DashboardSession, Role, User
+from apps.core.app.rbac.authorize import effective_permissions
 from apps.core.app.schemas.auth import (
     CurrentUserResponse,
     LoginRequest,
@@ -122,6 +123,7 @@ async def current_user(
         username=user.dashboard_username or "",
         role=role.code if role else None,
         csrf_token=dashboard_session.csrf_token,
+        permissions=await effective_permissions(session, user),
     )
 
 
