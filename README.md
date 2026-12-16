@@ -56,7 +56,11 @@
   </tr>
 </table>
 
-<p align="center"><img src="docs/images/dashboard-mobile.png" alt="Giao diện điện thoại" width="260"><br><sub>Giao diện thu gọn trên màn hình nhỏ.</sub></p>
+### Trên điện thoại
+
+![Giao diện điện thoại](docs/images/dashboard-mobile.png)
+
+Trên màn hình nhỏ, menu chuyển thành thanh điều hướng ở cuối màn hình (có số việc đang chờ và nút đăng xuất), bảng hiển thị thành thẻ có nhãn từng cột, ô nhập đủ lớn để không bị phóng to khi chạm.
 
 ## Kiến trúc
 

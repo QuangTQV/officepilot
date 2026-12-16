@@ -137,3 +137,51 @@ td.actions button{margin-left:6px}
 td>button:only-child:not(.primary):not(.danger-link){background:#fff;border:1px solid #dfe5df;color:#2f5f43;border-radius:8px;padding:6px 14px;font-size:13px;font-weight:600;cursor:pointer}
 td>button:only-child:not(.primary):not(.danger-link):hover{background:#eef4ef;border-color:#b9d3bf}
 .admin-card-icon svg{width:20px;height:20px;display:block}
+/* ---------- Phone layout (≤720px) ---------- */
+@media(max-width:720px){
+  /* Bottom navigation bar instead of a side rail */
+  .shell{display:block}
+  .sidebar{position:fixed;left:0;right:0;bottom:0;top:auto;z-index:50;width:auto;height:auto;flex-direction:row;align-items:center;gap:2px;padding:6px 6px calc(6px + env(safe-area-inset-bottom));border-right:0;border-top:1px solid #e3e8e2;box-shadow:0 -4px 18px rgba(30,60,40,.06);overflow-x:auto;scrollbar-width:none}
+  .sidebar::-webkit-scrollbar{display:none}
+  .sidebar .brand{display:none}
+  .nav-group{display:flex;margin:0;gap:2px}
+  .nav-group .nav-label{display:none}
+  .nav{flex:0 0 52px;width:52px;height:48px;padding:0;margin:0;justify-content:center;border-radius:12px}
+  .nav-icon svg{width:21px;height:21px}
+  .nav-badge{top:3px;right:5px}
+  .sidebar-foot{margin:0 0 0 auto;padding:0 2px 0 6px;border-top:0;border-left:1px solid #edf0ed}
+  .sidebar-foot .avatar{display:none}
+  .sidebar-foot .icon-button{display:inline-grid;place-items:center;width:44px;height:44px}
+  .main{padding:0 14px calc(84px + env(safe-area-inset-bottom))}
+  .topbar{height:auto;padding:16px 0 12px;align-items:flex-start;gap:10px}
+  .topbar h1{font-size:22px;line-height:1.2}
+  /* Tables become stacked cards with the column heading beside each value */
+  .table-wrap{overflow:visible}
+  .table-wrap table,.table-wrap tbody,.table-wrap tr,.table-wrap td{display:block;width:100%}
+  .table-wrap thead{display:none}
+  .table-wrap tr{border:1px solid #e7ece7;border-radius:12px;padding:10px 12px;margin-bottom:10px;background:#fff}
+  .table-wrap td{border:0;padding:4px 0;text-align:left;white-space:normal;overflow-wrap:anywhere}
+  .table-wrap td[data-label]::before{content:attr(data-label);display:block;font-size:10px;font-weight:700;letter-spacing:.6px;text-transform:uppercase;color:#8d9a92;margin-bottom:2px}
+  .table-wrap td:empty{display:none}
+  .table-wrap td.empty::before,.table-wrap td[colspan]::before{display:none}
+  .table-wrap td.actions{text-align:left;padding-top:8px}
+  .table-wrap td.actions button:first-child{margin-left:0}
+  .table-wrap td>button:only-child{width:100%;padding:10px}
+  .table-wrap td select{width:100%;font-size:14px;padding:9px}
+  /* Permission matrix: name on its own line, risk and scope below */
+  .permission-row{grid-template-columns:1fr auto;row-gap:6px}
+  .permission-row .permission-check{grid-column:1/-1}
+  .permission-row select{grid-column:2;font-size:13px}
+  .panel-head{gap:10px}
+  .panel-head .button-row,.panel-head>div:last-child:not(:first-child){flex-wrap:wrap}
+  /* Long paths and codes wrap instead of overflowing */
+  .panel p,.panel small,.panel label,.muted{overflow-wrap:anywhere}
+  .panel .modal{padding:14px 12px;margin:0;box-shadow:none;border:1px solid #edf0ed}
+  /* Comfortable touch targets and no iOS zoom on focus */
+  input,select,textarea{font-size:16px}
+  button.primary,button.secondary{min-height:42px}
+  .stats-row{grid-template-columns:1fr 1fr 1fr}
+}
+@media(max-width:720px){.modal-backdrop{z-index:60;padding:10px;align-items:end}.modal-backdrop>.modal{max-height:92vh;overflow:auto;padding:18px 16px;border-radius:16px 16px 12px 12px}}
+@media(max-width:720px){.permission-row .risk{justify-self:start;align-self:center}}
+@media(max-width:720px){.batch-bar{flex-direction:column;align-items:stretch;gap:10px}.batch-bar button{width:100%;min-height:42px}}

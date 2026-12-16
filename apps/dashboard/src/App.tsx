@@ -1386,6 +1386,11 @@ export default function App() {
     } catch (cause) { setError(message(cause)); }
   }
 
+  useEffect(() => {
+    // On phones the navigation is a horizontally scrolling bar: keep the open tab visible.
+    document.querySelector(".sidebar .nav.active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [tab, user]);
+
   if (!user) return <main className="login-screen"><form className="login-card" onSubmit={login}>
     <div className="brand-mark">HR</div><p className="eyebrow">LOCAL HR SYSTEM</p><h1>Đăng nhập</h1>
     <p className="muted">Bảng điều khiển nhân sự nội bộ</p>
