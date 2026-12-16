@@ -13,6 +13,7 @@ import json
 import os
 import sys
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,7 @@ import httpx
 import yaml
 from dotenv import load_dotenv
 
+from apps.agent_runtime.context import SenderContext, format_sender_context
 from apps.agent_runtime.hr_tools import (
     GET_LEAVE_BALANCE,
     LIST_LEAVE_REQUESTS,
@@ -42,6 +44,17 @@ class JourneyCase:
     tool_results: dict[str, dict[str, Any]] | None = None
     history: tuple[tuple[str, str], ...] = ()
 
+
+# Mirrors the per-job context the queue worker appends to the system prompt.
+EVAL_SENDER = SenderContext(
+    today=date(2026, 12, 16),
+    timezone="Asia/Ho_Chi_Minh",
+    full_name="Nguyễn Văn Demo",
+    employee_code="NV-DEMO-01",
+    department="Phòng Kiểm thử",
+    position="Chuyên viên",
+    role="Nhân viên",
+)
 
 POLICY_RESULT = {
     "results": [
@@ -241,7 +254,7 @@ async def _run_case(llm: LLMGateway, case: JourneyCase) -> dict[str, Any]:
         execute_tool,
         validate_tool,
         history=[Message(role, [Block("text", text=text)]) for role, text in case.history],
-        system_prompt=SYSTEM_PROMPT,
+        system_prompt=SYSTEM_PROMPT + format_sender_context(EVAL_SENDER),
         config=AgentConfig(max_turns=5, turn_timeout_s=90, sensitivity="high"),
         job_id=case.case_id,
     )
