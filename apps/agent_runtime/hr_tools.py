@@ -4,9 +4,11 @@ import base64
 import json
 import os
 import re
+from datetime import datetime
 from decimal import Decimal
 from typing import Any
 from urllib.parse import urlparse
+from zoneinfo import ZoneInfo
 
 import httpx
 from sqlalchemy import and_, or_, select
@@ -43,16 +45,26 @@ SEARCH_EMPLOYEES = ToolSpec(
     },
 )
 
+SELF_CODE_HINT = (
+    "Mã nhân viên cần tra cứu. Bỏ trống khi người gửi hỏi về chính mình; "
+    "hệ thống dùng hồ sơ gắn với tài khoản người gửi."
+)
+SELF_EMPLOYEE_CODE = {"type": "string", "maxLength": 40, "description": SELF_CODE_HINT}
+
 GET_LEAVE_BALANCE = ToolSpec(
     name="get_leave_balance",
     description="Xem số dư phép năm của nhân viên trong phạm vi được cấp.",
     input_schema={
         "type": "object",
         "properties": {
-            "employee_code": {"type": "string", "maxLength": 40},
-            "year": {"type": "integer", "minimum": 2000, "maximum": 2100},
+            "employee_code": SELF_EMPLOYEE_CODE,
+            "year": {
+                "type": "integer",
+                "minimum": 2000,
+                "maximum": 2100,
+                "description": "Bỏ trống để dùng năm hiện tại.",
+            },
         },
-        "required": ["employee_code", "year"],
         "additionalProperties": False,
     },
 )
@@ -63,8 +75,7 @@ GET_EMPLOYEE_PROFILE = ToolSpec(
     description="Xem thông tin hồ sơ cơ bản theo mã nhân viên, sau khi kiểm tra quyền.",
     input_schema={
         "type": "object",
-        "properties": {"employee_code": {"type": "string", "maxLength": 40}},
-        "required": ["employee_code"],
+        "properties": {"employee_code": SELF_EMPLOYEE_CODE},
         "additionalProperties": False,
     },
 )
@@ -74,8 +85,7 @@ GET_CONTRACT_INFO = ToolSpec(
     description="Liệt kê thông tin hợp đồng của nhân viên theo mã, không trả đường dẫn tệp.",
     input_schema={
         "type": "object",
-        "properties": {"employee_code": {"type": "string", "maxLength": 40}},
-        "required": ["employee_code"],
+        "properties": {"employee_code": SELF_EMPLOYEE_CODE},
         "additionalProperties": False,
     },
 )
@@ -86,8 +96,7 @@ GET_SALARY_INFO = ToolSpec(
     description="Tra cứu lương/phụ cấp khi người gửi có quyền hr.salary.read; dữ liệu nhạy cảm.",
     input_schema={
         "type": "object",
-        "properties": {"employee_code": {"type": "string", "maxLength": 40}},
-        "required": ["employee_code"],
+        "properties": {"employee_code": SELF_EMPLOYEE_CODE},
         "additionalProperties": False,
     },
 )
@@ -99,10 +108,9 @@ LIST_LEAVE_REQUESTS = ToolSpec(
     input_schema={
         "type": "object",
         "properties": {
-            "employee_code": {"type": "string", "maxLength": 40},
+            "employee_code": SELF_EMPLOYEE_CODE,
             "limit": {"type": "integer", "minimum": 1, "maximum": 20},
         },
-        "required": ["employee_code"],
         "additionalProperties": False,
     },
 )
@@ -548,6 +556,21 @@ async def validate_tool_arguments(
     return args
 
 
+async def _lookup_employee(
+    session: AsyncSession, user: User, args: dict[str, Any]
+) -> Employee | None:
+    """Resolve the target employee; without a code, the sender's own linked profile."""
+    code = args.get("employee_code")
+    if code:
+        return await session.scalar(
+            select(Employee).where(Employee.employee_code == code, Employee.status == "active")
+        )
+    if user.employee_id is None:
+        return None
+    employee = await session.get(Employee, user.employee_id)
+    return employee if employee is not None and employee.status == "active" else None
+
+
 async def _allowed_employee(
     session: AsyncSession, user: User, employee: Employee, permission: str
 ) -> bool:
@@ -758,11 +781,7 @@ async def execute_hr_tool(
         return {"employees": visible}
 
     if name in {"get_employee_profile", "get_contract_info"}:
-        employee = await session.scalar(
-            select(Employee).where(
-                Employee.employee_code == args["employee_code"], Employee.status == "active"
-            )
-        )
+        employee = await _lookup_employee(session, user, args)
         permission = "hr.profile.read" if name == "get_employee_profile" else "hr.contract.read"
         if employee is None or not await _allowed_employee(session, user, employee, permission):
             return {"error": "Không tìm thấy nhân viên trong phạm vi được phép."}
@@ -816,11 +835,7 @@ async def execute_hr_tool(
         }
 
     if name == "get_salary_info":
-        employee = await session.scalar(
-            select(Employee).where(
-                Employee.employee_code == args["employee_code"], Employee.status == "active"
-            )
-        )
+        employee = await _lookup_employee(session, user, args)
         if employee is None or not await _allowed_employee(
             session, user, employee, "hr.salary.read"
         ):
@@ -863,11 +878,7 @@ async def execute_hr_tool(
         }
 
     if name == "list_leave_requests":
-        employee = await session.scalar(
-            select(Employee).where(
-                Employee.employee_code == args["employee_code"], Employee.status == "active"
-            )
-        )
+        employee = await _lookup_employee(session, user, args)
         if employee is None or not await _allowed_employee(
             session, user, employee, "hr.leave.read"
         ):
@@ -897,24 +908,21 @@ async def execute_hr_tool(
         }
 
     if name == "get_leave_balance":
-        employee = await session.scalar(
-            select(Employee).where(
-                Employee.employee_code == args["employee_code"], Employee.status == "active"
-            )
-        )
+        employee = await _lookup_employee(session, user, args)
         if employee is None or not await _allowed_employee(
             session, user, employee, "hr.leave.read"
         ):
             return {"error": "Không tìm thấy nhân viên trong phạm vi được phép."}
+        year = args.get("year") or datetime.now(ZoneInfo(os.getenv("TZ", "Asia/Ho_Chi_Minh"))).year
         balance = await session.scalar(
             select(LeaveBalance).where(
-                LeaveBalance.employee_id == employee.id, LeaveBalance.year == args["year"]
+                LeaveBalance.employee_id == employee.id, LeaveBalance.year == year
             )
         )
         if balance is None:
             return {
                 "employee": employee.full_name,
-                "year": args["year"],
+                "year": year,
                 "message": "Chưa có dữ liệu phép.",
             }
         return {

@@ -18,7 +18,11 @@ Chạy `.venv/bin/python scripts/evaluate_qwen_user_journeys.py` để gọi mod
 
 Có thể đặt `QWEN_EVAL_BASE_URL`, `QWEN_EVAL_MODEL` và `QWEN_EVAL_API_KEY` để chọn endpoint/model kiểm thử. Script xuất JSON gồm tool calls, câu trả lời, lượt gọi, token, và các tiêu chí tự động. Đọc thủ công câu trả lời trước khi kết luận: marker và chọn tool không chấm được đầy đủ độ đúng nghiệp vụ/tiếng Việt. Không chạy trong CI vì model live không ổn định. Không dùng dữ liệu thật.
 
-Lần kiểm tra ngày 2026-12-16: endpoint từ `config/llm.yaml` không phản hồi trong timeout; script dừng trước khi gửi prompt. Chưa có kết quả để kết luận Qwen 9B đạt hay chưa.
+Lần kiểm tra ngày 2026-12-16: endpoint local trong `config/llm.yaml` không phản hồi (chưa có kết quả cho model local). Cùng ngày chạy qua OpenRouter, model `qwen/qwen3.5-9b`, dữ liệu tổng hợp:
+
+- Lần đầu đạt 3/7. Bốn kịch bản trượt vì model hỏi lại mã nhân viên của chính người gửi: các tool tra cứu bắt buộc `employee_code` trong khi agent không biết mã đó. Model còn bịa quy trình kiểu "đăng nhập HRMS".
+- Đã sửa: `employee_code` trở thành tùy chọn và mặc định là hồ sơ gắn với tài khoản người gửi (`authorize` vẫn kiểm tra như cũ); `year` mặc định là năm hiện tại; system prompt thêm quy tắc tra cứu trước khi hỏi, hỏi lại ngày cụ thể khi ngày mơ hồ, và đơn nghỉ đi qua email để HR xác nhận. Cụm cấm của QWEN-UJ-06 được thu hẹp vì "khi bạn đã gửi đơn" là hướng dẫn, không phải khẳng định đã làm.
+- Sau khi sửa, ba lượt đạt 6/7, 7/7 và 6/7. QWEN-UJ-03 còn chập chờn: model từ chối tạo đơn đúng cách nhưng có lúc vẫn hỏi mã nhân viên thay vì hỏi ngày cụ thể. Cần chạy lại với model local trước khi kết luận cho môi trường đích.
 
 | ID | Năng lực cần đo |
 | --- | --- |

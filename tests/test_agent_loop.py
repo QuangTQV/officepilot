@@ -44,8 +44,11 @@ async def test_hr_tools_keeps_browser_tools_and_names_invalid_fields() -> None:
     assert hasattr(hr_tools, "BROWSER_READ")
     assert hasattr(hr_tools, "BROWSER_OPERATE")
 
-    with pytest.raises(ValueError, match="year"):
-        await hr_tools.validate_tool_arguments("get_leave_balance", {"employee_code": "NV01"})
+    # Both arguments are optional: omitted, the tool targets the sender for the current year.
+    assert await hr_tools.validate_tool_arguments("get_leave_balance", {}) == {}
+    assert await hr_tools.validate_tool_arguments("list_leave_requests", {"limit": 5}) == {
+        "limit": 5
+    }
     with pytest.raises(ValueError, match="extra_field"):
         await hr_tools.validate_tool_arguments(
             "get_leave_balance", {"employee_code": "NV01", "year": 2026, "extra_field": 1}
@@ -68,7 +71,7 @@ async def test_agent_loop_utf8_json_validation_recovery_and_events(
                         "tool_use",
                         tool_use_id="c1",
                         name="get_leave_balance",
-                        input={"employee_code": "NV01"},
+                        input={"employee_code": "NV01", "year": 1990},
                     )
                 ],
                 "tool_use",
