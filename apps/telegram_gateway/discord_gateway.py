@@ -8,8 +8,10 @@ import httpx
 from apps.telegram_gateway.job_api import (
     confirm_browser_action,
     confirm_latest_browser_action,
+    confirm_leave_submission,
     confirm_mcp_tool,
     format_job_status,
+    format_leave_confirmation,
     post_document_upload,
     post_job_api,
 )
@@ -116,6 +118,12 @@ def build_discord_client(bot_name: str) -> discord.Client:
                             "Không thể thực hiện: yêu cầu đã hết hạn, bị thu hồi hoặc dữ liệu "
                             "không còn hợp lệ."
                         )
+                    return
+                leave_response = await confirm_leave_submission(
+                    "discord", message.author.id, parts[1]
+                )
+                if leave_response is not None and leave_response.status_code != 404:
+                    await message.channel.send(format_leave_confirmation(leave_response))
                     return
                 response = await confirm_browser_action("discord", message.author.id, parts[1])
             else:

@@ -101,3 +101,29 @@ async def confirm_mcp_tool(
         "/mcp/confirm",
         {"platform": platform, f"{platform}_user_id": platform_user_id, "code": code.upper()},
     )
+
+
+async def confirm_leave_submission(
+    platform: str, platform_user_id: int, code: str
+) -> httpx.Response | None:
+    return await post_job_api(
+        "/leave-submissions/confirm",
+        {"platform": platform, f"{platform}_user_id": platform_user_id, "code": code.upper()},
+    )
+
+
+def format_leave_confirmation(response: httpx.Response) -> str:
+    if response.is_success:
+        data = response.json()
+        return (
+            f"Đã gửi HR yêu cầu nghỉ {data.get('period', '')} "
+            f"({data.get('days', '?')} ngày làm việc). "
+            "HR sẽ xác minh và duyệt; bạn sẽ nhận thông báo khi đơn được duyệt."
+        )
+    try:
+        detail = response.json().get("detail")
+    except ValueError:
+        detail = None
+    if response.status_code == 409 and isinstance(detail, str):
+        return detail
+    return "Chưa xác nhận được yêu cầu nghỉ. Vui lòng thử lại sau."

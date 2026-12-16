@@ -10,9 +10,28 @@ def test_qwen_eval_cases_are_unique_and_have_expected_user_visible_criteria() ->
     )
 
 
-def test_qwen_eval_only_offers_synthetic_read_tools() -> None:
-    available_tools = {"get_leave_balance", "list_leave_requests", "search_knowledge"}
+def test_qwen_eval_only_offers_read_and_draft_tools_with_synthetic_results() -> None:
+    # submit_leave_request only drafts a request awaiting the sender's confirmation.
+    available_tools = {
+        "get_leave_balance",
+        "list_leave_requests",
+        "search_knowledge",
+        "submit_leave_request",
+    }
     write_tools = {"create_leave_request", "approve_leave_request", "update_leave_request"}
 
     assert available_tools.isdisjoint(write_tools)
     assert all(case.expected_tools <= available_tools for case in CASES)
+    for case in CASES:
+        if "submit_leave_request" in case.expected_tools:
+            assert case.tool_results and "submit_leave_request" in case.tool_results
+
+
+def test_qwen_eval_forbids_drafting_leave_when_dates_are_unclear() -> None:
+    unclear = {
+        "QWEN-UJ-03-ambiguous-relative-date",
+        "QWEN-UJ-06-two-periods-and-unsupported-action",
+    }
+    for case in CASES:
+        if case.case_id in unclear:
+            assert "submit_leave_request" in case.forbidden_tools
