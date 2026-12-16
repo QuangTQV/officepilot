@@ -101,6 +101,16 @@ Sau khi cập nhật cần chạy `alembic upgrade head` (migration `0024_chat_l
 
 Mỗi người nhận tối đa một bản/ngày; lần gửi lỗi được thử lại ở chu kỳ sau (10 phút). Tắt bằng `HR_REMINDERS_ENABLED=false`. Test tích hợp với PostgreSQL chạy khi đặt `OFFICEPILOT_TEST_DATABASE_URL` tới một database thử nghiệm đã migrate.
 
+## Chuyển yêu cầu cho HR và lịch sử hội thoại
+
+Khi agent không tự giải quyết được (ngoài phạm vi như tính lương, thiếu dữ liệu, cần người quyết định, khiếu nại) hoặc người gửi muốn gặp HR, agent hỏi người gửi có muốn chuyển không. Khi họ đồng ý, tool `request_hr_handoff` (quyền `hr.handoff.request`, mặc định cấp cho mọi vai trò) soạn yêu cầu và trả về lệnh `/confirm MÃ` (Discord: `!confirm MÃ`), hiệu lực 15 phút, dùng một lần. Yêu cầu kèm tóm tắt của agent và **nội dung trò chuyện do worker ghi lại** (chỉ phần chữ của người gửi và trợ lý, không gồm kết quả tool), cả hai được mã hóa và ràng buộc bằng hash. Mỗi người tối đa 3 yêu cầu đang mở.
+
+HR có quyền `hr.handoff.manage` (mặc định: Superadmin, HR; tôn trọng phạm vi phòng ban) xử lý trong tab **Yêu cầu chuyển HR**: xem tóm tắt và hội thoại, nhận xử lý, trả lời và đóng. Queue worker gửi câu trả lời về đúng tài khoản chat của người hỏi (thử Employee Bot rồi Executive Bot, tối đa 3 lần); không gửi được thì trạng thái là `failed`/`manual` và Dashboard hiển thị "chưa gửi được", không báo đã gửi. Bản nhắc việc buổi sáng có thêm số yêu cầu chưa trả lời.
+
+Lịch sử hội thoại của agent được lưu mã hóa trong bảng `agent_sessions` (tối đa 20 tin/16.000 ký tự, hết hạn sau `AGENT_SESSION_TTL_MINUTES`, mặc định 30 phút) nên không mất khi worker khởi động lại. Ảnh không được lưu. Nếu thiếu `FIELD_ENCRYPTION_KEY` hợp lệ, worker chỉ giữ lịch sử trong RAM như trước.
+
+Sau khi cập nhật: chạy `alembic upgrade head` (migration `0025`) và `python scripts/seed_rbac.py` để thêm hai quyền mới.
+
 ## Import, hợp đồng, vận hành và MCP
 
 - Tab **Import hồ sơ** nhận CSV UTF-8 hoặc đọc vùng ô Google Sheets bằng OAuth đến 10 MB/10.000 dòng. Import chỉ tạo mã nhân viên mới, có bước kiểm tra và xác nhận đúng snapshot; không ghi đè hồ sơ. Có thể lưu mapping tên cột nguồn sang trường API theo từng người dùng; dữ liệu cột chưa map sẽ bị bỏ. Google OAuth cần quyền đọc Spreadsheet.

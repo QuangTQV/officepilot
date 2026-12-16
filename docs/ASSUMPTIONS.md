@@ -39,3 +39,11 @@
 - Gửi đơn nghỉ qua chat: agent chỉ soạn yêu cầu cho chính người gửi; yêu cầu vào hàng xác minh HR sau khi người gửi xác nhận mã một lần (15 phút, gắn tài khoản chat, payload ký HMAC). AI không duyệt đơn; HR tạo đơn đã duyệt qua luồng xác minh hiện có và chỉ cho đúng nhân viên đã gửi. Giới hạn mặc định: bổ sung đơn tối đa 30 ngày trong quá khứ, không quá 366 ngày tới, không qua năm (tách hai đơn). Số dư không đủ vẫn cho gửi nhưng có cảnh báo, để HR quyết định. Lý do nghỉ lưu mã hóa trên mục xác minh, không chép vào đơn nghỉ. Khi người dùng tự sửa ngày và nêu rõ khoảng cuối cùng, agent có thể soạn yêu cầu cho khoảng đó vì bước xác nhận hiển thị lại khoảng ngày. Thông báo kết quả chỉ qua Telegram Employee Bot; chưa có Discord.
 - Nhắc việc chủ động: mặc định bật, 08:00 giờ địa phương, hợp đồng hết hạn trong 30 ngày, yêu cầu nghỉ chờ quá 24 giờ. Người nhận hợp đồng là người có `contract.create` (người chịu trách nhiệm gia hạn), lọc từng dòng theo `hr.contract.read`; người nhận hàng chờ là người có `leave.verify.resolve`. Hợp đồng có bản nối tiếp active/draft được coi là đang gia hạn và không nhắc. Bản tin chỉ chứa tên, mã, số hợp đồng và ngày; không chứa lương hay nội dung đơn. Chỉ gửi qua Telegram Executive Bot; chưa có Discord.
 
+## Chuyển yêu cầu cho HR (handoff)
+
+- Tạo yêu cầu cho HR là thay đổi có tác dụng phụ nên áp dụng cùng mô hình xác nhận như đơn nghỉ qua chat: agent chỉ soạn, người gửi phải tự xác nhận bằng mã dùng một lần; payload được ràng buộc bằng HMAC.
+- Hội thoại đính kèm chỉ gồm phần chữ của người gửi và trợ lý do worker ghi lại; không gồm kết quả tool để HR tự tra dữ liệu theo quyền của mình và để model không thể viết lại nội dung HR đọc.
+- Quyền gửi `hr.handoff.request` dùng phạm vi `none` để cả tài khoản chưa gắn hồ sơ nhân viên cũng nhờ được HR. Quyền xử lý `hr.handoff.manage` mặc định cấp cho Superadmin và HR (phạm vi `all`); có thể cấp phạm vi phòng ban.
+- Giới hạn 3 yêu cầu đang mở mỗi người để tránh spam; không có SLA trả lời tự động vì đặc tả chưa quy định (agent không được hứa thời hạn).
+- Lịch sử hội thoại lưu mã hóa 30 phút (cấu hình được), không lưu ảnh. Đây là giả định về thời gian lưu dữ liệu cá nhân; cần người có thẩm quyền xác nhận theo chính sách bảo vệ dữ liệu.
+
