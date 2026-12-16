@@ -536,3 +536,90 @@ async def test_browser_guide_image_is_forwarded_as_local_only_vision_input(
         if block.type == "image"
     ]
     assert guide_images == [image]
+
+
+def _patch_worker(monkeypatch: pytest.MonkeyPatch, jobs: dict, users: dict, notified: list):
+    from apps.workers import queue_worker
+
+    queue_worker.SESSIONS = SessionStore()
+
+    async def fake_available_tools(_s: Any, _u: Any) -> list[ToolSpec]:
+        return [ToolSpec("submit_leave_request", "submit", {"type": "object", "properties": {}})]
+
+    async def fake_validate(_n: str, args: dict[str, Any], _s: Any = None) -> dict[str, Any]:
+        return args
+
+    async def fake_execute(sess: Any, _u: Any, name: str, args: dict[str, Any], **_kw: Any):
+        return {"confirm_command": "/confirm NEWC2345", "days": 2}
+
+    async def fake_notify(job: Any, text: str, confirm_code: str | None = None) -> None:
+        notified.append((text, confirm_code))
+
+    monkeypatch.setattr(queue_worker, "SessionLocal", lambda: _FakeSession(jobs, users))
+    monkeypatch.setattr(queue_worker, "available_tools", fake_available_tools)
+    monkeypatch.setattr(queue_worker, "validate_tool_arguments", fake_validate)
+    monkeypatch.setattr(queue_worker, "execute_hr_tool", fake_execute)
+    monkeypatch.setattr(queue_worker, "append_audit", AsyncMock(return_value=None))
+    monkeypatch.setattr(queue_worker, "_notify", fake_notify)
+    monkeypatch.setattr(queue_worker, "load_agent_system_prompt", AsyncMock(return_value="Prompt"))
+    monkeypatch.setattr(
+        queue_worker,
+        "load_sender_context",
+        AsyncMock(return_value=SenderContext(today=date(2026, 12, 16), timezone="UTC")),
+    )
+    monkeypatch.setattr(
+        queue_worker.PersistentSessionStore, "available", classmethod(lambda cls: False)
+    )
+    return queue_worker
+
+
+@pytest.mark.asyncio
+async def test_worker_retries_when_reply_reuses_an_old_confirmation_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    jobs = {"j": _FakeJob("j", "u", platform="telegram")}
+    notified: list[tuple[str, str | None]] = []
+    queue_worker = _patch_worker(monkeypatch, jobs, {"u": _FakeUser("u")}, notified)
+    provider = FakeProvider(
+        [
+            # The model copies a code from an earlier message without calling the tool.
+            ChatResponse([Block("text", text="Mã đơn: /confirm QLDC2345")], "end_turn"),
+            ChatResponse(
+                [Block("tool_use", tool_use_id="t", name="submit_leave_request", input={})],
+                "tool_use",
+            ),
+            ChatResponse([Block("text", text="Gửi `/confirm NEWC2345` để gửi HR")], "end_turn"),
+        ]
+    )
+    await queue_worker._process("j", _make_gateway(tmp_path, monkeypatch, provider))
+    retry_system = [m for m in provider.requests[1].messages if m.role == "system"]
+    assert "QLDC2345" in retry_system[0].content[0].text
+    assert notified == [("Gửi `/confirm NEWC2345` để gửi HR", "NEWC2345")]
+
+
+@pytest.mark.asyncio
+async def test_worker_never_shows_a_code_no_tool_issued(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    jobs = {"j": _FakeJob("j", "u", platform="telegram")}
+    notified: list[tuple[str, str | None]] = []
+    queue_worker = _patch_worker(monkeypatch, jobs, {"u": _FakeUser("u")}, notified)
+    provider = FakeProvider(
+        [
+            ChatResponse([Block("text", text="Gõ /confirm QLDC2345")], "end_turn"),
+            ChatResponse([Block("text", text="Vẫn là /confirm QLDC2345")], "end_turn"),
+        ]
+    )
+    await queue_worker._process("j", _make_gateway(tmp_path, monkeypatch, provider))
+    assert notified == [(queue_worker.STALE_CODE_REPLY, None)]
+    assert "QLDC2345" not in jobs["j"].result["text"]
+
+
+def test_stale_codes_and_telegram_html():
+    from apps.workers import queue_worker
+
+    reply = "Gõ `/confirm AAAA2222` hoặc !confirm bbbb3333; mã đơn **CCCC4444**"
+    assert queue_worker.stale_confirmation_codes(reply, ["AAAA2222"]) == ["BBBB3333"]
+    assert queue_worker.stale_confirmation_codes("Không có mã", []) == []
+    html = queue_worker.telegram_html("## Đơn\n**Mã**: `/confirm AAAA2222` <x> & y")
+    assert html == "<b>Đơn</b>\n<b>Mã</b>: <code>/confirm AAAA2222</code> &lt;x&gt; &amp; y"

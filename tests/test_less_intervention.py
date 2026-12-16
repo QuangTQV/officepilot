@@ -121,6 +121,54 @@ async def test_button_confirm_uses_the_same_chain_as_the_command(monkeypatch):
     assert "Đã thực hiện" in text
 
 
+async def test_unknown_code_is_not_reported_as_a_web_permission_problem(monkeypatch):
+    def responder(status: int, body: dict | None = None):
+        async def fake(*_args):
+            return httpx.Response(status, json=body or {})
+
+        return fake
+
+    for name in ("confirm_mcp_tool", "confirm_leave_submission", "confirm_hr_handoff"):
+        monkeypatch.setattr(job_api, name, responder(404))
+    # An employee without web rights gets 403 from the last link of the chain.
+    monkeypatch.setattr(
+        job_api,
+        "confirm_browser_action",
+        responder(403, {"detail": "Bạn chưa được cấp quyền thao tác Desktop Agent"}),
+    )
+    assert await job_api.confirm_by_code("telegram", 1, "ABCD2345") == (
+        job_api.NO_PENDING_CONFIRMATION
+    )
+    monkeypatch.setattr(
+        job_api, "confirm_browser_action", responder(403, {"detail": "Website bị chặn"})
+    )
+    assert "Website" in await job_api.confirm_by_code("telegram", 1, "ABCD2345")
+
+
+async def test_telegram_falls_back_to_plain_text(monkeypatch: pytest.MonkeyPatch):
+    sent: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        sent.append(body)
+        return httpx.Response(400 if "parse_mode" in body else 200, json={})
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        queue_worker.httpx,
+        "AsyncClient",
+        lambda **kwargs: real_client(transport=httpx.MockTransport(handler), **kwargs),
+    )
+    monkeypatch.setenv("TELEGRAM_EMP_BOT_TOKEN", "x")
+    job = type(
+        "J", (), {"platform": "telegram", "bot": "employee", "chat_id": 5, "message_id": 9}
+    )()
+    await queue_worker._notify(job, "**Mã** /confirm ABCD2345", "ABCD2345")
+    assert sent[0]["parse_mode"] == "HTML" and sent[0]["text"].startswith("<b>Mã</b>")
+    assert "parse_mode" not in sent[1] and sent[1]["text"] == "**Mã** /confirm ABCD2345"
+    assert sent[1]["reply_markup"] == sent[0]["reply_markup"]
+
+
 async def test_cancel_messages(monkeypatch: pytest.MonkeyPatch):
     for status, expected in ((200, "Đã hủy"), (409, "đã được xử lý"), (404, "Không có")):
 
