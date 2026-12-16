@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import date
 from typing import Any
 
 import pytest
@@ -12,11 +13,17 @@ from apps.core.app.api import employees as employees_api
 from apps.core.app.api import hr_records
 from apps.core.app.config import Settings
 from apps.core.app.logging import redact
-from apps.core.app.models.hr import Employee, EmployeeHistory, EmployeeVehicle
+from apps.core.app.models.hr import (
+    Employee,
+    EmployeeCompensation,
+    EmployeeHistory,
+    EmployeeVehicle,
+)
+from apps.core.app.rbac.authorize import Decision
 from apps.core.app.schemas.employees import EmployeeCreate
 from apps.core.app.schemas.rbac import UserResponse
+from apps.core.app.security.crypto import encrypt_field
 from apps.core.app.security.pii import (
-    CHAT_DASHBOARD_ONLY_MESSAGE,
     mask_bank_account,
     mask_email,
     mask_full_name,
@@ -215,19 +222,147 @@ async def test_employee_and_vehicle_writes_store_only_masked_and_encrypted_pii(
     assert veh_resp.employee_name == "Nguyễn Văn Anh"
 
 
-@pytest.mark.asyncio
-async def test_chat_egress_blocks_salary_and_strips_tier1_pii() -> None:
-    tool_names = {tool.name for tool in hr_tools.TOOLS}
-    assert "get_salary_info" not in tool_names
-    assert "get_salary_info" not in hr_tools.TOOL_PERMISSIONS
+class _FakeAgentDB:
+    def __init__(
+        self,
+        employees: dict[uuid.UUID, Employee],
+        compensations: list[EmployeeCompensation],
+    ) -> None:
+        self._employees = employees
+        self._by_code = {emp.employee_code: emp for emp in employees.values()}
+        self._compensations = compensations
 
-    refusal = await hr_tools.execute_hr_tool(
-        None,  # type: ignore[arg-type]
-        None,  # type: ignore[arg-type]
-        "get_salary_info",
-        {"employee_code": "NV0001"},
+    async def get(self, model: Any, key: Any) -> Any:
+        if model is Employee:
+            return self._employees.get(key)
+        return None
+
+    async def scalar(self, stmt: Any) -> Any:
+        text_sql = str(stmt)
+        if "employees.employee_code" in text_sql:
+            params = stmt.compile().params
+            for val in params.values():
+                if isinstance(val, str) and val in self._by_code:
+                    return self._by_code[val]
+        return None
+
+    async def scalars(self, _stmt: Any) -> Any:
+        class _List:
+            def __init__(self, rows: list[Any]) -> None:
+                self._rows = rows
+
+            def all(self) -> list[Any]:
+                return self._rows
+
+        return _List(self._compensations)
+
+
+@pytest.mark.asyncio
+async def test_hr_tools_allow_self_sensitive_info_and_block_other_employees(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tool_names = {tool.name for tool in hr_tools.TOOLS}
+    assert "get_salary_info" in tool_names
+    assert hr_tools.TOOL_PERMISSIONS["get_salary_info"] == "hr.salary.read"
+
+    key = Fernet.generate_key().decode()
+    fake_settings = Settings(_env_file=None, field_encryption_key=SecretStr(key))
+    monkeypatch.setattr(hr_tools, "get_settings", lambda: fake_settings)
+
+    self_id = uuid.uuid4()
+    other_id = uuid.uuid4()
+    self_name = protect_full_name("Nguyễn Văn Anh", key)
+    other_name = protect_full_name("Trần Thị Bình", key)
+    emp_self = Employee(
+        id=self_id,
+        employee_code="NV0001",
+        full_name=self_name.masked,
+        full_name_enc=self_name.encrypted,
+        full_name_hmac=self_name.hmac,
+        national_id_enc=encrypt_field("001200012345", key),
+        phone="091*****78",
+        phone_enc=encrypt_field("0912345678", key),
+        permanent_address_enc=encrypt_field("123 Nguyễn Trãi, Hà Nội", key),
+        status="active",
     )
-    assert refusal == {"error": CHAT_DASHBOARD_ONLY_MESSAGE}
+    emp_other = Employee(
+        id=other_id,
+        employee_code="NV0002",
+        full_name=other_name.masked,
+        full_name_enc=other_name.encrypted,
+        full_name_hmac=other_name.hmac,
+        national_id_enc=encrypt_field("001200099999", key),
+        status="active",
+    )
+    comp = EmployeeCompensation(
+        id=uuid.uuid4(),
+        employee_id=self_id,
+        base_salary_enc=encrypt_field("25000000", key),
+        allowances_enc=encrypt_field('{"lunch": 1000000}', key),
+        currency="VND",
+        salary_basis="GROSS",
+        effective_from=date(2026, 1, 1),
+        bank_account_enc=encrypt_field("190355551234", key),
+        bank_account_masked="********1234",
+        bank_name="Techcombank",
+        bhxh_book_status="COMPANY_HELD",
+        is_current=True,
+    )
+    user = _FakeUser()
+    user.employee_id = self_id
+    db = _FakeAgentDB({self_id: emp_self, other_id: emp_other}, [comp])
+
+    async def self_only_authorize(
+        _session: Any,
+        actor: Any,
+        _perm: str,
+        resource: Any = None,
+        **_kw: Any,
+    ) -> Decision:
+        allowed = resource is not None and resource.employee_id == actor.employee_id
+        return Decision(allowed=allowed, reason="self_only", effective_scope="self")
+
+    monkeypatch.setattr(hr_tools, "authorize", self_only_authorize)
+
+    own_profile = await hr_tools.execute_hr_tool(
+        db,  # type: ignore[arg-type]
+        user,  # type: ignore[arg-type]
+        "get_employee_profile",
+        {},
+    )
+    assert own_profile["full_name"] == "Nguyễn Văn Anh"
+    assert own_profile["national_id"] == "001200012345"
+    assert own_profile["phone"] == "0912345678"
+    assert own_profile["permanent_address"] == "123 Nguyễn Trãi, Hà Nội"
+
+    own_salary = await hr_tools.execute_hr_tool(
+        db,  # type: ignore[arg-type]
+        user,  # type: ignore[arg-type]
+        "get_salary_info",
+        {},
+    )
+    assert own_salary["employee_code"] == "NV0001"
+    assert own_salary["compensations"][0]["base_salary"] == "25000000"
+    assert own_salary["compensations"][0]["allowances"] == {"lunch": 1000000}
+    assert own_salary["compensations"][0]["bank_account"] == "190355551234"
+
+    other_salary = await hr_tools.execute_hr_tool(
+        db,  # type: ignore[arg-type]
+        user,  # type: ignore[arg-type]
+        "get_salary_info",
+        {"employee_code": "NV0002"},
+    )
+    assert "error" in other_salary
+    assert "compensations" not in other_salary
+
+    other_profile = await hr_tools.execute_hr_tool(
+        db,  # type: ignore[arg-type]
+        user,  # type: ignore[arg-type]
+        "get_employee_profile",
+        {"employee_code": "NV0002"},
+    )
+    assert "error" in other_profile
+    assert "national_id" not in other_profile
 
     sanitized = strip_chat_tier1_fields(
         {
@@ -235,15 +370,6 @@ async def test_chat_egress_blocks_salary_and_strips_tier1_pii() -> None:
             "remaining_days": 8.5,
             "base_salary": "35000000",
             "national_id": "001200012345",
-            "nested": {
-                "bank_account": "190355551234",
-                "permanent_address": "123 Nguyễn Trãi",
-                "license_plate_masked": "29*-***.45",
-            },
         }
     )
-    assert sanitized == {
-        "employee_code": "NV0001",
-        "remaining_days": 8.5,
-        "nested": {"license_plate_masked": "29*-***.45"},
-    }
+    assert sanitized == {"employee_code": "NV0001", "remaining_days": 8.5}

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import re
 import unicodedata
 from dataclasses import dataclass
@@ -175,3 +176,11 @@ def reveal_field(encrypted: str | None, fallback: str | None, key: str | bytes) 
     if encrypted:
         return decrypt_field(encrypted, key)
     return fallback
+
+
+def reveal_json_dict(encrypted: str | None, key: str | bytes) -> dict[str, Any]:
+    if not encrypted or encrypted == "{}":
+        return {}
+    raw = decrypt_field(encrypted, key)
+    parsed = json.loads(raw)
+    return parsed if isinstance(parsed, dict) else {}

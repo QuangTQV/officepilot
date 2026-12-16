@@ -12,6 +12,7 @@ from apps.core.app.config import get_settings
 from apps.core.app.models.hr import (
     Department,
     Employee,
+    EmployeeCompensation,
     EmployeeContract,
     LeaveBalance,
     LeaveRequest,
@@ -20,10 +21,9 @@ from apps.core.app.models.hr import (
 from apps.core.app.models.operations import MCPServer, MCPTool
 from apps.core.app.rbac.authorize import ResourceContext, authorize
 from apps.core.app.security.pii import (
-    CHAT_DASHBOARD_ONLY_MESSAGE,
     normalize_search_text,
     reveal_field,
-    strip_chat_tier1_fields,
+    reveal_json_dict,
 )
 from apps.core.app.services.audit import append_audit
 from packages.llm_gateway import ToolSpec
@@ -44,14 +44,16 @@ SEARCH_EMPLOYEES = ToolSpec(
 
 GET_LEAVE_BALANCE = ToolSpec(
     name="get_leave_balance",
-    description="Xem số dư phép năm của nhân viên trong phạm vi được cấp.",
+    description=(
+        "Xem số dư phép năm của nhân viên (bỏ trống employee_code để xem của chính người hỏi)."
+    ),
     input_schema={
         "type": "object",
         "properties": {
             "employee_code": {"type": "string", "maxLength": 40},
             "year": {"type": "integer", "minimum": 2000, "maximum": 2100},
         },
-        "required": ["employee_code", "year"],
+        "required": ["year"],
         "additionalProperties": False,
     },
 )
@@ -59,22 +61,42 @@ GET_LEAVE_BALANCE = ToolSpec(
 
 GET_EMPLOYEE_PROFILE = ToolSpec(
     name="get_employee_profile",
-    description="Xem thông tin hồ sơ cơ bản theo mã nhân viên, sau khi kiểm tra quyền.",
+    description=(
+        "Xem đầy đủ hồ sơ nhân viên trong phạm vi quyền "
+        "(bỏ trống employee_code để xem hồ sơ của chính người hỏi)."
+    ),
     input_schema={
         "type": "object",
         "properties": {"employee_code": {"type": "string", "maxLength": 40}},
-        "required": ["employee_code"],
+        "required": [],
         "additionalProperties": False,
     },
 )
 
 GET_CONTRACT_INFO = ToolSpec(
     name="get_contract_info",
-    description="Liệt kê thông tin hợp đồng của nhân viên theo mã, không trả đường dẫn tệp.",
+    description=(
+        "Liệt kê thông tin hợp đồng của nhân viên "
+        "(bỏ trống employee_code để xem của chính người hỏi), không trả đường dẫn tệp."
+    ),
     input_schema={
         "type": "object",
         "properties": {"employee_code": {"type": "string", "maxLength": 40}},
-        "required": ["employee_code"],
+        "required": [],
+        "additionalProperties": False,
+    },
+)
+
+GET_SALARY_INFO = ToolSpec(
+    name="get_salary_info",
+    description=(
+        "Xem lương, phụ cấp và tài khoản ngân hàng của nhân viên "
+        "(bỏ trống employee_code để xem của chính người hỏi)."
+    ),
+    input_schema={
+        "type": "object",
+        "properties": {"employee_code": {"type": "string", "maxLength": 40}},
+        "required": [],
         "additionalProperties": False,
     },
 )
@@ -82,14 +104,17 @@ GET_CONTRACT_INFO = ToolSpec(
 
 LIST_LEAVE_REQUESTS = ToolSpec(
     name="list_leave_requests",
-    description="Liệt kê các kỳ nghỉ đã được HR ghi nhận; không phê duyệt hoặc tạo đơn nghỉ.",
+    description=(
+        "Liệt kê các kỳ nghỉ đã được HR ghi nhận "
+        "(bỏ trống employee_code để xem của chính người hỏi); không phê duyệt hoặc tạo đơn nghỉ."
+    ),
     input_schema={
         "type": "object",
         "properties": {
             "employee_code": {"type": "string", "maxLength": 40},
             "limit": {"type": "integer", "minimum": 1, "maximum": 20},
         },
-        "required": ["employee_code"],
+        "required": [],
         "additionalProperties": False,
     },
 )
@@ -229,6 +254,7 @@ TOOLS = [
     SEARCH_EMPLOYEES,
     GET_EMPLOYEE_PROFILE,
     GET_CONTRACT_INFO,
+    GET_SALARY_INFO,
     GET_LEAVE_BALANCE,
     LIST_LEAVE_REQUESTS,
 ]
@@ -236,6 +262,7 @@ TOOL_PERMISSIONS = {
     "search_employees": "hr.profile.read",
     "get_employee_profile": "hr.profile.read",
     "get_contract_info": "hr.contract.read",
+    "get_salary_info": "hr.salary.read",
     "get_leave_balance": "hr.leave.read",
     "list_leave_requests": "hr.leave.read",
     "search_knowledge": "docs.read",
@@ -465,6 +492,22 @@ async def _allowed_employee(
     return decision.allowed
 
 
+async def _resolve_target_employee(
+    session: AsyncSession, user: User, employee_code: str | None
+) -> Employee | None:
+    code = (employee_code or "").strip()
+    if code:
+        return await session.scalar(
+            select(Employee).where(Employee.employee_code == code, Employee.status == "active")
+        )
+    if user.employee_id is None:
+        return None
+    employee = await session.get(Employee, user.employee_id)
+    if employee is None or employee.status != "active":
+        return None
+    return employee
+
+
 async def execute_hr_tool(
     session: AsyncSession,
     user: User,
@@ -474,7 +517,7 @@ async def execute_hr_tool(
     platform: str | None = None,
     platform_user_id: int | None = None,
 ) -> dict[str, Any]:
-    result = await _execute_hr_tool_raw(
+    return await _execute_hr_tool_raw(
         session,
         user,
         name,
@@ -482,8 +525,6 @@ async def execute_hr_tool(
         platform=platform,
         platform_user_id=platform_user_id,
     )
-    sanitized: dict[str, Any] = strip_chat_tier1_fields(result)
-    return sanitized
 
 
 async def _execute_hr_tool_raw(
@@ -496,7 +537,47 @@ async def _execute_hr_tool_raw(
     platform_user_id: int | None = None,
 ) -> dict[str, Any]:
     if name == "get_salary_info":
-        return {"error": CHAT_DASHBOARD_ONLY_MESSAGE}
+        employee = await _resolve_target_employee(session, user, args.get("employee_code"))
+        if employee is None or not await _allowed_employee(
+            session, user, employee, "hr.salary.read"
+        ):
+            return {
+                "error": "Không tìm thấy nhân viên hoặc bạn không có quyền xem thông tin lương."
+            }
+        rows = list(
+            (
+                await session.scalars(
+                    select(EmployeeCompensation)
+                    .where(EmployeeCompensation.employee_id == employee.id)
+                    .order_by(
+                        EmployeeCompensation.is_current.desc(),
+                        EmployeeCompensation.effective_from.desc(),
+                    )
+                    .limit(5)
+                )
+            ).all()
+        )
+        key = get_settings().field_encryption_key.get_secret_value()
+        return {
+            "employee_code": employee.employee_code,
+            "employee": _employee_display_name(employee),
+            "compensations": [
+                {
+                    "effective_from": item.effective_from.isoformat(),
+                    "base_salary": reveal_field(item.base_salary_enc, None, key),
+                    "allowances": reveal_json_dict(item.allowances_enc, key),
+                    "currency": item.currency,
+                    "salary_basis": item.salary_basis,
+                    "bank_account": reveal_field(
+                        item.bank_account_enc, item.bank_account_masked, key
+                    ),
+                    "bank_name": item.bank_name,
+                    "bhxh_book_status": item.bhxh_book_status,
+                    "is_current": item.is_current,
+                }
+                for item in rows
+            ],
+        }
     if name == "web_search":
         query = args["query"].strip()
         if re.search(
@@ -627,11 +708,7 @@ async def _execute_hr_tool_raw(
         return {"employees": visible[: args.get("limit", 5)]}
 
     if name in {"get_employee_profile", "get_contract_info"}:
-        employee = await session.scalar(
-            select(Employee).where(
-                Employee.employee_code == args["employee_code"], Employee.status == "active"
-            )
-        )
+        employee = await _resolve_target_employee(session, user, args.get("employee_code"))
         permission = "hr.profile.read" if name == "get_employee_profile" else "hr.contract.read"
         if employee is None or not await _allowed_employee(session, user, employee, permission):
             return {"error": "Không tìm thấy nhân viên trong phạm vi được phép."}
@@ -647,13 +724,32 @@ async def _execute_hr_tool_raw(
                 await session.get(Employee, employee.manager_id) if employee.manager_id else None
             )
             manager_name = _employee_display_name(manager) if manager is not None else None
+            key = get_settings().field_encryption_key.get_secret_value()
             return {
                 "employee_code": employee.employee_code,
                 "full_name": _employee_display_name(employee),
+                "dob": employee.dob.isoformat() if employee.dob else None,
+                "gender": employee.gender,
                 "department": department,
                 "position": employee.position,
                 "manager": manager_name,
                 "hire_date": employee.hire_date.isoformat() if employee.hire_date else None,
+                "work_email": employee.work_email,
+                "personal_email": reveal_field(
+                    employee.personal_email_enc, employee.personal_email, key
+                ),
+                "phone": reveal_field(employee.phone_enc, employee.phone, key),
+                "national_id": reveal_field(employee.national_id_enc, None, key),
+                "address": reveal_field(employee.address_enc, employee.address, key),
+                "permanent_address": reveal_field(employee.permanent_address_enc, None, key),
+                "temporary_address": reveal_field(employee.temporary_address_enc, None, key),
+                "emergency_contact_name": reveal_field(
+                    employee.emergency_contact_name_enc, None, key
+                ),
+                "emergency_contact_relation": employee.emergency_contact_relation,
+                "emergency_contact_phone": reveal_field(
+                    employee.emergency_contact_phone_enc, None, key
+                ),
                 "status": employee.status,
             }
         contracts = list(
@@ -682,11 +778,7 @@ async def _execute_hr_tool_raw(
         }
 
     if name == "list_leave_requests":
-        employee = await session.scalar(
-            select(Employee).where(
-                Employee.employee_code == args["employee_code"], Employee.status == "active"
-            )
-        )
+        employee = await _resolve_target_employee(session, user, args.get("employee_code"))
         if employee is None or not await _allowed_employee(
             session, user, employee, "hr.leave.read"
         ):
@@ -716,11 +808,7 @@ async def _execute_hr_tool_raw(
         }
 
     if name == "get_leave_balance":
-        employee = await session.scalar(
-            select(Employee).where(
-                Employee.employee_code == args["employee_code"], Employee.status == "active"
-            )
-        )
+        employee = await _resolve_target_employee(session, user, args.get("employee_code"))
         if employee is None or not await _allowed_employee(
             session, user, employee, "hr.leave.read"
         ):

@@ -15,6 +15,7 @@ from apps.core.app.models.hr import (
     Department,
     Employee,
     EmployeeCode,
+    EmployeeCompensation,
     EmployeeVehicle,
     LeaveBalance,
     User,
@@ -26,7 +27,7 @@ from apps.core.app.security.pii import (
     normalize_plate,
     normalize_search_text,
     reveal_field,
-    strip_chat_tier1_fields,
+    reveal_json_dict,
 )
 from apps.core.app.services.audit import append_audit
 
@@ -138,6 +139,44 @@ async def discord_fast_myinfo(
 
     key = get_settings().field_encryption_key.get_secret_value()
     full_name = reveal_field(employee.full_name_enc, employee.full_name, key) or employee.full_name
+    national_id = reveal_field(employee.national_id_enc, None, key)
+    phone = reveal_field(employee.phone_enc, employee.phone, key)
+    personal_email = reveal_field(employee.personal_email_enc, employee.personal_email, key)
+    address = reveal_field(employee.address_enc, employee.address, key)
+    permanent_address = reveal_field(employee.permanent_address_enc, None, key)
+    temporary_address = reveal_field(employee.temporary_address_enc, None, key)
+    emergency_contact_name = reveal_field(employee.emergency_contact_name_enc, None, key)
+    emergency_contact_phone = reveal_field(employee.emergency_contact_phone_enc, None, key)
+
+    compensation_payload: dict[str, Any] | None = None
+    salary_decision = await authorize(
+        session,
+        user,
+        "hr.salary.read",
+        ResourceContext(employee_id=employee.id, department_id=employee.department_id),
+        channel="discord_slash",
+    )
+    if salary_decision.allowed:
+        comp = await session.scalar(
+            select(EmployeeCompensation)
+            .where(EmployeeCompensation.employee_id == employee.id)
+            .order_by(
+                EmployeeCompensation.is_current.desc(),
+                EmployeeCompensation.effective_from.desc(),
+            )
+            .limit(1)
+        )
+        if comp is not None:
+            compensation_payload = {
+                "base_salary": reveal_field(comp.base_salary_enc, None, key),
+                "allowances": reveal_json_dict(comp.allowances_enc, key),
+                "currency": comp.currency,
+                "salary_basis": comp.salary_basis,
+                "effective_from": comp.effective_from.isoformat(),
+                "bank_account": reveal_field(comp.bank_account_enc, comp.bank_account_masked, key),
+                "bank_name": comp.bank_name,
+                "bhxh_book_status": comp.bhxh_book_status,
+            }
 
     await append_audit(
         session,
@@ -145,15 +184,17 @@ async def discord_fast_myinfo(
         action="discord_fast_myinfo",
         object_type="employee",
         object_id=str(employee.id),
-        metadata={"channel": "discord_slash"},
+        metadata={"channel": "discord_slash", "included_salary": compensation_payload is not None},
         ip_or_channel="discord_slash",
     )
     await session.commit()
 
-    response: dict[str, Any] = {
+    return {
         "discord_user_id": str(payload.discord_user_id),
         "employee_code": employee.employee_code,
         "full_name": full_name,
+        "dob": employee.dob.isoformat() if employee.dob else None,
+        "gender": employee.gender,
         "company": company_name,
         "department": department_name,
         "position": employee.position,
@@ -161,10 +202,20 @@ async def discord_fast_myinfo(
         "status": employee.status,
         "hire_date": employee.hire_date.isoformat() if employee.hire_date else None,
         "work_email": employee.work_email,
+        "personal_email": personal_email,
+        "phone": phone,
+        "national_id": national_id,
+        "address": address,
+        "permanent_address": permanent_address,
+        "temporary_address": temporary_address,
+        "emergency_contact_name": emergency_contact_name,
+        "emergency_contact_relation": employee.emergency_contact_relation,
+        "emergency_contact_phone": emergency_contact_phone,
         "codes": [
             {"type": item.code_type, "value": item.code_value, "status": item.status}
             for item in codes
         ],
+        "compensation": compensation_payload,
         "leave_balance": (
             {
                 "year": current_year,
@@ -177,8 +228,6 @@ async def discord_fast_myinfo(
         ),
         "vehicle_count": vehicle_count,
     }
-    sanitized: dict[str, Any] = strip_chat_tier1_fields(response)
-    return sanitized
 
 
 @router.post("/vehicles")
@@ -266,5 +315,4 @@ async def discord_fast_vehicles(
         ip_or_channel="discord_slash",
     )
     await session.commit()
-    sanitized: dict[str, Any] = strip_chat_tier1_fields({"scope": scope, "items": items[:25]})
-    return sanitized
+    return {"scope": scope, "items": items[:25]}

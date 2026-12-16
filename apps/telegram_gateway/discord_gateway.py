@@ -45,10 +45,57 @@ def format_myinfo_reply(data: dict[str, Any]) -> str:
         lines.append(f"• Cấp bậc: `{data['employment_tier']}`")
     if data.get("hire_date"):
         lines.append(f"• Ngày vào làm: {data['hire_date']}")
+    if data.get("dob") or data.get("gender"):
+        lines.append(
+            f"• Ngày sinh / Giới tính: {data.get('dob') or '—'} / {data.get('gender') or '—'}"
+        )
+    if data.get("national_id"):
+        lines.append(f"• CCCD: `{data['national_id']}`")
+    if data.get("phone"):
+        lines.append(f"• Điện thoại: `{data['phone']}`")
+    if data.get("work_email") or data.get("personal_email"):
+        emails = " · ".join(
+            part for part in (data.get("work_email"), data.get("personal_email")) if part
+        )
+        lines.append(f"• Email: {emails}")
+    if data.get("permanent_address"):
+        lines.append(f"• Thường trú: {data['permanent_address']}")
+    if data.get("temporary_address"):
+        lines.append(f"• Tạm trú: {data['temporary_address']}")
+    elif data.get("address"):
+        lines.append(f"• Địa chỉ: {data['address']}")
+    if data.get("emergency_contact_name") or data.get("emergency_contact_phone"):
+        ec_parts = [
+            data.get("emergency_contact_name"),
+            f"({data['emergency_contact_relation']})"
+            if data.get("emergency_contact_relation")
+            else None,
+            data.get("emergency_contact_phone"),
+        ]
+        lines.append(f"• Liên hệ khẩn cấp: {' '.join(p for p in ec_parts if p)}")
     codes = data.get("codes") or []
     if codes:
         formatted_codes = ", ".join(f"`{c['value']}` ({c['type']})" for c in codes)
         lines.append(f"• Mã nhân sự: {formatted_codes}")
+    comp = data.get("compensation")
+    if isinstance(comp, dict):
+        currency = comp.get("currency") or "VND"
+        basis = comp.get("salary_basis") or "GROSS"
+        base = comp.get("base_salary")
+        if base is not None:
+            lines.append(
+                f"• Lương cơ bản ({basis}, từ {comp.get('effective_from') or '—'}): "
+                f"**{base} {currency}**"
+            )
+        allowances = comp.get("allowances") or {}
+        if isinstance(allowances, dict) and allowances:
+            allow_text = ", ".join(f"{k}: {v} {currency}" for k, v in allowances.items())
+            lines.append(f"• Phụ cấp: {allow_text}")
+        if comp.get("bank_account") or comp.get("bank_name"):
+            bank = " · ".join(
+                p for p in (comp.get("bank_name"), comp.get("bank_account")) if p
+            )
+            lines.append(f"• Tài khoản ngân hàng: `{bank}`")
     leave = data.get("leave_balance")
     if isinstance(leave, dict):
         lines.append(
@@ -56,8 +103,8 @@ def format_myinfo_reply(data: dict[str, Any]) -> str:
             f"{leave['entitled_days']} ngày (đã dùng {leave['used_days']})"
         )
     lines.append(f"• Xe đăng ký hoạt động: {data.get('vehicle_count', 0)}")
-    lines.append("_Thông tin lương, CCCD, ngân hàng và địa chỉ chỉ xem trên HR Dashboard nội bộ._")
-    return "\n".join(lines)
+    lines.append("_Tin nhắn này chỉ hiển thị riêng cho bạn._")
+    return "\n".join(lines)[:1950]
 
 
 def format_vehicles_reply(data: dict[str, Any]) -> str:

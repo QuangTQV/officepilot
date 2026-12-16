@@ -40,7 +40,7 @@ def test_discord_snowflake_string_coercion_preserves_64bit_precision() -> None:
     assert payload.discord_user_id == 1234567890123456789
 
 
-def test_formatters_never_emit_tier1_fields() -> None:
+def test_formatters_render_profile_and_vehicles_with_private_notice() -> None:
     text = format_myinfo_reply(
         {
             "employee_code": "NV001",
@@ -59,7 +59,7 @@ def test_formatters_never_emit_tier1_fields() -> None:
         }
     )
     assert "NV001" in text
-    assert "HR Dashboard" in text
+    assert "chỉ hiển thị riêng cho bạn" in text
 
     vtext = format_vehicles_reply(
         {
@@ -209,3 +209,103 @@ def test_worker_notifier_resolves_unified_discord_token(monkeypatch: Any) -> Non
 
     monkeypatch.delenv("DISCORD_BOT_TOKEN", raising=False)
     assert _resolve_notifier_token("discord", "employee") == "legacy-emp"
+
+
+def test_format_myinfo_reply_includes_own_sensitive_fields() -> None:
+    reply = format_myinfo_reply(
+        {
+            "full_name": "Nguyễn Văn A",
+            "employee_code": "NV001",
+            "national_id": "001200012345",
+            "phone": "0912345678",
+            "permanent_address": "123 Nguyễn Trãi, Hà Nội",
+            "compensation": {
+                "base_salary": "25000000",
+                "allowances": {"lunch": 1000000},
+                "currency": "VND",
+                "salary_basis": "GROSS",
+                "effective_from": "2026-01-01",
+                "bank_account": "190355551234",
+                "bank_name": "Techcombank",
+            },
+            "vehicle_count": 1,
+        }
+    )
+    assert "001200012345" in reply
+    assert "0912345678" in reply
+    assert "123 Nguyễn Trãi" in reply
+    assert "25000000 VND" in reply
+    assert "190355551234" in reply
+    assert len(reply) <= 1950
+
+
+@pytest.mark.asyncio
+async def test_dashboard_login_blocks_employee_role_and_allows_admin_roles(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from fastapi import HTTPException, Response
+
+    from apps.core.app.api import auth as auth_api
+    from apps.core.app.models.hr import Role
+    from apps.core.app.schemas.auth import LoginRequest
+
+    pw_hash = auth_api.password_hasher.hash("StrongPass!123")
+    emp_role = Role(id=uuid.uuid4(), code="employee", name="Nhân viên")
+    hr_role = Role(id=uuid.uuid4(), code="hr", name="HR")
+    emp_user = User(
+        id=uuid.uuid4(),
+        dashboard_username="emp1",
+        password_hash=pw_hash,
+        role_id=emp_role.id,
+        is_active=True,
+        failed_login_count=0,
+    )
+    hr_user = User(
+        id=uuid.uuid4(),
+        dashboard_username="hr1",
+        password_hash=pw_hash,
+        role_id=hr_role.id,
+        is_active=True,
+        failed_login_count=0,
+    )
+
+    class _LoginDB:
+        def __init__(self, target_user: User, roles: dict[uuid.UUID, Role]) -> None:
+            self._user = target_user
+            self._roles = roles
+            self.added: list[Any] = []
+
+        async def scalar(self, _stmt: Any) -> Any:
+            return self._user
+
+        async def get(self, model: Any, key: Any) -> Any:
+            if model is Role:
+                return self._roles.get(key)
+            return None
+
+        def add(self, obj: Any) -> None:
+            self.added.append(obj)
+
+        async def commit(self) -> None:
+            return None
+
+    async def noop_audit(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(auth_api, "append_audit", noop_audit)
+    roles = {emp_role.id: emp_role, hr_role.id: hr_role}
+
+    with pytest.raises(HTTPException) as exc:
+        await auth_api.login(
+            LoginRequest(username="emp1", password="StrongPass!123"),
+            Response(),
+            session=_LoginDB(emp_user, roles),  # type: ignore[arg-type]
+        )
+    assert exc.value.status_code == 403
+
+    hr_resp = await auth_api.login(
+        LoginRequest(username="hr1", password="StrongPass!123"),
+        Response(),
+        session=_LoginDB(hr_user, roles),  # type: ignore[arg-type]
+    )
+    assert hr_resp.username == "hr1"

@@ -9,10 +9,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from apps.core.app.config import get_settings
 from apps.core.app.db import get_db
-from apps.core.app.models.hr import DashboardSession, Employee, User
+from apps.core.app.models.hr import DashboardSession, Employee, Role, User
 
 SESSION_COOKIE = "hr_ai_session"
 SESSION_IDLE_SECONDS = 30 * 60
+DASHBOARD_ALLOWED_ROLES = frozenset({"superadmin", "ceo", "deputy_director", "hr", "assistant"})
 
 
 def digest_session_token(token: str) -> str:
@@ -39,6 +40,12 @@ async def get_current_user(
     user = await session.get(User, dashboard_session.user_id)
     if user is None or not user.is_active:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Tài khoản không hoạt động")
+    role = await session.get(Role, user.role_id) if user.role_id else None
+    if role is None or role.code not in DASHBOARD_ALLOWED_ROLES:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "HR Dashboard chỉ dành cho quản trị viên, HR và quản lý.",
+        )
     if user.employee_id is not None:
         employee_status = await session.scalar(
             select(Employee.status).where(Employee.id == user.employee_id)

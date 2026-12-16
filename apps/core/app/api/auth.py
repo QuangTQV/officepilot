@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from apps.core.app.api.dependencies import (
+    DASHBOARD_ALLOWED_ROLES,
     SESSION_COOKIE,
     SESSION_IDLE_SECONDS,
     digest_session_token,
@@ -79,6 +80,23 @@ async def login(
         )
         await session.commit()
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Tên đăng nhập hoặc mật khẩu không đúng")
+
+    role = await session.get(Role, user.role_id) if user.role_id else None
+    if role is None or role.code not in DASHBOARD_ALLOWED_ROLES:
+        await append_audit(
+            session,
+            actor_user_id=user.id,
+            action="dashboard_login_denied",
+            object_type="user",
+            object_id=str(user.id),
+            metadata={"reason": "role_not_allowed", "role_code": role.code if role else None},
+            ip_or_channel="dashboard",
+        )
+        await session.commit()
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "HR Dashboard chỉ dành cho quản trị viên, HR và quản lý.",
+        )
 
     user.failed_login_count = 0
     user.locked_until = None

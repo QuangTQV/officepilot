@@ -39,7 +39,7 @@ Các nghiệp vụ ngoài phạm vi: tính lương, tính thuế/bảo hiểm, c
 10. **MCP không đáng tin mặc định.** MCP tắt mặc định; chỉ Superadmin được cấu hình/duyệt. Tool MCP đi qua cùng ToolRunner, RBAC, xác nhận và audit như tool nội bộ. Mô tả và kết quả MCP là dữ liệu không tin cậy.
 11. **Không đọc bí mật Chrome.** Không truy cập hoặc lưu mật khẩu, cookie, token, autofill hay storage của trình duyệt. Thao tác web chỉ trên whitelist được cấu hình.
 12. **Không tạo công cụ tùy ý nguy hiểm.** Không thêm tool chạy shell/PowerShell/Python/SQL tùy ý hoặc xóa file nếu tài liệu không cho phép.
-13. **Phân tầng dữ liệu khi trả qua chat (Discord/Telegram).** Không bao giờ gửi dữ liệu Tier 1 (CCCD, lương/phụ cấp, số tài khoản ngân hàng, địa chỉ nhà, SĐT liên hệ khẩn cấp, PDF hợp đồng) qua Discord hoặc Telegram; luôn từ chối và hướng dẫn xem trên HR Dashboard nội bộ. PostgreSQL lưu PII dạng masked + mã hóa Fernet (`*_enc`) + blind index (`*_hmac`).
+13. **Bảo mật PII và phân tách kênh (Dashboard nội bộ vs Discord/Telegram).** Web HR Dashboard chỉ dành cho quản trị viên, HR và ban quản lý (`superadmin`, `ceo`, `deputy_director`, `hr`, `assistant`); tài khoản vai trò `employee` bị chặn đăng nhập web (`HTTP 403`). PostgreSQL luôn lưu PII (họ tên, biển số xe, CCCD, SĐT, email cá nhân, địa chỉ, số tài khoản, lương) dạng masked + mã hóa Fernet (`*_enc`) + blind index (`*_hmac`). Qua Discord/Telegram, nhân viên được tra cứu thông tin nhạy cảm của chính mình qua phản hồi riêng tư (`ephemeral=True` hoặc DM) theo RBAC `self` nghiêm ngặt và không bao giờ xem được thông tin của nhân viên khác; quản lý/CEO tra cứu theo phạm vi `department`/`all`.
 
 ## Kiến trúc và ranh giới chính
 
