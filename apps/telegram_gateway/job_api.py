@@ -137,6 +137,29 @@ def format_handoff_confirmation(response: httpx.Response) -> str:
     return "Chưa chuyển được yêu cầu cho HR. Vui lòng thử lại sau."
 
 
+def format_browser_confirmation(response: httpx.Response | None) -> str:
+    if response is None:
+        return "Chưa kết nối được hệ thống. Vui lòng thử lại sau."
+    if response.is_success:
+        data = response.json()
+        title = str(data.get("title") or "website")[:120]
+        if data.get("submitted"):
+            return f"Đã thực hiện thao tác đã xác nhận trên trang “{title}”."
+        return (
+            f"Đã điền sẵn trên trang “{title}” và để tab mở trong Chrome; "
+            "hãy tự kiểm tra rồi gửi biểu mẫu."
+        )
+    messages = {
+        404: "Không có thao tác web nào chờ xác nhận với mã này.",
+        409: "Thao tác web này đã được xử lý hoặc không còn hợp lệ.",
+        410: "Mã xác nhận đã hết hạn; hãy yêu cầu lại.",
+        403: "Website hoặc hành động không còn được phép (không điền ô mật khẩu).",
+    }
+    return messages.get(
+        response.status_code, "Chrome chưa thực hiện được thao tác. Vui lòng thử lại sau."
+    )
+
+
 def format_leave_confirmation(response: httpx.Response) -> str:
     if response.is_success:
         data = response.json()
@@ -152,3 +175,64 @@ def format_leave_confirmation(response: httpx.Response) -> str:
     if response.status_code == 409 and isinstance(detail, str):
         return detail
     return "Chưa xác nhận được yêu cầu nghỉ. Vui lòng thử lại sau."
+
+
+CODE_PATTERN = r"[A-HJ-NP-Z2-9]{8}"
+BUTTON_PREFIX = "op"
+
+
+def confirmation_buttons_data(code: str) -> tuple[str, str]:
+    """Callback ids for the "Xác nhận" and "Hủy" buttons under a confirmation message."""
+    code = code.upper()
+    return f"{BUTTON_PREFIX}:confirm:{code}", f"{BUTTON_PREFIX}:cancel:{code}"
+
+
+def parse_button_data(data: str | None) -> tuple[str, str] | None:
+    import re
+
+    match = re.fullmatch(rf"{BUTTON_PREFIX}:(confirm|cancel):({CODE_PATTERN})", data or "")
+    return (match.group(1), match.group(2)) if match else None
+
+
+async def confirm_by_code(
+    platform: str, platform_user_id: int, code: str | None, *, max_chars: int = 3500
+) -> str:
+    """Run the same confirmation chain as /confirm: MCP, leave, handoff, then browser."""
+    if code is None:
+        return format_browser_confirmation(
+            await confirm_latest_browser_action(platform, platform_user_id)
+        )
+    mcp_response = await confirm_mcp_tool(platform, platform_user_id, code)
+    if mcp_response is not None and mcp_response.status_code != 404:
+        if mcp_response.is_success:
+            result = mcp_response.json()
+            return (
+                "Đã thực hiện thao tác MCP đã xác nhận.\n"
+                + str(result.get("untrusted_result", "MCP server đã hoàn tất."))[:max_chars]
+            )
+        return "Không thể thực hiện: yêu cầu đã hết hạn, bị thu hồi hoặc dữ liệu không còn hợp lệ."
+    leave_response = await confirm_leave_submission(platform, platform_user_id, code)
+    if leave_response is not None and leave_response.status_code != 404:
+        return format_leave_confirmation(leave_response)
+    handoff_response = await confirm_hr_handoff(platform, platform_user_id, code)
+    if handoff_response is not None and handoff_response.status_code != 404:
+        return format_handoff_confirmation(handoff_response)
+    return format_browser_confirmation(
+        await confirm_browser_action(platform, platform_user_id, code)
+    )
+
+
+async def cancel_by_code(platform: str, platform_user_id: int, code: str) -> str:
+    response = await post_job_api(
+        "/confirmations/cancel",
+        {"platform": platform, f"{platform}_user_id": platform_user_id, "code": code.upper()},
+    )
+    if response is None:
+        return "Chưa kết nối được hệ thống. Vui lòng thử lại sau."
+    if response.is_success:
+        return "Đã hủy, thao tác sẽ không được thực hiện."
+    if response.status_code == 409:
+        return "Thao tác này đã được xử lý nên không hủy được."
+    if response.status_code == 404:
+        return "Không có thao tác nào đang chờ với mã này."
+    return "Chưa hủy được. Vui lòng thử lại sau."

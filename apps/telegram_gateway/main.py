@@ -4,20 +4,16 @@ import os
 import re
 
 import httpx
-from aiogram import Bot, Dispatcher, Router
+from aiogram import Bot, Dispatcher, F, Router
 from aiogram.filters import Command
-from aiogram.types import Message
+from aiogram.types import CallbackQuery, Message
 from dotenv import load_dotenv
 
 from apps.telegram_gateway.job_api import (
-    confirm_browser_action,
-    confirm_hr_handoff,
-    confirm_latest_browser_action,
-    confirm_leave_submission,
-    confirm_mcp_tool,
-    format_handoff_confirmation,
+    cancel_by_code,
+    confirm_by_code,
     format_job_status,
-    format_leave_confirmation,
+    parse_button_data,
     post_document_upload,
     post_job_api,
 )
@@ -172,43 +168,31 @@ def build_bot(token: str, bot_name: str) -> tuple[Bot, Dispatcher]:
         ):
             await message.answer("Gửi /confirm để xác nhận thao tác đang chờ.")
             return
-        if len(parts) == 2:
-            mcp_response = await confirm_mcp_tool("telegram", message.from_user.id, parts[1])
-            if mcp_response is not None and mcp_response.status_code != 404:
-                if mcp_response.is_success:
-                    result = mcp_response.json()
-                    await message.answer(
-                        "Đã thực hiện thao tác MCP đã xác nhận.\n"
-                        + str(result.get("untrusted_result", "MCP server đã hoàn tất."))[:3500]
-                    )
-                else:
-                    await message.answer(
-                        "Không thể thực hiện: yêu cầu đã hết hạn, bị thu hồi hoặc dữ liệu "
-                        "không còn hợp lệ."
-                    )
-                return
-            leave_response = await confirm_leave_submission(
-                "telegram", message.from_user.id, parts[1]
-            )
-            if leave_response is not None and leave_response.status_code != 404:
-                await message.answer(format_leave_confirmation(leave_response))
-                return
-            handoff_response = await confirm_hr_handoff("telegram", message.from_user.id, parts[1])
-            if handoff_response is not None and handoff_response.status_code != 404:
-                await message.answer(format_handoff_confirmation(handoff_response))
-                return
-            response = await confirm_browser_action("telegram", message.from_user.id, parts[1])
-        else:
-            response = await confirm_latest_browser_action("telegram", message.from_user.id)
-        if response is None or not response.is_success:
-            await message.answer(
-                "Không có thao tác chờ xác nhận hoặc thao tác không thực hiện được."
-            )
+        code = parts[1] if len(parts) == 2 else None
+        await message.answer(await confirm_by_code("telegram", message.from_user.id, code))
+
+    @router.callback_query(F.data.startswith("op:"))
+    async def confirmation_button(callback: CallbackQuery) -> None:
+        parsed = parse_button_data(callback.data)
+        chat = callback.message.chat if callback.message is not None else None
+        if parsed is None or chat is None or chat.type != "private":
+            await callback.answer()
             return
-        result = response.json()
-        await message.answer(
-            f"Đã thực hiện thao tác đã xác nhận trên {result.get('title', 'website')}."
-        )
+        if not allow_message("telegram", callback.from_user.id):
+            await callback.answer("Bạn thao tác quá nhanh, vui lòng chờ.", show_alert=True)
+            return
+        action, code = parsed
+        await callback.answer("Đang xử lý…")
+        try:
+            # Remove the buttons first so a second tap cannot run the action twice.
+            await callback.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            logger.debug("Could not remove confirmation buttons")
+        if action == "confirm":
+            text = await confirm_by_code("telegram", callback.from_user.id, code)
+        else:
+            text = await cancel_by_code("telegram", callback.from_user.id, code)
+        await callback.message.answer(text)
 
     @router.message(Command("cancel"))
     async def cancel_message(message: Message) -> None:

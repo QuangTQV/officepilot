@@ -19,7 +19,7 @@
 
 - M3 đang có ingest plain-text/file nội bộ, reviewer chuyển status pending sang active và tìm kiếm lexical/vector cho tài liệu chính sách. File TXT/MD/DOCX/PDF có thể được nạp qua Telegram/Discord DM bằng internal upload API; ingest chặn một số pattern PII cơ bản, cần detector đầy đủ và kiểm duyệt trước production.
 
-- Web search dùng SearXNG tự host khi `SEARCH_PROVIDER=searxng`; mặc định tắt. Chrome CDP dùng whitelist domain rỗng mặc định; đọc tự động, fill/select ở chế độ draft; click/press/submit cần xác nhận bằng `/confirm` hoặc `!confirm`. Pending confirmation lưu RAM Desktop Agent và mất khi restart.
+- Web search dùng SearXNG tự host khi `SEARCH_PROVIDER=searxng`; mặc định tắt. Chrome CDP dùng whitelist domain rỗng mặc định; đọc tự động. Mọi thao tác thay đổi trang (fill/select/click/press/submit) là một kế hoạch tối đa 20 bước trên cùng một trang và cần xác nhận bằng `/confirm` hoặc `!confirm` trong 10 phút. Core lưu kế hoạch mã hóa trong bảng `browser_action_confirmations` (mã dùng một lần, HMAC gắn người tạo, hash payload), nên không mất khi Core hoặc Desktop Agent khởi động lại; sau xác nhận chỉ gửi đúng payload đã lưu. Audit ghi host, danh sách hành động, số bước và hash; không ghi giá trị đã nhập. Kế hoạch không có bước gửi (chỉ fill/select) được điền rồi để tab mở trong Chrome để người dùng tự kiểm tra và gửi. Desktop Agent không bao giờ điền ô mật khẩu: người dùng tự đăng nhập trong Chrome, agent dùng phiên đó mà không đọc cookie. Phạm vi quyền `whitelist` của `desktop.web.operate` được RBAC chấp nhận; giới hạn domain do Desktop Agent kiểm tra ở mọi trang và request.
 
 - Desktop Agent có đọc DOCX/XLSX/PDF giới hạn kích thước/trang/ô qua Core proxy `office_read`, tìm nội dung text có scan cap, ingest và chỉnh XLSX, điền mẫu DOCX và chuyển PDF qua LibreOffice, in qua Windows/Sumatra. Registry hợp đồng hỗ trợ tải DOCX từ Dashboard, kiểm tra placeholder và SHA-256, preview nội dung đã điền, lưu draft mã hóa và xác nhận trước khi sinh/in. Đã có OCR PDF scan/ảnh (cần Tesseract Vietnamese+English và Poppler) cùng PDF merge/rotate/extract vào workspace với payload xác nhận mã hóa, hash và dùng một lần. Còn thiếu lịch sử phiên bản chung cho mọi thao tác ghi file và xác minh trên máy Windows.
 
@@ -52,4 +52,11 @@
 - Chỉ Superadmin chỉnh OCR (bật/tắt, ngôn ngữ, bộ model, DPI, số trang OCR tối đa, chế độ bố cục trang); mọi thay đổi ghi audit.
 - Đường dẫn Tesseract/Poppler và thư mục model (`OCR_MODELS_DIR`) chỉ đặt qua `.env` trên máy HR; Dashboard chỉ chọn tên bộ model có sẵn, để không thể trỏ Desktop Agent tới chương trình hoặc thư mục tùy ý.
 - Mặc định giữ model hệ thống, 150 DPI, tối đa 20 trang OCR mỗi PDF: trên bản scan tổng hợp, bộ `best` không tốt hơn đồng đều. Kết quả OCR vẫn là dữ liệu không tin cậy.
+
+## Giảm thao tác cho người dùng (không bỏ bước xác nhận)
+
+- Khi agent tạo mã xác nhận (đơn nghỉ qua chat, chuyển HR, thao tác web, MCP) và câu trả lời hiển thị mã đó, tin nhắn có nút "Xác nhận"/"Hủy" trên Telegram và Discord. Nút "Xác nhận" đi đúng chuỗi kiểm tra như `/confirm MÃ`; nút được gỡ ngay khi bấm để tránh chạy hai lần. Nút "Hủy" đặt bản nháp sang `cancelled` (chỉ chủ mã, chỉ khi còn chờ xác nhận); `hr_handoffs` thêm trạng thái `cancelled` (migration `0027`).
+- Duyệt hàng loạt chỉ áp dụng cho đơn nghỉ gửi qua chat, vì ngày nghỉ đã được chính nhân viên xác nhận bằng mã. Mỗi đơn chạy lại toàn bộ kiểm tra của duyệt lẻ trong transaction riêng; đơn lỗi không chặn đơn khác. Đơn qua email không được duyệt hàng loạt.
+- Với email, nếu bộ đọc khắt khe tìm được mã nhân viên và đúng hai ngày rõ ràng, các ô trên Dashboard được điền sẵn kèm nhắc HR đối chiếu email. Đề xuất không bao giờ được áp dụng tự động.
+- Báo cáo tuần chỉ đọc gửi qua Executive Bot vào thứ Hai 8 giờ (cấu hình `HR_WEEKLY_REPORT_*`), mỗi dòng lọc theo phạm vi `hr.leave.read`/`hr.contract.read` của người nhận; mỗi người tối đa một bản mỗi tuần.
 

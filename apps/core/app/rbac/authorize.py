@@ -106,6 +106,9 @@ async def _scope_matches(
         return True
     if scope == "document":
         return True
+    if scope == "whitelist":
+        # The domain allowlist is enforced by the Desktop Agent on every page and request.
+        return True
     if scope == "self":
         return user.employee_id is not None and (
             resource is None or resource.employee_id == user.employee_id

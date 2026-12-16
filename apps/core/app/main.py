@@ -5,6 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from apps.core.app.api.auth import router as auth_router
+from apps.core.app.api.confirmations import router as confirmations_router
 from apps.core.app.api.contracts import router as contracts_router
 from apps.core.app.api.departments import router as departments_router
 from apps.core.app.api.desktop import router as desktop_router
@@ -71,6 +72,7 @@ app.include_router(mcp_router, prefix="/api/v1")
 app.include_router(operations_router, prefix="/api/v1")
 app.include_router(rbac_router, prefix="/api/v1")
 app.include_router(telegram_router, prefix="/api/v1")
+app.include_router(confirmations_router, prefix="/api/v1")
 app.include_router(tool_config_router, prefix="/api/v1")
 app.include_router(verification_router, prefix="/api/v1")
 app.include_router(wiki_router, prefix="/api/v1")

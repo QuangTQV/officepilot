@@ -149,6 +149,21 @@ def _parse_request(body: str):
     return employee_match.group(1).upper(), start, end
 
 
+def proposed_leave(body: str) -> dict[str, str] | None:
+    """Employee code and dates read by the strict parser, offered to HR as a prefill."""
+    parsed = _parse_request(body)
+    if parsed is None:
+        return None
+    employee_code, start, end = parsed
+    return {
+        "employee_code": employee_code,
+        "start_date": start.isoformat(),
+        "end_date": end.isoformat(),
+        "start_session": "full",
+        "end_session": "full",
+    }
+
+
 def _workdays(start, end, calendar=None) -> float:
     weekdays = set(calendar["working_days"]) if calendar else None
     holiday_dates = (
@@ -540,12 +555,20 @@ async def poll_once() -> int:
                         row.process_status = "auto_approved"
                         row.parse_result = {"auto_approved": True}
                     elif duplicate_id is None:
+                        item_payload: dict[str, object] = {
+                            "subject": subject,
+                            "from_address": from_address,
+                        }
+                        proposed = proposed_leave(body) if intent_reason is None else None
+                        if proposed:
+                            # A prefill for HR to check against the email; never applied alone.
+                            item_payload["proposed"] = proposed
                         session.add(
                             VerificationItem(
                                 item_type="leave_email",
                                 ref_id=row.id,
                                 reason_code=intent_reason or "leave_email_requires_hr_review",
-                                payload={"subject": subject, "from_address": from_address},
+                                payload=item_payload,
                                 status="open",
                             )
                         )

@@ -6,14 +6,10 @@ import discord
 import httpx
 
 from apps.telegram_gateway.job_api import (
-    confirm_browser_action,
-    confirm_hr_handoff,
-    confirm_latest_browser_action,
-    confirm_leave_submission,
-    confirm_mcp_tool,
-    format_handoff_confirmation,
+    cancel_by_code,
+    confirm_by_code,
     format_job_status,
-    format_leave_confirmation,
+    parse_button_data,
     post_document_upload,
     post_job_api,
 )
@@ -62,6 +58,25 @@ def build_discord_client(bot_name: str) -> discord.Client:
             await message.channel.send("Không thể hoàn tất liên kết. Vui lòng thử lại sau.")
 
     @client.event
+    async def on_interaction(interaction: discord.Interaction) -> None:
+        if interaction.type != discord.InteractionType.component:
+            return
+        parsed = parse_button_data((interaction.data or {}).get("custom_id"))
+        if parsed is None or interaction.guild is not None:
+            return
+        if not allow_message("discord", interaction.user.id):
+            await interaction.response.send_message("Bạn thao tác quá nhanh, vui lòng chờ.")
+            return
+        action, code = parsed
+        # Remove the buttons first so a second click cannot run the action twice.
+        await interaction.response.edit_message(view=None)
+        if action == "confirm":
+            text = await confirm_by_code("discord", interaction.user.id, code, max_chars=1800)
+        else:
+            text = await cancel_by_code("discord", interaction.user.id, code)
+        await interaction.followup.send(text)
+
+    @client.event
     async def on_message(message: discord.Message) -> None:
         if message.author.bot or not isinstance(message.channel, discord.DMChannel):
             return
@@ -106,43 +121,10 @@ def build_discord_client(bot_name: str) -> discord.Client:
             ):
                 await message.channel.send("Gửi !confirm để xác nhận thao tác đang chờ.")
                 return
-            if len(parts) == 2:
-                mcp_response = await confirm_mcp_tool("discord", message.author.id, parts[1])
-                if mcp_response is not None and mcp_response.status_code != 404:
-                    if mcp_response.is_success:
-                        result = mcp_response.json()
-                        await message.channel.send(
-                            "Đã thực hiện thao tác MCP đã xác nhận.\n"
-                            + str(result.get("untrusted_result", "MCP server đã hoàn tất."))[:1800]
-                        )
-                    else:
-                        await message.channel.send(
-                            "Không thể thực hiện: yêu cầu đã hết hạn, bị thu hồi hoặc dữ liệu "
-                            "không còn hợp lệ."
-                        )
-                    return
-                leave_response = await confirm_leave_submission(
-                    "discord", message.author.id, parts[1]
-                )
-                if leave_response is not None and leave_response.status_code != 404:
-                    await message.channel.send(format_leave_confirmation(leave_response))
-                    return
-                handoff_response = await confirm_hr_handoff("discord", message.author.id, parts[1])
-                if handoff_response is not None and handoff_response.status_code != 404:
-                    await message.channel.send(format_handoff_confirmation(handoff_response))
-                    return
-                response = await confirm_browser_action("discord", message.author.id, parts[1])
-            else:
-                response = await confirm_latest_browser_action("discord", message.author.id)
-            if response is None or not response.is_success:
-                await message.channel.send(
-                    "Không có thao tác chờ xác nhận hoặc thao tác không thực hiện được."
-                )
-            else:
-                await message.channel.send(
-                    "Đã thực hiện thao tác đã xác nhận trên "
-                    f"{response.json().get('title', 'website')}."
-                )
+            code = parts[1] if len(parts) == 2 else None
+            await message.channel.send(
+                await confirm_by_code("discord", message.author.id, code, max_chars=1800)
+            )
         elif command == "!cancel":
             response = await post_job_api(
                 "/jobs/cancel",

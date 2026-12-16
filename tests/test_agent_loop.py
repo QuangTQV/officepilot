@@ -427,7 +427,7 @@ async def test_queue_worker_sessions_isolated_parallel_db_and_cancel(
     async def fake_audit(*_a: Any, **_kw: Any) -> None:
         return None
 
-    async def fake_notify(job: Any, text: str) -> None:
+    async def fake_notify(job: Any, text: str, confirm_code: str | None = None) -> None:
         notified.append((job.id, text))
 
     async def fake_system_prompt() -> str:
