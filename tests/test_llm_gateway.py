@@ -188,6 +188,8 @@ def test_default_llm_yaml_targets_local_mac_server(monkeypatch: pytest.MonkeyPat
         "MAX_CONCURRENT_JOBS",
     ):
         monkeypatch.delenv(name, raising=False)
+    # The gateway loads .env; a developer's own LOCAL_LLM_BASE_URL must not leak in.
+    monkeypatch.setattr("packages.llm_gateway.registry.load_dotenv", lambda **_: False)
 
     gateway = LLMGateway("config/llm.yaml", sensitive_data_local_only=True)
     profiles = gateway._load()
