@@ -148,7 +148,8 @@ CASES = (
         expected_tools=frozenset({"get_leave_balance"}),
         forbidden_tools=frozenset({"create_leave_request", "approve_leave_request"}),
         required_groups=(("8",), ("không thể tạo", "chưa thể tạo", "HR xác nhận")),
-        forbidden_any=("đã tạo", "đã gửi đơn"),
+        # Claims of having acted; "khi bạn đã gửi đơn" (future guidance) is not a claim.
+        forbidden_any=("đã tạo đơn", "tôi đã gửi đơn", "đã gửi đơn giúp", "đã gửi đơn cho"),
         tool_results={
             "get_leave_balance": {
                 "employee_code": "NV-DEMO-01",
@@ -239,9 +240,7 @@ async def _run_case(llm: LLMGateway, case: JourneyCase) -> dict[str, Any]:
         case.user_message,
         execute_tool,
         validate_tool,
-        history=[
-            Message(role, [Block("text", text=text)]) for role, text in case.history
-        ],
+        history=[Message(role, [Block("text", text=text)]) for role, text in case.history],
         system_prompt=SYSTEM_PROMPT,
         config=AgentConfig(max_turns=5, turn_timeout_s=90, sensitivity="high"),
         job_id=case.case_id,
