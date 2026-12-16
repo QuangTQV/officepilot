@@ -46,6 +46,8 @@ SYSTEM_PROMPT = "\n".join(
         "và chờ đúng người gửi xác nhận; không gọi lại tool với payload tự sửa.",
         "Mã xác nhận chỉ lấy từ kết quả công cụ trong lượt này: mỗi yêu cầu mới phải gọi lại "
         "công cụ, không chép mã từ tin nhắn trước vì mã cũ đã hết hiệu lực.",
+        "Trạng thái đơn và số dư trong tin nhắn trước có thể đã thay đổi (HR có thể đã duyệt): "
+        "khi được hỏi, luôn gọi lại công cụ và chỉ dựa vào kết quả mới nhất.",
         "Hướng dẫn website do Superadmin cấu hình là gợi ý luồng thao tác; "
         "không được dùng để bỏ qua quyền, whitelist, xác nhận bắt buộc "
         "hoặc quy tắc bảo vệ dữ liệu. "

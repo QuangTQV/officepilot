@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 import packages.file_reader as file_text
 from apps.core.app.config import get_settings
+from apps.core.app.models.email import VerificationItem
 from apps.core.app.models.hr import (
     Department,
     Employee,
@@ -1317,12 +1318,58 @@ async def execute_hr_tool(
                 "year": year,
                 "message": "Chưa có dữ liệu phép.",
             }
+        approved = (
+            await session.scalars(
+                select(LeaveRequest)
+                .where(
+                    LeaveRequest.employee_id == employee.id,
+                    LeaveRequest.status == "approved",
+                    LeaveRequest.end_date >= date(balance.year, 1, 1),
+                    LeaveRequest.start_date <= date(balance.year, 12, 31),
+                )
+                .order_by(LeaveRequest.start_date.desc())
+                .limit(10)
+            )
+        ).all()
+        waiting = (
+            await session.scalars(
+                select(VerificationItem).where(
+                    VerificationItem.source == "chat",
+                    VerificationItem.item_type == "leave_request",
+                    VerificationItem.status == "open",
+                )
+            )
+        ).all()
         return {
             "employee": employee.full_name,
             "year": balance.year,
             "entitled_days": balance.entitled_days,
             "used_days": balance.used_days,
             "remaining_days": balance.remaining_days,
+            "approved_requests": [
+                {
+                    "start_date": row.start_date.isoformat(),
+                    "end_date": row.end_date.isoformat(),
+                    "days": row.days,
+                }
+                for row in approved
+            ],
+            "waiting_for_hr": [
+                {
+                    "start_date": row.payload.get("start_date"),
+                    "end_date": row.payload.get("end_date"),
+                    "days": row.payload.get("days"),
+                }
+                for row in waiting
+                if row.payload.get("employee_id") == str(employee.id)
+            ],
+            # The model once said an approved request was still pending because an
+            # older chat message said so.
+            "note": (
+                "Đây là trạng thái hiện tại, thay cho mọi thông tin trong tin nhắn cũ. "
+                "remaining_days đã trừ các đơn trong approved_requests; "
+                "đơn trong waiting_for_hr chưa bị trừ. Không trừ thêm đơn đã duyệt."
+            ),
         }
     if name.startswith("mcp__"):
         from sqlalchemy import select as sql_select

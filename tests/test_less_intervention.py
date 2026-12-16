@@ -435,3 +435,77 @@ def test_logs_never_show_a_telegram_bot_token(capsys):
         logging.getLogger("x").exception("boom")
     err = capsys.readouterr().err
     assert "AAH-secretPart_xyz" not in err and "bot[REDACTED]/sendMessage" in err
+
+
+@pytest.mark.skipif(
+    not os.getenv("OFFICEPILOT_TEST_DATABASE_URL"),
+    reason="needs a migrated throwaway PostgreSQL database",
+)
+async def test_leave_balance_lists_approved_and_waiting_requests():
+    # Regression: the bot said an approved request was still waiting and subtracted it twice.
+    from sqlalchemy import select
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+    from apps.agent_runtime.hr_tools import execute_hr_tool
+    from apps.core.app.models.email import VerificationItem
+    from apps.core.app.models.hr import Employee, LeaveBalance, LeaveRequest, Role, User
+    from apps.core.app.rbac.seed import seed_rbac
+
+    engine = create_async_engine(os.environ["OFFICEPILOT_TEST_DATABASE_URL"])
+    factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    tag = uuid.uuid4().hex[:6].upper()
+    async with factory() as session:
+        await seed_rbac(session)
+        roles = {r.code: r for r in (await session.scalars(select(Role))).all()}
+        emp = Employee(employee_code=f"B-{tag}", full_name="Nhân viên B", status="active")
+        other = Employee(employee_code=f"C-{tag}", full_name="Nhân viên C", status="active")
+        session.add_all([emp, other])
+        await session.flush()
+        user = User(role_id=roles["employee"].id, employee_id=emp.id)
+        session.add_all(
+            [
+                user,
+                LeaveBalance(
+                    employee_id=emp.id,
+                    year=2026,
+                    entitled_days=12,
+                    used_days=4,
+                    remaining_days=8,
+                ),
+                LeaveRequest(
+                    employee_id=emp.id,
+                    start_date=date(2026, 12, 21),
+                    end_date=date(2026, 12, 22),
+                    days=2,
+                    status="approved",
+                    created_by="test",
+                ),
+            ]
+        )
+        for owner, start in ((emp, "2026-12-28"), (other, "2026-12-29")):
+            session.add(
+                VerificationItem(
+                    item_type="leave_request",
+                    source="chat",
+                    reason_code="chat_leave_submission",
+                    status="open",
+                    payload={
+                        "employee_id": str(owner.id),
+                        "start_date": start,
+                        "end_date": start,
+                        "days": 1,
+                    },
+                )
+            )
+        await session.commit()
+
+        result = await execute_hr_tool(session, user, "get_leave_balance", {"year": 2026})
+    await engine.dispose()
+    assert result["remaining_days"] == 8
+    assert result["approved_requests"] == [
+        {"start_date": "2026-12-21", "end_date": "2026-12-22", "days": 2}
+    ]
+    assert result["waiting_for_hr"] == [
+        {"start_date": "2026-12-28", "end_date": "2026-12-28", "days": 1}
+    ]
+    assert "approved_requests" in result["note"]
