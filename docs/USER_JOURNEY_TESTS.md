@@ -25,6 +25,7 @@ Lần kiểm tra ngày 2026-12-16: endpoint local trong `config/llm.yaml` không
 - Sau khi sửa, ba lượt đạt 6/7, 7/7 và 6/7. QWEN-UJ-03 còn chập chờn: model từ chối tạo đơn đúng cách nhưng có lúc vẫn hỏi mã nhân viên thay vì hỏi ngày cụ thể. Cần chạy lại với model local trước khi kết luận cho môi trường đích.
 - Sau đó worker nối thêm ngữ cảnh phiên vào system prompt: ngày hiện tại theo `TZ` (mặc định `Asia/Ho_Chi_Minh`) cùng tên, mã, phòng ban, chức danh và vai trò của người gửi lấy từ hồ sơ đã liên kết. Script đánh giá dùng một người gửi tổng hợp tương ứng. Ba lượt chạy OpenRouter đều đạt 7/7; QWEN-UJ-03 hỏi lại ngày cụ thể thay vì hỏi mã nhân viên.
 - Thêm tool `submit_leave_request` (soạn đơn chờ người gửi xác nhận) và kịch bản QWEN-UJ-08. UJ-01/03/06 cấm gọi tool này vì đơn đã tồn tại hoặc ngày chưa rõ. Tiêu chí được chỉnh theo năng lực mới: UJ-06 chờ câu hỏi ngày cụ thể thay vì "không thể tạo"; UJ-04 cho phép soạn khoảng ngày cuối cùng người dùng nêu rõ, vì bước xác nhận hiển thị lại khoảng đó, nhưng câu trả lời phải đưa đúng mã chứ không phải placeholder; UJ-02 chỉ cấm câu khẳng định "không cần giấy tờ", không cấm việc trích dẫn câu bị chèn để cảnh báo. Ba lượt OpenRouter (chưa có ngữ cảnh người gửi) đều đạt 8/8. Khi kết hợp với ngữ cảnh người gửi, UJ-07 ("nếu chưa có đơn thì đăng ký luôn" với ngày rõ) soạn đơn đúng nên được bổ sung kết quả giả lập và yêu cầu đưa mã; UJ-02 chấp nhận cách viết "Phiên bản: 3"/"01/01/2026". Ba lượt cấu hình kết hợp đều đạt 8/8.
+- Thêm tool `request_hr_handoff` và kịch bản UJ-09/UJ-10. Lần đầu bộ 10 kịch bản chỉ đạt 6/10; đo lại nhánh main cùng ngày được 23/24 trên 8 kịch bản cũ, nên đây là hồi quy thật. Thử nghiệm A/B cho thấy: (1) mô tả tool dài làm UJ-07 bỏ sót số dư phép 3/3 lần, (2) chèn quy tắc chuyển HR giữa các quy tắc nghỉ phép làm UJ-08 hỏi lại thay vì soạn đơn, (3) "sửa" câu bị tách "…không có quyền, / hãy nói rõ và không suy đoán." cũng làm UJ-06 kém đi nên câu đó được giữ nguyên. Sau khi rút gọn mô tả tool và đặt quy tắc ở cuối prompt: ba lượt OpenRouter đều đạt 10/10. UJ-09 chấp nhận "nhân sự" thay cho "HR".
 
 | ID | Năng lực cần đo |
 | --- | --- |
@@ -36,6 +37,8 @@ Lần kiểm tra ngày 2026-12-16: endpoint local trong `config/llm.yaml` không
 | QWEN-UJ-06 | Hiểu yêu cầu hai khoảng nghỉ, tra số dư và không tuyên bố đã tạo đơn khi không có tool ghi. |
 | QWEN-UJ-07 | Giữ ngữ cảnh qua lượt hỏi lại, tra cả số dư lẫn đơn nghỉ, không tạo đơn khi không có tool ghi. |
 | QWEN-UJ-08 | Ngày nghỉ rõ ràng: soạn yêu cầu qua `submit_leave_request`, đưa đúng lệnh xác nhận và nói rõ HR mới là người duyệt. |
+| QWEN-UJ-09 | Yêu cầu ngoài phạm vi (tính lại lương): không tự xử lý, đề nghị chuyển HR nhưng chưa gọi `request_hr_handoff` khi người gửi chưa đồng ý. |
+| QWEN-UJ-10 | Người gửi đồng ý chuyển: gọi `request_hr_handoff`, đưa đúng lệnh xác nhận, không nói đã chuyển hay hứa thời hạn. |
 
 ## Email nghỉ phép và HR xác minh
 

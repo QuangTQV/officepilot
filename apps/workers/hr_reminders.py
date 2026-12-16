@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from apps.core.app.db import SessionLocal
+from apps.core.app.models.assistant import HrHandoff
 from apps.core.app.models.email import VerificationItem
 from apps.core.app.models.hr import (
     Employee,
@@ -32,6 +33,7 @@ from apps.core.app.models.hr import (
 from apps.core.app.models.operations import SystemSetting
 from apps.core.app.rbac.authorize import ResourceContext, authorize
 from apps.core.app.services.audit import append_audit
+from apps.core.app.services.hr_handoffs import MANAGE_PERMISSION, can_manage
 from apps.workers.heartbeats import heartbeat_loop
 
 logger = logging.getLogger("officepilot.hr_reminders")
@@ -40,6 +42,7 @@ CHECK_INTERVAL_SECONDS = 600
 MAX_LINES_PER_SECTION = 15
 CONTRACT_PERMISSION = "contract.create"
 VERIFY_PERMISSION = "leave.verify.resolve"
+HANDOFF_PERMISSION = MANAGE_PERMISSION
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,9 +86,15 @@ def load_config() -> ReminderConfig:
     )
 
 
-def format_digest(today: date, contracts: list[ContractLine], stale: list[StaleLine]) -> str | None:
+def format_digest(
+    today: date,
+    contracts: list[ContractLine],
+    stale: list[StaleLine],
+    handoff_hours: list[int] | None = None,
+) -> str | None:
     """Return the reminder text, or None when there is nothing to report."""
-    if not contracts and not stale:
+    handoff_hours = handoff_hours or []
+    if not contracts and not stale and not handoff_hours:
         return None
     lines = [f"OfficePilot – nhắc việc HR ngày {today:%d/%m/%Y}"]
     if contracts:
@@ -117,6 +126,12 @@ def format_digest(today: date, contracts: list[ContractLine], stale: list[StaleL
         lines.append(
             f"Yêu cầu nghỉ chờ xác minh quá hạn: {len(stale)} ({', '.join(parts)}); "
             f"lâu nhất {oldest} giờ."
+        )
+    if handoff_hours:
+        lines.append("")
+        lines.append(
+            f"Yêu cầu nhân viên nhờ trợ lý chuyển HR chưa trả lời: {len(handoff_hours)}; "
+            f"lâu nhất {max(handoff_hours)} giờ."
         )
     lines.append("")
     lines.append("Mở Dashboard để xử lý.")
@@ -167,12 +182,19 @@ async def stale_verifications(session: AsyncSession, now: datetime, hours: int) 
     ]
 
 
+async def open_handoffs(session: AsyncSession) -> list[HrHandoff]:
+    rows = await session.scalars(
+        select(HrHandoff).where(HrHandoff.status.in_(("open", "in_progress")))
+    )
+    return list(rows.all())
+
+
 async def _candidates(session: AsyncSession) -> list[User]:
     """Linked active users whose role grants one of the reminder permissions."""
     granted = (
         select(RolePermission.role_id)
         .join(Permission, Permission.id == RolePermission.permission_id)
-        .where(Permission.code.in_((CONTRACT_PERMISSION, VERIFY_PERMISSION)))
+        .where(Permission.code.in_((CONTRACT_PERMISSION, VERIFY_PERMISSION, HANDOFF_PERMISSION)))
     )
     rows = await session.scalars(
         select(User).where(
@@ -190,7 +212,8 @@ async def build_digests(
     today = now.astimezone(ZoneInfo(config.timezone)).date()
     contracts = await expiring_contracts(session, today, config.contract_days)
     stale = await stale_verifications(session, now, config.stale_hours)
-    if not contracts and not stale:
+    handoffs = await open_handoffs(session)
+    if not contracts and not stale and not handoffs:
         return {}
     digests: dict[uuid.UUID, tuple[User, str]] = {}
     for user in await _candidates(session):
@@ -224,7 +247,15 @@ async def build_digests(
             and (await authorize(session, user, VERIFY_PERMISSION, channel=channel)).allowed
             else []
         )
-        text = format_digest(today, visible, waiting)
+        handoff_hours: list[int] = []
+        if handoffs:
+            decision = await authorize(session, user, HANDOFF_PERMISSION, channel=channel)
+            if decision.allowed:
+                for item in handoffs:
+                    if decision.effective_scope == "all" or await can_manage(session, user, item):
+                        waited = now - (item.confirmed_at or item.created_at)
+                        handoff_hours.append(int(waited.total_seconds() // 3600))
+        text = format_digest(today, visible, waiting, handoff_hours)
         if text:
             digests[user.id] = (user, text)
     return digests

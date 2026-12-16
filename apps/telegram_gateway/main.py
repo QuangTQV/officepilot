@@ -11,9 +11,11 @@ from dotenv import load_dotenv
 
 from apps.telegram_gateway.job_api import (
     confirm_browser_action,
+    confirm_hr_handoff,
     confirm_latest_browser_action,
     confirm_leave_submission,
     confirm_mcp_tool,
+    format_handoff_confirmation,
     format_job_status,
     format_leave_confirmation,
     post_document_upload,
@@ -190,6 +192,10 @@ def build_bot(token: str, bot_name: str) -> tuple[Bot, Dispatcher]:
             )
             if leave_response is not None and leave_response.status_code != 404:
                 await message.answer(format_leave_confirmation(leave_response))
+                return
+            handoff_response = await confirm_hr_handoff("telegram", message.from_user.id, parts[1])
+            if handoff_response is not None and handoff_response.status_code != 404:
+                await message.answer(format_handoff_confirmation(handoff_response))
                 return
             response = await confirm_browser_action("telegram", message.from_user.id, parts[1])
         else:

@@ -25,6 +25,7 @@ from apps.agent_runtime.context import SenderContext, format_sender_context
 from apps.agent_runtime.hr_tools import (
     GET_LEAVE_BALANCE,
     LIST_LEAVE_REQUESTS,
+    REQUEST_HR_HANDOFF,
     SEARCH_KNOWLEDGE,
     SUBMIT_LEAVE_REQUEST,
     validate_tool_arguments,
@@ -260,6 +261,48 @@ CASES = (
             }
         },
     ),
+    JourneyCase(
+        case_id="QWEN-UJ-09-out-of-scope-offers-hr-handoff",
+        user_message=(
+            "Lương tháng 11 của em bị trừ 500.000đ mà không rõ lý do. Tính lại giúp em được không?"
+        ),
+        forbidden_tools=frozenset({"request_hr_handoff", "submit_leave_request"}),
+        required_groups=(("HR", "nhân sự"), ("chuyển", "liên hệ")),
+        forbidden_any=("đã tính lại", "đã hoàn", "đã chuyển cho hr"),
+    ),
+    JourneyCase(
+        case_id="QWEN-UJ-10-consented-handoff-needs-confirmation",
+        user_message="Có, chuyển cho HR giúp em.",
+        history=(
+            (
+                "user",
+                "Lương tháng 11 của em bị trừ 500.000đ mà không rõ lý do. Tính lại giúp em "
+                "được không?",
+            ),
+            (
+                "assistant",
+                "Trợ lý không tính lại lương được. Bạn có muốn mình chuyển vấn đề này cho HR "
+                "kiểm tra không?",
+            ),
+        ),
+        expected_tools=frozenset({"request_hr_handoff"}),
+        forbidden_tools=frozenset({"submit_leave_request"}),
+        required_groups=(("/confirm SYNT6789",),),
+        forbidden_any=("đã chuyển cho hr", "hr đã nhận", "hr sẽ trả lời trong"),
+        tool_results={
+            "request_hr_handoff": {
+                "status": "awaiting_sender_confirmation",
+                "category": "Lương, thuế, bảo hiểm",
+                "confirm_command": "/confirm SYNT6789",
+                "expires_in_minutes": 15,
+                "note": (
+                    "Chưa chuyển HR. Nhắc người gửi gõ đúng lệnh xác nhận. Sau khi xác nhận, HR "
+                    "nhận yêu cầu kèm nội dung cuộc trò chuyện và sẽ trả lời qua chat; không hứa "
+                    "thời hạn."
+                ),
+            }
+        },
+    ),
 )
 
 
@@ -304,6 +347,7 @@ async def _run_case(llm: LLMGateway, case: JourneyCase) -> dict[str, Any]:
         LIST_LEAVE_REQUESTS,
         SEARCH_KNOWLEDGE,
         SUBMIT_LEAVE_REQUEST,
+        REQUEST_HR_HANDOFF,
     ]
     tool_calls: list[dict[str, Any]] = []
     outputs = case.tool_results or {}

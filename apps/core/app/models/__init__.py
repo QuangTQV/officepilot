@@ -1,3 +1,4 @@
+from apps.core.app.models.assistant import AgentSession, HrHandoff
 from apps.core.app.models.audit import AuditLog
 from apps.core.app.models.documents import (
     Document,
@@ -46,6 +47,8 @@ from apps.core.app.models.operations import (
 from apps.core.app.models.tool_config import BrowserDomainGuide, ToolReferenceDocument
 
 __all__ = [
+    "AgentSession",
+    "HrHandoff",
     "AuditLog",
     "EmailMessage",
     "VerificationItem",

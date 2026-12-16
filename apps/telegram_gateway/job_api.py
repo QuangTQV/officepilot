@@ -112,6 +112,31 @@ async def confirm_leave_submission(
     )
 
 
+async def confirm_hr_handoff(
+    platform: str, platform_user_id: int, code: str
+) -> httpx.Response | None:
+    return await post_job_api(
+        "/hr-handoffs/confirm",
+        {"platform": platform, f"{platform}_user_id": platform_user_id, "code": code.upper()},
+    )
+
+
+def format_handoff_confirmation(response: httpx.Response) -> str:
+    if response.is_success:
+        label = response.json().get("category_label", "")
+        return (
+            f"Đã chuyển yêu cầu ({label}) cho HR kèm nội dung cuộc trò chuyện. "
+            "HR sẽ trả lời bạn qua chat."
+        )
+    try:
+        detail = response.json().get("detail")
+    except ValueError:
+        detail = None
+    if response.status_code == 409 and isinstance(detail, str):
+        return detail
+    return "Chưa chuyển được yêu cầu cho HR. Vui lòng thử lại sau."
+
+
 def format_leave_confirmation(response: httpx.Response) -> str:
     if response.is_success:
         data = response.json()

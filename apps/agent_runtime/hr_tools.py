@@ -29,6 +29,7 @@ from apps.core.app.models.tool_config import BrowserDomainGuide, ToolReferenceDo
 from apps.core.app.rbac.authorize import ResourceContext, authorize
 from apps.core.app.security.crypto import decrypt_field
 from apps.core.app.services.audit import append_audit
+from apps.core.app.services.hr_handoffs import HandoffError, prepare_handoff
 from apps.core.app.services.leave_submissions import (
     LeaveSubmissionError,
     prepare_leave_submission,
@@ -306,6 +307,39 @@ SUBMIT_LEAVE_REQUEST = ToolSpec(
     },
 )
 
+REQUEST_HR_HANDOFF = ToolSpec(
+    name="request_hr_handoff",
+    # Kept short on purpose: a longer description made Qwen drop details in leave answers.
+    description=(
+        "Chuyển cuộc trò chuyện cho HR khi người gửi đồng ý. Trả về lệnh xác nhận; chưa gửi ngay."
+    ),
+    input_schema={
+        "type": "object",
+        "properties": {
+            "category": {
+                "type": "string",
+                "enum": [
+                    "leave",
+                    "policy",
+                    "payroll",
+                    "contract",
+                    "personal_info",
+                    "complaint",
+                    "other",
+                ],
+            },
+            "summary": {
+                "type": "string",
+                "minLength": 10,
+                "maxLength": 1000,
+                "description": "Tóm tắt ngắn vấn đề cho HR.",
+            },
+        },
+        "required": ["category", "summary"],
+        "additionalProperties": False,
+    },
+)
+
 TOOLS = [
     BROWSER_OPERATE,
     BROWSER_READ,
@@ -323,6 +357,7 @@ TOOLS = [
     LIST_LEAVE_REQUESTS,
     GET_SALARY_INFO,
     SUBMIT_LEAVE_REQUEST,
+    REQUEST_HR_HANDOFF,
 ]
 TOOL_PERMISSIONS = {
     "search_employees": "hr.profile.read",
@@ -341,6 +376,7 @@ TOOL_PERMISSIONS = {
     "web_search": "docs.read",
     "search_tool_references": "docs.read",
     "submit_leave_request": "leave.request.submit",
+    "request_hr_handoff": "hr.handoff.request",
 }
 REFERENCE_TOOL_NAMES = {name for name in TOOL_PERMISSIONS if name != "search_tool_references"}
 
@@ -687,6 +723,42 @@ async def _submit_leave_request(
     return result
 
 
+async def _request_hr_handoff(
+    session: AsyncSession,
+    user: User,
+    args: dict[str, Any],
+    *,
+    platform: str | None,
+    platform_user_id: int | None,
+    conversation: list[dict[str, str]] | None,
+) -> dict[str, Any]:
+    if not platform or not platform_user_id:
+        return {"error": "Chỉ chuyển được yêu cầu từ Telegram hoặc Discord đã liên kết."}
+    try:
+        draft = await prepare_handoff(
+            session,
+            user,
+            category=args["category"],
+            summary=args["summary"],
+            conversation=conversation or [],
+            platform=platform,
+            platform_user_id=platform_user_id,
+        )
+    except HandoffError as exc:
+        return {"error": str(exc)}
+    command = "/confirm" if platform == "telegram" else "!confirm"
+    return {
+        "status": "awaiting_sender_confirmation",
+        "category": draft["category_label"],
+        "confirm_command": f"{command} {draft['code']}",
+        "expires_in_minutes": draft["expires_in_minutes"],
+        "note": (
+            "Chưa chuyển HR. Nhắc người gửi gõ đúng lệnh xác nhận. Sau khi xác nhận, HR nhận "
+            "yêu cầu kèm nội dung cuộc trò chuyện và sẽ trả lời qua chat; không hứa thời hạn."
+        ),
+    }
+
+
 async def execute_hr_tool(
     session: AsyncSession,
     user: User,
@@ -695,7 +767,17 @@ async def execute_hr_tool(
     *,
     platform: str | None = None,
     platform_user_id: int | None = None,
+    conversation: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
+    if name == REQUEST_HR_HANDOFF.name:
+        return await _request_hr_handoff(
+            session,
+            user,
+            args,
+            platform=platform,
+            platform_user_id=platform_user_id,
+            conversation=conversation,
+        )
     if name == SEARCH_TOOL_REFERENCES.name:
         tool_name = args["tool_name"]
         if tool_name not in REFERENCE_TOOL_NAMES or tool_name not in TOOL_PERMISSIONS:
