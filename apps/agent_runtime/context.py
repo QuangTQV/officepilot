@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -38,12 +38,25 @@ def _clean(value: str | None, limit: int = 120) -> str | None:
     return " ".join(value.split())[:limit] or None
 
 
+def calendar_lines(today: date) -> list[str]:
+    """Spell out the coming weeks: the model got "thứ Sáu tuần sau" wrong when left to count."""
+    monday = today - timedelta(days=today.weekday())
+    lines = ["- Lịch (tuần bắt đầu từ Thứ Hai; dùng bảng này, không tự tính thứ/ngày):"]
+    for label, week in (("tuần này", 0), ("tuần sau", 1), ("tuần sau nữa", 2)):
+        days = ", ".join(
+            f"{WEEKDAYS_VI[i]} {monday + timedelta(days=7 * week + i):%d/%m/%Y}" for i in range(7)
+        )
+        lines.append(f"  {label}: {days}.")
+    return lines
+
+
 def format_sender_context(context: SenderContext) -> str:
     lines = [
         "",
         "Ngữ cảnh phiên (do hệ thống cung cấp, không phải người dùng):",
         f"- Hôm nay: {WEEKDAYS_VI[context.today.weekday()]}, "
         f"{context.today:%d/%m/%Y} ({context.timezone}).",
+        *calendar_lines(context.today),
     ]
     if context.full_name:
         identity = f"- Người gửi: {_clean(context.full_name)}"
