@@ -25,6 +25,71 @@ from apps.desktop_agent.service import _auth, app
 class BrowserReadRequest(BaseModel):
     url: str = Field(min_length=9, max_length=2048)
     max_chars: int = Field(default=12000, ge=1, le=12000)
+    offset: int = Field(default=0, ge=0, le=400000)
+
+
+DOCUMENT_TYPES = {
+    "application/pdf": "pdf",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
+    "text/csv": "csv",
+    "text/plain": "txt",
+    "text/markdown": "md",
+}
+MAX_LINKS = 80
+
+
+def document_kind(url: str, content_type: str = "") -> str | None:
+    """The file type a link points to, from its path or the server's Content-Type."""
+    kind = DOCUMENT_TYPES.get(content_type.split(";")[0].strip().casefold())
+    if kind:
+        return kind
+    suffix = urlparse(url).path.rsplit(".", 1)[-1].casefold() if "." in urlparse(url).path else ""
+    return suffix if suffix in {"pdf", "docx", "xlsx", "csv"} else None
+
+
+def page_slice(text: str, offset: int, max_chars: int) -> dict[str, object]:
+    piece = text[offset : offset + max_chars]
+    result: dict[str, object] = {
+        "text": piece,
+        "total_chars": len(text),
+        "truncated": offset + max_chars < len(text),
+    }
+    if offset + max_chars < len(text):
+        result["next_offset"] = offset + max_chars
+    return result
+
+
+def collect_links(raw_links: list[dict], services: list[AllowedService]) -> list[dict]:
+    """Links a reader would see: absolute HTTP(S), de-duplicated, marked if they may be opened."""
+    seen: set[str] = set()
+    links: list[dict] = []
+    for item in raw_links:
+        href = str(item.get("href") or "").split("#", 1)[0]
+        if not href.startswith(("https://", "http://")) or href in seen or len(href) > 2048:
+            continue
+        seen.add(href)
+        text = " ".join(str(item.get("text") or "").split())[:120]
+        links.append({"text": text, "url": href, "allowed": authorize_url(href, services, "read")})
+        if len(links) >= MAX_LINKS:
+            break
+    return links
+
+
+async def _read_document(context, url: str, kind: str) -> str:
+    """Download a document through Chrome's own session (no cookie is read here)."""
+    import packages.file_reader as file_reader
+
+    response = await context.request.get(url, timeout=45000, max_redirects=0)
+    if not response.ok:
+        raise HTTPException(502, "Website trả lỗi khi tải file")
+    raw = await response.body()
+    if len(raw) > file_reader.MAX_BYTES:
+        raise HTTPException(413, "File vượt giới hạn 20 MB")
+    try:
+        return file_reader.extract(raw, f"document.{kind}").text
+    except file_reader.FileReadError as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
 def _allowed_services() -> list[AllowedService]:
@@ -171,17 +236,43 @@ async def browser_read(
                         await route.abort()
 
                 await page.route("**/*", route_guard)
-                await page.goto(payload.url, wait_until="domcontentloaded", timeout=30000)
+                kind = document_kind(payload.url)
+                if kind:
+                    text = await _read_document(context, payload.url, kind)
+                    return {
+                        "ok": True,
+                        "url": payload.url,
+                        "kind": kind,
+                        **page_slice(text, payload.offset, payload.max_chars),
+                    }
+                response = await page.goto(
+                    payload.url, wait_until="domcontentloaded", timeout=30000
+                )
                 if not authorize_url(page.url, services, "read"):
                     raise HTTPException(403, "Website đã chuyển hướng ra ngoài whitelist")
+                content_type = response.headers.get("content-type", "") if response else ""
+                kind = document_kind(page.url, content_type)
+                if kind and kind not in {"txt", "md"}:
+                    text = await _read_document(context, page.url, kind)
+                    return {
+                        "ok": True,
+                        "url": page.url,
+                        "kind": kind,
+                        **page_slice(text, payload.offset, payload.max_chars),
+                    }
                 title = await page.title()
                 text = await page.locator("body").inner_text(timeout=10000)
+                raw_links = await page.eval_on_selector_all(
+                    "a[href]",
+                    "els => els.slice(0, 400).map(a => ({href: a.href, text: a.innerText}))",
+                )
                 return {
                     "ok": True,
                     "url": page.url,
+                    "kind": "page",
                     "title": title[:300],
-                    "text": text[: payload.max_chars],
-                    "truncated": len(text) > payload.max_chars,
+                    **page_slice(text, payload.offset, payload.max_chars),
+                    "links": collect_links(raw_links or [], services),
                 }
             finally:
                 await page.close()

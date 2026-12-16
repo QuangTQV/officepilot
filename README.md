@@ -1,6 +1,117 @@
-# HR AI Agent
+<div align="center">
 
-HR AI Agent theo lộ trình trong đặc tả. Repository hiện có các luồng lõi cho HR/RBAC, Telegram/Discord, queue, tài liệu/Wiki, nghỉ phép qua Gmail, Desktop Agent, hợp đồng/in, import CSV, vận hành/sao lưu và MCP. Đây chưa phải trạng thái hoàn tất: nhiều tiêu chí DoD còn thiếu hoặc chưa được kiểm chứng; xem `memory.md` và `docs/ASSUMPTIONS.md` trước khi triển khai.
+# OfficePilot · HR AI Agent
+
+**Trợ lý nhân sự tiếng Việt chạy cục bộ trên máy HR.** Nhân viên hỏi đáp và gửi yêu cầu qua Telegram/Discord; HR theo dõi, duyệt và cấu hình trên Dashboard nội bộ. Dữ liệu nhân sự ở lại trong công ty, mọi thao tác quan trọng đều cần người xác nhận.
+
+![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-Core%20API-009688?logo=fastapi&logoColor=white)
+![PostgreSQL 16](https://img.shields.io/badge/PostgreSQL-16%20%2B%20pgvector-4169E1?logo=postgresql&logoColor=white)
+![React](https://img.shields.io/badge/React%20%2B%20Vite-Dashboard-61DAFB?logo=react&logoColor=black)
+![Telegram & Discord](https://img.shields.io/badge/Chat-Telegram%20%7C%20Discord-26A5E4?logo=telegram&logoColor=white)
+
+</div>
+
+![Tổng quan Dashboard](docs/images/dashboard-overview.png)
+
+> Ảnh chụp dùng dữ liệu giả lập; không có thông tin nhân sự thật.
+
+## Mục lục
+
+- [Tính năng chính](#tính-năng-chính)
+- [Giao diện](#giao-diện)
+- [Kiến trúc](#kiến-trúc)
+- [Nguyên tắc an toàn](#nguyên-tắc-an-toàn)
+- [Chạy local](#chạy-local)
+- [Hướng dẫn theo từng phần](#llm-gateway)
+- [Phát triển](#phát-triển)
+
+## Tính năng chính
+
+| Nhóm | Trợ lý làm được |
+| --- | --- |
+| **Hỏi đáp nhân sự** | Tra cứu số phép, hợp đồng, hồ sơ của chính người hỏi; trả lời theo quy chế, chính sách trong kho tri thức có trích dẫn nguồn. |
+| **Nghỉ phép** | Nhân viên xin nghỉ qua chat, bấm **Xác nhận** để gửi; Gmail watcher đọc email xin nghỉ. HR duyệt từng đơn hoặc duyệt hàng loạt, hệ thống kiểm tra số dư và trùng ngày. |
+| **Chuyển cho HR** | Việc trợ lý không tự giải quyết được được chuyển cho HR kèm tóm tắt và nội dung trò chuyện; câu trả lời của HR gửi về đúng chat của người hỏi. |
+| **File và link** | Đọc PDF, Word, Excel, CSV, ảnh gửi trong chat; phân tích bảng (lọc, nhóm, tổng, trung bình…); mở link trong whitelist, đọc tiếp các trang và file được liên kết. |
+| **Văn phòng** | Desktop Agent trên máy HR: đọc/sửa XLSX trên bản sao, gộp/xoay/trích PDF, OCR bản scan, tạo hợp đồng từ mẫu DOCX và xuất PDF, in có xác nhận. |
+| **Trình duyệt** | Điền và gửi biểu mẫu web nhiều bước sau khi người dùng xác nhận; dùng phiên Chrome đã đăng nhập mà không đọc cookie hay mật khẩu. |
+| **Chủ động nhắc việc** | Bản tin buổi sáng (hợp đồng sắp hết hạn, đơn chờ quá hạn) và báo cáo tuần cho lãnh đạo, theo đúng phạm vi quyền của từng người. |
+| **Quản trị** | Phân quyền theo vai trò và phạm vi phòng ban, chọn model AI cho từng tác vụ, MCP (mặc định tắt), giám sát dịch vụ, sao lưu mã hóa. |
+
+## Giao diện
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/dashboard-verification.png" alt="Duyệt nghỉ phép"><br><b>Duyệt nghỉ phép</b> · chọn nhiều đơn gửi qua chat để duyệt một lần.</td>
+    <td width="50%"><img src="docs/images/dashboard-handoffs.png" alt="Yêu cầu chuyển HR"><br><b>Yêu cầu chuyển HR</b> · câu hỏi trợ lý không tự giải quyết được.</td>
+  </tr>
+  <tr>
+    <td><img src="docs/images/dashboard-employees.png" alt="Hồ sơ nhân viên"><br><b>Hồ sơ nhân viên</b> · tìm kiếm, lọc theo phòng ban và trạng thái.</td>
+    <td><img src="docs/images/dashboard-permissions.png" alt="Vai trò và quyền"><br><b>Vai trò & quyền</b> · ma trận quyền có tìm kiếm, nhóm và phạm vi.</td>
+  </tr>
+  <tr>
+    <td><img src="docs/images/dashboard-admin.png" alt="Trung tâm quản trị"><br><b>Trung tâm quản trị</b> · AI, tự động hóa, MCP, vận hành, máy HR.</td>
+    <td><img src="docs/images/dashboard-login.png" alt="Đăng nhập"><br><b>Đăng nhập</b> · Dashboard chỉ chạy trên <code>127.0.0.1</code>.</td>
+  </tr>
+</table>
+
+### Trên điện thoại
+
+![Giao diện điện thoại](docs/images/dashboard-mobile.png)
+
+Trên màn hình nhỏ, menu chuyển thành thanh điều hướng ở cuối màn hình (có số việc đang chờ và nút đăng xuất), bảng hiển thị thành thẻ có nhãn từng cột, ô nhập đủ lớn để không bị phóng to khi chạm.
+
+## Kiến trúc
+
+```mermaid
+flowchart LR
+  subgraph Chat["Kênh chat (chỉ DM)"]
+    TG[Telegram bot]
+    DC[Discord bot]
+  end
+  GW[Gateway<br/>apps/telegram_gateway]
+  Q[(Hàng đợi job)]
+  W[Queue worker + Agent<br/>apps/agent_runtime]
+  LLM[LLM Gateway<br/>packages/llm_gateway]
+  CORE[Core API · FastAPI<br/>RBAC · audit · mã hóa]
+  DB[(PostgreSQL + pgvector)]
+  DASH[Dashboard HR<br/>React · 127.0.0.1]
+  DA[Desktop Agent<br/>file · Office · Chrome · máy in]
+  GM[Gmail watcher]
+
+  TG --> GW
+  DC --> GW
+  GW --> CORE
+  CORE --> Q --> W
+  W --> LLM
+  W --> CORE
+  CORE --> DB
+  DASH --> CORE
+  CORE --> DA
+  GM --> CORE
+```
+
+| Thư mục | Vai trò |
+| --- | --- |
+| `apps/core` | FastAPI, nghiệp vụ HR, RBAC, audit, migrations Alembic |
+| `apps/telegram_gateway` | Bot Telegram/Discord, liên kết tài khoản, nút xác nhận |
+| `apps/agent_runtime` | Vòng lặp agent, Tool Registry, ToolRunner |
+| `apps/workers` | Queue worker, Gmail watcher, nhắc việc, sao lưu |
+| `apps/desktop_agent` | Dịch vụ duy nhất được thao tác file, Office, Chrome, máy in |
+| `apps/dashboard` | Dashboard HR (React + Vite + TypeScript) |
+| `packages/llm_gateway` | Provider/model độc lập; SDK chỉ nằm trong `providers/` |
+| `packages/file_reader` | Trích văn bản và truy vấn bảng an toàn (không chạy code) |
+
+## Nguyên tắc an toàn
+
+- **AI không tự duyệt.** Đơn nghỉ, tài liệu có hiệu lực, hợp đồng, in ấn, gửi biểu mẫu và email đều cần người có quyền xác nhận; sau xác nhận chỉ chạy đúng payload đã lưu (kiểm tra hash).
+- **Least privilege ở tầng code.** Mọi tool call dùng quyền của chính người gửi; phạm vi được áp khi truy vấn, không dựa vào prompt.
+- **Audit chỉ ghi thêm,** không lưu nội dung nhạy cảm.
+- **Dữ liệu ở lại máy HR.** Trường nhạy cảm và token được mã hóa; dữ liệu nhạy cảm chỉ gửi tới model local trừ khi Superadmin chủ động cho phép.
+- **Nội dung bên ngoài là dữ liệu, không phải lệnh** (email, file, web, OCR, MCP).
+
+Trạng thái hiện tại: các luồng lõi đã có và được kiểm thử tự động, nhưng nhiều phần chưa thử với dịch vụ thật (Windows/máy in, Gmail OAuth, bot thật). Xem [`memory.md`](memory.md) và [`docs/ASSUMPTIONS.md`](docs/ASSUMPTIONS.md) trước khi triển khai.
 
 ## Yêu cầu
 
@@ -41,7 +152,7 @@ npm install
 npm run dev
 ```
 
-Mở `http://127.0.0.1:5173`. API chỉ nên bind `127.0.0.1`; không mở Dashboard ra mạng công cộng.
+Mở `http://127.0.0.1:5173` (Vite tự chuyển sang cổng khác nếu 5173 đang bận). API chỉ nên bind `127.0.0.1`; không mở Dashboard ra mạng công cộng.
 
 - `GET http://127.0.0.1:8000/health`: tiến trình API.
 - `GET http://127.0.0.1:8000/ready`: API và PostgreSQL.
@@ -75,7 +186,10 @@ Superadmin tạo mã riêng cho từng nền tảng trong tab Kênh chat của h
 pytest -q
 ruff check .
 python scripts/check_provider_boundaries.py
+alembic upgrade head --sql
 ```
+
+Ảnh trong README nằm ở `docs/images/` và được chụp từ một database thử nghiệm chứa dữ liệu giả lập.
 
 Không commit `.env`, token, khóa mã hóa hoặc dữ liệu nhân sự. Xem [docs/ASSUMPTIONS.md](docs/ASSUMPTIONS.md) để biết phạm vi hiện tại.
 
@@ -116,6 +230,14 @@ HR có quyền `hr.handoff.manage` (mặc định: Superadmin, HR; tôn trọng 
 Lịch sử hội thoại của agent được lưu mã hóa trong bảng `agent_sessions` (tối đa 20 tin/16.000 ký tự, hết hạn sau `AGENT_SESSION_TTL_MINUTES`, mặc định 30 phút) nên không mất khi worker khởi động lại. Ảnh không được lưu. Nếu thiếu `FIELD_ENCRYPTION_KEY` hợp lệ, worker chỉ giữ lịch sử trong RAM như trước.
 
 Sau khi cập nhật: chạy `alembic upgrade head` (migration `0025`) và `python scripts/seed_rbac.py` để thêm hai quyền mới.
+
+## Gửi file và link cho trợ lý
+
+- **File trong chat:** gửi PDF, DOCX, XLSX, CSV, TXT, MD hoặc ảnh **kèm chú thích yêu cầu** (ví dụ "tổng lương theo phòng ban", "tóm tắt hợp đồng này"). Gateway chuyển file cho Core (`POST /chat-files`); Core trích văn bản, lưu file và văn bản mã hóa trong `chat_files` (migration `0029`) trong `CHAT_FILE_TTL_HOURS` (mặc định 24 giờ), rồi tạo job kèm file. Chỉ job của chính người gửi đọc lại được file. Gửi file **không** kèm chú thích vẫn đưa vào kho tri thức như trước (UC-11); nếu người gửi không có quyền tải tài liệu, trợ lý đọc và tóm tắt file. Ảnh chỉ được gửi tới model chạy local.
+- **Tool `read_chat_file`:** đọc tiếp file dài theo `offset`, hoặc xem ảnh. **Tool `analyze_table`:** phân tích Excel/CSV bằng các phép cố định (lọc, nhóm, đếm, tổng, trung bình, min/max, sắp xếp), tính trên toàn bộ dữ liệu; không có tool chạy code tùy ý (nguyên tắc 12).
+- **Link:** `browser_read` mở link trong whitelist, trả nội dung theo phần (`next_offset`), danh sách link trên trang (`allowed` cho biết có mở tiếp được không) và đọc được file PDF/DOCX/XLSX/CSV mà link trỏ tới (tải qua phiên Chrome, không đọc cookie). Quyền `desktop.web.operate` và whitelist vẫn áp dụng như trước.
+- **Ảnh:** lượt có ảnh dùng profile `vision`. Mặc định chỉ gửi tới model local; Superadmin có thể bật "Cho phép gửi ảnh tới model API" trong AI & nhà cung cấp → Đọc ảnh (ảnh và nội dung cuộc trò chuyện đi kèm sẽ tới nhà cung cấp đó).
+- Quyền mới `chat.files.read` (mọi vai trò) cần chạy `python scripts/seed_rbac.py`.
 
 ## Import, hợp đồng, vận hành và MCP
 

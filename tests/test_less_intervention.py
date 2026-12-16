@@ -43,6 +43,18 @@ def test_worker_only_offers_buttons_for_codes_from_confirming_tools():
     assert queue_worker.confirmation_code_from("get_employee", {"code": "ABCD2345"}) is None
     assert queue_worker.confirmation_code_from("browser_operate", {"code": "bad"}) is None
     assert queue_worker.confirmation_code_from("browser_operate", "text") is None
+    # Leave and handoff drafts give the command; the buttons must still appear.
+    for tool in ("submit_leave_request", "request_hr_handoff"):
+        assert (
+            queue_worker.confirmation_code_from(tool, {"confirm_command": "/confirm U2FX2SCQ"})
+            == "U2FX2SCQ"
+        )
+    assert (
+        queue_worker.confirmation_code_from(
+            "get_employee", {"confirm_command": "/confirm U2FX2SCQ"}
+        )
+        is None
+    )
 
 
 def test_buttons_are_attached_only_for_a_code_the_reply_shows():

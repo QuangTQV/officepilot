@@ -5,6 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from apps.core.app.api.auth import router as auth_router
+from apps.core.app.api.chat_files import router as chat_files_router
 from apps.core.app.api.confirmations import router as confirmations_router
 from apps.core.app.api.contracts import router as contracts_router
 from apps.core.app.api.departments import router as departments_router
@@ -59,6 +60,7 @@ app.add_middleware(
 )
 
 app.include_router(auth_router, prefix="/api/v1")
+app.include_router(chat_files_router, prefix="/api/v1")
 app.include_router(contracts_router, prefix="/api/v1")
 app.include_router(departments_router, prefix="/api/v1")
 app.include_router(desktop_router, prefix="/api/v1")

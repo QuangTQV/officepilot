@@ -2,6 +2,8 @@ import { FormEvent, useCallback, useEffect, useState } from "react";
 import { HandoffsPanel } from "./HandoffsPanel";
 import { EmailReplyPanel } from "./EmailReplyPanel";
 import { OcrSettingsPanel } from "./OcrSettingsPanel";
+import { Icon, type IconName } from "./Icons";
+import { OverviewPanel, type WorkCounts } from "./OverviewPanel";
 
 type CurrentUser = { id: string; username: string; role: string | null; csrf_token: string; permissions?: Record<string, string> };
 type Employee = {
@@ -125,7 +127,9 @@ export default function App() {
   const [csrf, setCsrf] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [tab, setTab] = useState("employees");
+  const [tab, setTab] = useState("overview");
+  const [permissionQuery, setPermissionQuery] = useState("");
+  const [workCounts, setWorkCounts] = useState<WorkCounts>({ verification: null, handoffs: null });
   const [busy, setBusy] = useState(false);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -235,6 +239,7 @@ export default function App() {
   const [llmTestResult, setLLMTestResult] = useState<{ healthy: boolean; detail?: string; model?: string } | null>(null);
   const [agentPrompt, setAgentPrompt] = useState("");
   const [agentPromptSource, setAgentPromptSource] = useState("built_in");
+  const [imagesAllowCloud, setImagesAllowCloud] = useState(false);
   const [gmailConfig, setGmailConfig] = useState<GmailWatcherConfig>({ query: "label:HR-AI is:unread", mailbox: "me", poll_seconds: 120, backend: "api", browser_account: "", send_enabled: false, source: "environment" });
   const [leaveCalendar, setLeaveCalendar] = useState<LeaveCalendar>({ working_days: [0,1,2,3,4], holidays: [], source: "environment" });
   const [embeddingProfile, setEmbeddingProfile] = useState<EmbeddingProfile | null>(null);
@@ -292,6 +297,24 @@ export default function App() {
 
   // Interface hint only: the API still authorizes every request.
   const can = useCallback((code: string) => Boolean(user?.permissions?.[code]), [user?.permissions]);
+
+  const refreshWorkCounts = useCallback(() => {
+    if (!user) return;
+    if (user.permissions?.["leave.verify.resolve"]) api<unknown[]>("/verification-items").then((items) => setWorkCounts((current) => ({ ...current, verification: items.length }))).catch(() => undefined);
+    if (user.permissions?.["hr.handoff.manage"]) api<unknown[]>("/hr-handoffs?state=active").then((items) => setWorkCounts((current) => ({ ...current, handoffs: items.length }))).catch(() => undefined);
+  }, [api, user]);
+
+  useEffect(() => {
+    refreshWorkCounts();
+    const timer = window.setInterval(refreshWorkCounts, 60_000);
+    return () => window.clearInterval(timer);
+  }, [refreshWorkCounts, tab]);
+
+  useEffect(() => {
+    if (!notice || error) return;
+    const timer = window.setTimeout(() => setNotice(""), 5000);
+    return () => window.clearTimeout(timer);
+  }, [notice, error]);
 
   useEffect(() => { setError(""); setNotice(""); }, [tab]);
 
@@ -442,6 +465,7 @@ export default function App() {
     Promise.all([api<LLMProfile[]>("/llm-config/profiles"), api<{content:string;source:string}>("/llm-config/agent-prompt"), api<EmbeddingProfile>("/llm-config/embedding")])
       .then(([profiles, prompt, embedding]) => { setLlmProfiles(profiles); setSelectedLLMProfile((current) => profiles.some((profile) => profile.name === current) ? current : profiles[0]?.name ?? ""); setAgentPrompt(prompt.content); setAgentPromptSource(prompt.source); setEmbeddingProfile(embedding); })
       .catch((cause: unknown) => setError(message(cause)));
+    api<{ images_allow_cloud: boolean }>("/llm-config/vision-policy").then((policy) => setImagesAllowCloud(policy.images_allow_cloud)).catch((cause: unknown) => setError(message(cause)));
   }, [api, tab, user]);
 
   useEffect(() => {
@@ -1087,6 +1111,15 @@ export default function App() {
     finally { setTestingLLMProfile(false); }
   }
 
+  async function saveVisionPolicy(allow: boolean) {
+    if (allow && !window.confirm("Cho phép gửi ảnh tới model API? Ảnh và nội dung cuộc trò chuyện đi kèm (có thể có dữ liệu nhân sự) sẽ được gửi tới nhà cung cấp của profile vision.")) return;
+    try {
+      const saved = await api<{ images_allow_cloud: boolean }>("/llm-config/vision-policy", { method: "PUT", body: JSON.stringify({ images_allow_cloud: allow }) });
+      setImagesAllowCloud(saved.images_allow_cloud);
+      setNotice(saved.images_allow_cloud ? "Đã cho phép gửi ảnh tới model API." : "Ảnh chỉ được xử lý bằng model local.");
+    } catch (cause) { setError(message(cause)); }
+  }
+
   async function saveAgentPrompt(event: FormEvent) {
     event.preventDefault();
     if (!window.confirm("Lưu system prompt mới? Prompt áp dụng cho các job mới; hãy giữ nguyên các quy tắc an toàn và phân quyền.")) return;
@@ -1353,6 +1386,11 @@ export default function App() {
     } catch (cause) { setError(message(cause)); }
   }
 
+  useEffect(() => {
+    // On phones the navigation is a horizontally scrolling bar: keep the open tab visible.
+    document.querySelector(".sidebar .nav.active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [tab, user]);
+
   if (!user) return <main className="login-screen"><form className="login-card" onSubmit={login}>
     <div className="brand-mark">HR</div><p className="eyebrow">LOCAL HR SYSTEM</p><h1>Đăng nhập</h1>
     <p className="muted">Bảng điều khiển nhân sự nội bộ</p>
@@ -1363,38 +1401,53 @@ export default function App() {
   </form></main>;
 
   const canWriteEmployees = user.role === "superadmin" || user.role === "hr";
+  type NavItem = { tab: string; label: string; icon: IconName; show: boolean; active?: boolean; badge?: number | null };
+  const navGroups: { label: string; items: NavItem[] }[] = [
+    { label: "", items: ([{ tab: "overview", label: "Tổng quan", icon: "home", show: true }] as NavItem[]) },
+    { label: "CÔNG VIỆC", items: ([
+      { tab: "verification", label: "Duyệt nghỉ phép", icon: "inbox" as IconName, show: can("leave.verify.resolve"), badge: workCounts.verification },
+      { tab: "handoffs", label: "Yêu cầu chuyển HR", icon: "handoff" as IconName, show: can("hr.handoff.manage"), badge: workCounts.handoffs },
+      { tab: "documents", label: "Duyệt tài liệu", icon: "document" as IconName, show: can("docs.conflict.decide") },
+      { tab: "contracts", label: "Hợp đồng", icon: "contract" as IconName, show: can("hr.contract.read") || can("contract.create") },
+    ] as NavItem[]) },
+    { label: "NHÂN SỰ", items: ([
+      { tab: "employees", label: "Nhân viên", icon: "users" as IconName, show: true },
+      { tab: "departments", label: "Phòng ban", icon: "building" as IconName, show: true },
+      { tab: "imports", label: "Import hồ sơ", icon: "upload" as IconName, show: can("sheets.import") },
+      { tab: "desktop", label: "Tài liệu máy HR", icon: "folder" as IconName, show: ["superadmin", "hr", "ceo"].includes(user.role ?? "") },
+    ] as NavItem[]) },
+    { label: "HỆ THỐNG", items: ([
+      { tab: "access", label: "Vai trò & quyền", icon: "shield" as IconName, show: can("rbac.manage") },
+      { tab: "admin", label: "Trung tâm quản trị", icon: "settings" as IconName, show: user.role === "superadmin", active: ["admin", "tool_config", "llm_config", "workflow_config", "mcp", "operations"].includes(tab) },
+    ] as NavItem[]) },
+  ].map((group) => ({ ...group, items: group.items.filter((item) => item.show).map((item) => ({ ...item, active: item.active ?? tab === item.tab })) }));
+  const currentGroup = navGroups.find((group) => group.items.some((item) => item.active))?.label || "TỔNG QUAN";
   const employeePageCount = Math.max(1, Math.ceil(employeeTotal / 20));
 
   return <div className="shell">
     <aside className="sidebar">
       <div className="brand"><div className="brand-mark">HR</div><div><strong>OfficePilot</strong><small>HR AI Agent</small></div></div>
-      <p className="nav-label">QUẢN LÝ</p>
-      <button className={tab === "employees" ? "nav active" : "nav"} onClick={() => setTab("employees")}><span className="nav-icon" aria-hidden="true">◫</span><span className="nav-text">Nhân viên</span></button>
-      {can("rbac.manage") && <button className={tab === "access" ? "nav active" : "nav"} onClick={() => setTab("access")}><span className="nav-icon" aria-hidden="true">⌘</span><span className="nav-text">Vai trò & quyền</span></button>}
-      <button className={tab === "departments" ? "nav active" : "nav"} onClick={() => setTab("departments")}><span className="nav-icon" aria-hidden="true">▦</span><span className="nav-text">Phòng ban</span></button>
-      {can("sheets.import") && <button className={tab === "imports" ? "nav active" : "nav"} onClick={() => setTab("imports")}><span className="nav-icon" aria-hidden="true">⇧</span><span className="nav-text">Import hồ sơ</span></button>}
-      {user.role === "superadmin" && <button className={tab === "admin" || tab === "tool_config" || tab === "llm_config" || tab === "workflow_config" ? "nav active" : "nav"} onClick={() => setTab("admin")}><span className="nav-icon" aria-hidden="true">⚙</span><span className="nav-text">Trung tâm quản trị</span></button>}
-      {(can("hr.contract.read") || can("contract.create")) && <button className={tab === "contracts" ? "nav active" : "nav"} onClick={() => setTab("contracts")}><span className="nav-icon" aria-hidden="true">▧</span><span className="nav-text">Hợp đồng</span></button>}
-      {["superadmin", "hr", "ceo"].includes(user.role ?? "") && <button className={tab === "desktop" ? "nav active" : "nav"} onClick={() => setTab("desktop")}><span className="nav-icon" aria-hidden="true">▣</span><span className="nav-text">Tài liệu máy HR</span></button>}
-      {can("docs.conflict.decide") && <button className={tab === "documents" ? "nav active" : "nav"} onClick={() => setTab("documents")}><span className="nav-icon" aria-hidden="true">▤</span><span className="nav-text">Duyệt tài liệu</span></button>}
-      {can("hr.handoff.manage") && <button className={tab === "handoffs" ? "nav active" : "nav"} onClick={() => setTab("handoffs")}><span className="nav-icon" aria-hidden="true">☏</span><span className="nav-text">Yêu cầu chuyển HR</span></button>}
-      {can("leave.verify.resolve") && <button className={tab === "verification" ? "nav active" : "nav"} onClick={() => setTab("verification")}><span className="nav-icon" aria-hidden="true">✉</span><span className="nav-text">Xác minh nghỉ phép</span></button>}
-      <div className="sidebar-foot"><span className="avatar">{user.username.slice(0, 1).toUpperCase()}</span><div className="user-meta"><strong>{user.username}</strong><small>{user.role ?? "Quản trị"}</small></div><button className="icon-button" title="Đăng xuất" onClick={logout}>↗</button></div>
+      {navGroups.map((group) => group.items.length ? <div className="nav-group" key={group.label}>
+        <p className="nav-label">{group.label}</p>
+        {group.items.map((item) => <button key={item.tab} title={item.label} className={item.active ? "nav active" : "nav"} onClick={() => setTab(item.tab)}><span className="nav-icon"><Icon name={item.icon} /></span><span className="nav-text">{item.label}</span>{item.badge ? <span className="nav-badge" aria-label={`${item.badge} việc đang chờ`}>{item.badge > 99 ? "99+" : item.badge}</span> : null}</button>)}
+      </div> : null)}
+      <div className="sidebar-foot"><span className="avatar">{user.username.slice(0, 1).toUpperCase()}</span><div className="user-meta"><strong>{user.username}</strong><small>{ROLE_LABELS[user.role ?? ""] ?? user.role ?? "Quản trị"}</small></div><button className="icon-button" title="Đăng xuất" aria-label="Đăng xuất" onClick={logout}><Icon name="logout" size={17} /></button></div>
     </aside>
     <main className="main">
-      <header className="topbar"><div><p className="eyebrow">HR CORE / LOCAL DASHBOARD</p><h1>{tab === "admin" ? "Trung tâm quản trị" : tab === "employees" ? "Hồ sơ nhân viên" : tab === "access" ? "Vai trò & quyền" : tab === "documents" ? "Duyệt tài liệu" : tab === "verification" ? "Xác minh nghỉ phép" : tab === "handoffs" ? "Yêu cầu chuyển HR" : tab === "desktop" ? "Tài liệu máy HR" : tab === "imports" ? "Import hồ sơ" : tab === "operations" ? "Vận hành hệ thống" : tab === "llm_config" ? "AI & nhà cung cấp" : tab === "tool_config" ? "Tự động hóa & tài liệu tool" : tab === "workflow_config" ? "Quy trình nghiệp vụ" : tab === "mcp" ? "Tích hợp MCP" : tab === "contracts" ? "Hợp đồng" : "Phòng ban"}</h1></div><div className="topbar-right"><span className="local-pill"><i /> Chạy cục bộ</span><span className="today">{new Intl.DateTimeFormat("vi-VN", { dateStyle: "medium" }).format(new Date())}</span></div></header>
-      {(error || notice) && <div className={error ? "flash error" : "flash success"}>{error || notice}<button onClick={() => { setError(""); setNotice(""); }}>×</button></div>}
+      <header className="topbar"><div><p className="eyebrow">{currentGroup}</p><h1>{tab === "overview" ? "Tổng quan" : tab === "admin" ? "Trung tâm quản trị" : tab === "employees" ? "Hồ sơ nhân viên" : tab === "access" ? "Vai trò & quyền" : tab === "documents" ? "Duyệt tài liệu" : tab === "verification" ? "Xác minh nghỉ phép" : tab === "handoffs" ? "Yêu cầu chuyển HR" : tab === "desktop" ? "Tài liệu máy HR" : tab === "imports" ? "Import hồ sơ" : tab === "operations" ? "Vận hành hệ thống" : tab === "llm_config" ? "AI & nhà cung cấp" : tab === "tool_config" ? "Tự động hóa & tài liệu tool" : tab === "workflow_config" ? "Quy trình nghiệp vụ" : tab === "mcp" ? "Tích hợp MCP" : tab === "contracts" ? "Hợp đồng" : "Phòng ban"}</h1></div><div className="topbar-right"><span className="local-pill"><i /> Chạy cục bộ</span><span className="today">{new Intl.DateTimeFormat("vi-VN", { dateStyle: "medium" }).format(new Date())}</span></div></header>
+      {(error || notice) && <div role={error ? "alert" : "status"} className={error ? "flash error" : "flash success"}><span className="flash-icon">{error ? "!" : <Icon name="check" size={14} />}</span><span className="flash-text">{error || notice}</span><button aria-label="Đóng thông báo" onClick={() => { setError(""); setNotice(""); }}>×</button></div>}
+      {tab === "overview" && <OverviewPanel api={api} username={user.username} can={can} counts={workCounts} onOpen={setTab} />}
       {tab === "admin" && <>
         <section className="admin-welcome"><div><p className="eyebrow">SUPERADMIN</p><h2>Quản lý cấu hình và kết nối</h2><p className="muted">Các khu vực được nhóm theo mục đích; trang này tóm tắt trạng thái để admin biết nơi cần cấu hình hoặc xử lý tiếp.</p></div></section>
         <section className="admin-grid">
-          <button className="admin-card" onClick={() => setTab("access")}><span className="admin-card-icon">♙</span><strong>Tài khoản & quyền</strong><p>Tạo tài khoản Dashboard, gán vai trò, phạm vi và ma trận quyền.</p><span className="admin-card-link">Mở quản lý quyền →</span></button>
-          <button className="admin-card" onClick={() => setTab("llm_config")}><span className="admin-card-icon">✦</span><strong>AI & nhà cung cấp</strong><p>Chọn provider và model theo từng profile, chỉnh endpoint, giới hạn và chính sách dữ liệu.</p><small>{llmProfiles.length ? `${llmProfiles.length} profile chat · ${llmProfiles.filter((profile) => profile.data_policy === "local_only").length} profile local-only` : "Đang tải trạng thái profile…"}</small><span className="admin-card-link">Cấu hình provider & profile →</span></button>
-          <button className="admin-card" onClick={() => setTab("tool_config")}><span className="admin-card-icon">⚙</span><strong>Tự động hóa & tri thức tool</strong><p>Cấu hình tự duyệt nghỉ phép theo điều kiện; gắn tài liệu tham chiếu cho từng tool.</p><small>{adminOverview ? `${adminOverview.toolCount} tool · ${adminOverview.referenceCount} tài liệu · Tự duyệt nghỉ ${adminOverview.leaveAutomationEnabled ? "đang bật" : "đang tắt"}` : "Đang tải trạng thái cấu hình…"}</small><span className="admin-card-link">Mở tự động hóa & tài liệu →</span></button>
-          <button className="admin-card" onClick={() => setTab("workflow_config")}><span className="admin-card-icon">⇢</span><strong>Quy trình nghiệp vụ</strong><p>Ghép yêu cầu thường gặp với các tool tra cứu có sẵn, dữ liệu bắt buộc và quy tắc HR đã duyệt.</p><small>{workflows.filter((item) => item.enabled).length} workflow đang bật</small><span className="admin-card-link">Cấu hình quy trình →</span></button>
-          <button className="admin-card" onClick={() => setTab("mcp")}><span className="admin-card-icon">⌘</span><strong>Tích hợp MCP</strong><p>Khai báo server, khám phá tool và duyệt riêng từng tool trước khi bật.</p><small>{adminOverview ? `${adminOverview.mcpEnabledCount}/${adminOverview.mcpServerCount} server đang bật` : "Đang tải trạng thái kết nối…"}</small><span className="admin-card-link">Mở cấu hình MCP →</span></button>
-          <button className="admin-card" onClick={() => setTab("operations")}><span className="admin-card-icon">◷</span><strong>Vận hành, máy HR & sao lưu</strong><p>Theo dõi dịch vụ, sửa thư mục sandbox, xem sự cố và lịch sử sao lưu.</p><small>{adminOverview ? `${adminOverview.componentCount} thành phần · ${adminOverview.unavailableCount} không khả dụng` : "Đang tải tình trạng dịch vụ…"}</small><span className="admin-card-link">Mở vận hành hệ thống →</span></button>
-          <button className="admin-card" onClick={() => setTab("desktop")}><span className="admin-card-icon">▣</span><strong>Tài liệu & công cụ máy HR</strong><p>Thực hiện thao tác Office/PDF trên máy HR trong giới hạn thư mục sandbox.</p><span className="admin-card-link">Mở công cụ máy HR →</span></button>
-          <button className="admin-card" onClick={() => setTab("contracts")}><span className="admin-card-icon">▧</span><strong>Mẫu hợp đồng & in</strong><p>Quản lý mẫu DOCX, tạo bản nháp có xác nhận và theo dõi hợp đồng.</p><span className="admin-card-link">Mở quản lý hợp đồng →</span></button>
+          <button className="admin-card" onClick={() => setTab("access")}><span className="admin-card-icon"><Icon name="shield" size={20} /></span><strong>Tài khoản & quyền</strong><p>Tạo tài khoản Dashboard, gán vai trò, phạm vi và ma trận quyền.</p><span className="admin-card-link">Mở quản lý quyền →</span></button>
+          <button className="admin-card" onClick={() => setTab("llm_config")}><span className="admin-card-icon"><Icon name="sparkle" size={20} /></span><strong>AI & nhà cung cấp</strong><p>Chọn provider và model theo từng profile, chỉnh endpoint, giới hạn và chính sách dữ liệu.</p><small>{llmProfiles.length ? `${llmProfiles.length} profile chat · ${llmProfiles.filter((profile) => profile.data_policy === "local_only").length} profile local-only` : "Đang tải trạng thái profile…"}</small><span className="admin-card-link">Cấu hình provider & profile →</span></button>
+          <button className="admin-card" onClick={() => setTab("tool_config")}><span className="admin-card-icon"><Icon name="settings" size={20} /></span><strong>Tự động hóa & tri thức tool</strong><p>Cấu hình tự duyệt nghỉ phép theo điều kiện; gắn tài liệu tham chiếu cho từng tool.</p><small>{adminOverview ? `${adminOverview.toolCount} tool · ${adminOverview.referenceCount} tài liệu · Tự duyệt nghỉ ${adminOverview.leaveAutomationEnabled ? "đang bật" : "đang tắt"}` : "Đang tải trạng thái cấu hình…"}</small><span className="admin-card-link">Mở tự động hóa & tài liệu →</span></button>
+          <button className="admin-card" onClick={() => setTab("workflow_config")}><span className="admin-card-icon"><Icon name="flow" size={20} /></span><strong>Quy trình nghiệp vụ</strong><p>Ghép yêu cầu thường gặp với các tool tra cứu có sẵn, dữ liệu bắt buộc và quy tắc HR đã duyệt.</p><small>{workflows.filter((item) => item.enabled).length} workflow đang bật</small><span className="admin-card-link">Cấu hình quy trình →</span></button>
+          <button className="admin-card" onClick={() => setTab("mcp")}><span className="admin-card-icon"><Icon name="plug" size={20} /></span><strong>Tích hợp MCP</strong><p>Khai báo server, khám phá tool và duyệt riêng từng tool trước khi bật.</p><small>{adminOverview ? `${adminOverview.mcpEnabledCount}/${adminOverview.mcpServerCount} server đang bật` : "Đang tải trạng thái kết nối…"}</small><span className="admin-card-link">Mở cấu hình MCP →</span></button>
+          <button className="admin-card" onClick={() => setTab("operations")}><span className="admin-card-icon"><Icon name="pulse" size={20} /></span><strong>Vận hành, máy HR & sao lưu</strong><p>Theo dõi dịch vụ, sửa thư mục sandbox, xem sự cố và lịch sử sao lưu.</p><small>{adminOverview ? `${adminOverview.componentCount} thành phần · ${adminOverview.unavailableCount} không khả dụng` : "Đang tải tình trạng dịch vụ…"}</small><span className="admin-card-link">Mở vận hành hệ thống →</span></button>
+          <button className="admin-card" onClick={() => setTab("desktop")}><span className="admin-card-icon"><Icon name="folder" size={20} /></span><strong>Tài liệu & công cụ máy HR</strong><p>Thực hiện thao tác Office/PDF trên máy HR trong giới hạn thư mục sandbox.</p><span className="admin-card-link">Mở công cụ máy HR →</span></button>
+          <button className="admin-card" onClick={() => setTab("contracts")}><span className="admin-card-icon"><Icon name="printer" size={20} /></span><strong>Mẫu hợp đồng & in</strong><p>Quản lý mẫu DOCX, tạo bản nháp có xác nhận và theo dõi hợp đồng.</p><span className="admin-card-link">Mở quản lý hợp đồng →</span></button>
         </section>
         <p className="admin-footnote">API key, OAuth token và khóa mã hóa không hiển thị tại đây. Bí mật tiếp tục được quản lý ngoài Dashboard.</p>
       </>}
@@ -1438,10 +1491,18 @@ export default function App() {
         </div>
         <div className="panel"><div className="panel-head"><div><h2>Ma trận quyền</h2><p className="muted">Vai trò được cấu hình độc lập</p></div><div className="button-row"><button className="secondary" onClick={restoreRoleDefaults}>Mặc định</button><button className="primary" onClick={saveRolePermissions}>Lưu quyền</button></div></div>
           <select className="role-select" value={selectedRole} onChange={(e) => setSelectedRole(e.target.value)}>{roles.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}</select>
-          <div className="permission-list">{permissions.map((permission) => {
-            const grant = grants.find((item) => item.permission_code === permission.code);
-            const scopes = permission.scope_type.includes("/") ? permission.scope_type.split("/") : [permission.scope_type];
-            return <div className="permission-row" key={permission.code}><label className="permission-check"><input type="checkbox" checked={Boolean(grant)} onChange={(e) => toggleGrant(permission, e.target.checked)} /><span><strong>{permission.code}</strong><small>{permission.description}</small></span></label><span className={`risk ${permission.risk_level}`}>{permission.risk_level}</span>{grant && scopes.length > 1 && <select value={grant.scope} onChange={(e) => setGrantScope(permission.code, e.target.value)}>{scopes.map((scope) => <option key={scope}>{scope}</option>)}</select>}</div>;
+          <label className="permission-search"><Icon name="search" size={16} /><input placeholder="Tìm quyền theo tên hoặc mã…" value={permissionQuery} onChange={(e) => setPermissionQuery(e.target.value)} /></label>
+          <p className="muted permission-summary">{grants.length}/{permissions.length} quyền đang được cấp cho vai trò này.</p>
+          <div className="permission-list">{PERMISSION_GROUPS.map((group) => {
+            const query = permissionQuery.trim().toLowerCase();
+            const items = permissions.filter((permission) => permissionGroup(permission.code) === group.key && (!query || permission.code.toLowerCase().includes(query) || permission.description.toLowerCase().includes(query)));
+            if (!items.length) return null;
+            const granted = items.filter((permission) => grants.some((item) => item.permission_code === permission.code)).length;
+            return <div className="permission-group" key={group.key}><div className="permission-group-head"><strong>{group.label}</strong><small>{granted}/{items.length} đã cấp</small></div>{items.map((permission) => {
+              const grant = grants.find((item) => item.permission_code === permission.code);
+              const scopes = permission.scope_type.includes("/") ? permission.scope_type.split("/") : [permission.scope_type];
+              return <div className="permission-row" key={permission.code}><label className="permission-check"><input type="checkbox" checked={Boolean(grant)} onChange={(e) => toggleGrant(permission, e.target.checked)} /><span><strong>{permission.description}</strong><small><code>{permission.code}</code></small></span></label><span className={`risk ${permission.risk_level}`}>{RISK_LABELS[permission.risk_level] ?? permission.risk_level}</span>{grant && scopes.length > 1 && <select aria-label="Phạm vi" value={grant.scope} onChange={(e) => setGrantScope(permission.code, e.target.value)}>{scopes.map((scope) => <option key={scope} value={scope}>{SCOPE_LABELS[scope] ?? scope}</option>)}</select>}</div>;
+            })}</div>;
           })}</div>
         </div>
         <div className="panel scope-panel"><div className="panel-head"><div><h2>Phạm vi phòng ban</h2><p className="muted">Chọn phòng ban người dùng được xem khi quyền có scope department.</p></div></div><select value={scopeUserId} onChange={(e) => selectScopeUser(e.target.value)}><option value="">Chọn tài khoản…</option>{users.map((item) => <option key={item.id} value={item.id}>{item.dashboard_username}</option>)}</select>{scopeUserId && <><div className="scope-department-list">{departments.map((department) => <label key={department.id}><input type="checkbox" checked={scopeDepartmentIds.includes(department.id)} onChange={(e) => setScopeDepartmentIds((current) => e.target.checked ? [...current, department.id] : current.filter((id) => id !== department.id))} /><span><strong>{department.name}</strong><small>{department.id}</small></span></label>)}{!departments.length && <p className="empty">Chưa có phòng ban.</p>}</div><button className="primary" onClick={saveScopeDepartments}>Lưu phạm vi</button></>}</div>
@@ -1564,6 +1625,7 @@ export default function App() {
         </form>}
         {llmTestResult && <p className={llmTestResult.healthy ? "config-test success" : "config-test error"}>{llmTestResult.healthy ? `Kết nối thành công · ${llmTestResult.model ?? selectedLLMProfile}` : llmTestResult.detail ?? "Kết nối thất bại."}</p>}
         <div className="notice-box">Lưu profile trước khi bấm kiểm tra kết nối. API key Dashboard được mã hóa; để trống nếu muốn giữ nguyên. Profile <code>embedding</code> hiện do cấu hình BGE-M3 cục bộ quản lý riêng. Khi bật <code>local_only</code>, chỉ chọn endpoint nội bộ mà tổ chức kiểm soát.</div>
+        <section className="panel"><div className="panel-head"><div><h2>Đọc ảnh</h2><p className="muted">Lượt có ảnh (ảnh gửi trong chat, ảnh hướng dẫn website) dùng profile <code>vision</code>; chọn provider/model có khả năng xem ảnh ở danh sách profile phía trên.</p></div></div><label className="wide-field"><input type="checkbox" style={{ width: "auto" }} checked={imagesAllowCloud} onChange={(event) => void saveVisionPolicy(event.target.checked)} /> Cho phép gửi ảnh tới model API (đám mây)</label><p className="muted">{imagesAllowCloud ? "Đang bật: ảnh và nội dung cuộc trò chuyện đi kèm được gửi tới nhà cung cấp của profile vision, kể cả khi dữ liệu nhạy cảm mặc định chỉ xử lý local." : "Đang tắt: ảnh chỉ được gửi tới profile local_only; nếu chưa có model local xem được ảnh, trợ lý sẽ báo không đọc được."}</p></section>
         {embeddingProfile && <section className="panel"><div className="panel-head"><div><h2>Embedding & tìm kiếm ngữ nghĩa</h2><p className="muted">Đổi model hoặc dimensions có thể cần chạy scripts/rebuild_embeddings.py để đồng bộ vector cũ.</p></div></div><form className="form-grid" onSubmit={saveEmbeddingProfile}>
           <label>Provider<select value={embeddingProfile.provider} onChange={(event) => setEmbeddingProfile({ ...embeddingProfile, provider: event.target.value as EmbeddingProfile["provider"], data_policy: event.target.value === "azure_openai" ? "allow_cloud" : "local_only" })}><option value="sentence_transformers">Sentence Transformers (local)</option><option value="azure_openai">Azure OpenAI</option></select></label><label>Model<input value={embeddingProfile.model} onChange={(event) => setEmbeddingProfile({ ...embeddingProfile, model: event.target.value })} required /></label>
           {embeddingProfile.provider === "azure_openai" && <><label>Endpoint<input type="url" value={embeddingProfile.endpoint ?? ""} onChange={(event) => setEmbeddingProfile({ ...embeddingProfile, endpoint: event.target.value })} required /></label><label>Deployment<input value={embeddingProfile.deployment ?? ""} onChange={(event) => setEmbeddingProfile({ ...embeddingProfile, deployment: event.target.value })} required /></label><label>API key mới<input type="password" autoComplete="new-password" value={embeddingKey} onChange={(event) => setEmbeddingKey(event.target.value)} placeholder={embeddingProfile.api_key_configured ? "Đã cấu hình; để trống để giữ nguyên" : "Nhập API key"} /></label></>}
@@ -1609,7 +1671,7 @@ export default function App() {
       </section>}
       {tab === "handoffs" && <HandoffsPanel api={api} onError={setError} onNotice={setNotice} />}
       {tab === "verification" && <section className="panel">
-        <div className="panel-head"><div><h2>Email cần xác minh</h2><p className="muted">Email không đáp ứng điều kiện tự động sẽ chờ HR đối chiếu. HR xác nhận nội dung và dữ liệu nghỉ trước khi tạo đơn.</p></div></div>
+        <div className="panel-head"><div><h2>Đơn nghỉ cần xác minh</h2><p className="muted">Email và đơn gửi qua chat chưa đủ điều kiện tự động sẽ chờ HR đối chiếu. HR xác nhận nội dung và dữ liệu nghỉ trước khi tạo đơn.</p></div></div>
         {verificationItems.some((item) => item.source === "chat") && <div className="batch-bar"><span className="muted">Đơn qua chat đã có ngày cụ thể do chính nhân viên xác nhận. Chọn để duyệt nhiều đơn một lần; mỗi đơn vẫn được kiểm tra số dư và trùng ngày.</span><button disabled={!batchSelection.length || batchBusy} onClick={async () => {
           if (!window.confirm(`Duyệt ${batchSelection.length} đơn nghỉ qua chat đúng như nhân viên đã gửi?`)) return;
           setBatchBusy(true);
@@ -1626,7 +1688,7 @@ export default function App() {
           }
         }}>{batchBusy ? "Đang duyệt…" : `Duyệt ${batchSelection.length || ""} đơn chat đã chọn`}</button></div>}
         {verificationDetail && <div className="history-panel"><div className="panel-head"><div><h3>{verificationDetail.subject}</h3><p className="muted">{verificationDetail.from_address} · {formatDate(verificationDetail.received_at)}</p></div><button className="secondary" onClick={() => setVerificationDetail(null)}>Đóng</button></div><pre className="document-preview">{verificationDetail.body_text}</pre>{verificationDetail.source !== "chat" && verificationDetail.proposed && <p className="muted">Các ô dưới đã điền sẵn theo mã nhân viên và ngày đọc được từ email. Hãy đối chiếu với nội dung email trước khi tạo đơn.</p>}{verificationDetail.source !== "chat" && can("email.send") && <EmailReplyPanel api={api} itemId={verificationDetail.id} onError={setError} onNotice={setNotice} />}<div className="form-grid"><label>Mã nhân viên<input value={verificationLeave.employee_code} onChange={(e) => setVerificationLeave({ ...verificationLeave, employee_code: e.target.value })} placeholder="VD: NV001" /></label><label>{verificationDetail.reason_code === "LEAVE_CHANGE_REQUIRES_HR" ? "Kỳ nghỉ mới – từ ngày" : "Từ ngày"}<input type="date" value={verificationLeave.start_date} onChange={(e) => setVerificationLeave({ ...verificationLeave, start_date: e.target.value })} /></label><label>{verificationDetail.reason_code === "LEAVE_CHANGE_REQUIRES_HR" ? "Kỳ nghỉ mới – đến ngày" : "Đến ngày"}<input type="date" value={verificationLeave.end_date} onChange={(e) => setVerificationLeave({ ...verificationLeave, end_date: e.target.value })} /></label><label>{verificationDetail.reason_code === "LEAVE_CHANGE_REQUIRES_HR" ? "Kỳ nghỉ mới – buổi bắt đầu" : "Buổi bắt đầu"}<select value={verificationLeave.start_session ?? "full"} onChange={(e) => setVerificationLeave({ ...verificationLeave, start_session: e.target.value })}><option value="full">Cả ngày</option><option value="am">Buổi sáng</option><option value="pm">Buổi chiều</option></select></label><label>{verificationDetail.reason_code === "LEAVE_CHANGE_REQUIRES_HR" ? "Kỳ nghỉ mới – buổi kết thúc" : "Buổi kết thúc"}<select value={verificationLeave.end_session ?? "full"} onChange={(e) => setVerificationLeave({ ...verificationLeave, end_session: e.target.value })}><option value="full">Cả ngày</option><option value="am">Buổi sáng</option><option value="pm">Buổi chiều</option></select></label>{verificationDetail.reason_code === "LEAVE_CHANGE_REQUIRES_HR" && <><label>Kỳ nghỉ cũ – từ ngày<input type="date" value={verificationLeave.previous_start_date} onChange={(e) => setVerificationLeave({ ...verificationLeave, previous_start_date: e.target.value })} /></label><label>Kỳ nghỉ cũ – đến ngày<input type="date" value={verificationLeave.previous_end_date} onChange={(e) => setVerificationLeave({ ...verificationLeave, previous_end_date: e.target.value })} /></label><label>Kỳ nghỉ cũ – buổi bắt đầu<select value={verificationLeave.previous_start_session ?? "full"} onChange={(e) => setVerificationLeave({ ...verificationLeave, previous_start_session: e.target.value })}><option value="full">Cả ngày</option><option value="am">Buổi sáng</option><option value="pm">Buổi chiều</option></select></label><label>Kỳ nghỉ cũ – buổi kết thúc<select value={verificationLeave.previous_end_session ?? "full"} onChange={(e) => setVerificationLeave({ ...verificationLeave, previous_end_session: e.target.value })}><option value="full">Cả ngày</option><option value="am">Buổi sáng</option><option value="pm">Buổi chiều</option></select></label></>}</div><p className="muted">{verificationDetail.reason_code === "LEAVE_CHANGE_REQUIRES_HR" ? "Đối chiếu đúng đơn cũ và ngày mới. Hệ thống kiểm tra đơn duy nhất, số dư và ngày trùng trước khi cập nhật." : verificationDetail.source === "chat" ? "Nhân viên tự gửi qua chat và đã xác nhận. Ngày được điền sẵn từ yêu cầu; hãy đối chiếu trước khi duyệt." : "Hãy đối chiếu nội dung email và các ngày trước khi xác nhận."}</p><div className="button-row">{!new Set(["LEAVE_CANCELLATION_REQUIRES_HR", "LEAVE_CHANGE_REQUIRES_HR"]).has(verificationDetail.reason_code) && <button className="primary" disabled={!verificationLeave.employee_code || !verificationLeave.start_date || !verificationLeave.end_date} onClick={() => { if (window.confirm("Xác nhận tạo đơn nghỉ đã duyệt và cập nhật số dư phép cho nhân viên này?")) void resolveVerification(verificationDetail.id, "resolved", true); }}>Xác minh & tạo đơn nghỉ</button>}{verificationDetail.reason_code === "LEAVE_CHANGE_REQUIRES_HR" && <button className="primary" disabled={!verificationLeave.employee_code || !verificationLeave.start_date || !verificationLeave.end_date || !verificationLeave.previous_start_date || !verificationLeave.previous_end_date} onClick={() => { if (window.confirm("Xác nhận thay thế đơn nghỉ cũ bằng kỳ nghỉ mới và cập nhật số dư?")) void resolveVerification(verificationDetail.id, "resolved", false, false, true); }}>Xác minh & đổi ngày</button>}{verificationDetail.reason_code === "LEAVE_CANCELLATION_REQUIRES_HR" && <button className="danger-link" disabled={!verificationLeave.employee_code || !verificationLeave.start_date || !verificationLeave.end_date} onClick={() => { if (window.confirm("Xác nhận hủy đơn nghỉ khớp chính xác và hoàn số dư phép?")) void resolveVerification(verificationDetail.id, "resolved", false, true); }}>Xác minh & hủy đơn nghỉ</button>}<button className="secondary" onClick={() => resolveVerification(verificationDetail.id, "resolved")}>Đã xác minh, không tạo đơn</button><button className="danger-link" onClick={() => { const reason = window.prompt(verificationDetail.source === "chat" ? "Lý do từ chối (sẽ gửi cho nhân viên):" : "Lý do đánh dấu email không hợp lệ:"); if (reason?.trim()) void resolveVerification(verificationDetail.id, "rejected", false, false, false, reason.trim()); }}>Không hợp lệ</button></div></div>}
-        <div className="table-wrap"><table><thead><tr><th aria-label="Chọn"></th><th>TIÊU ĐỀ</th><th>NGƯỜI GỬI</th><th>LÝ DO</th><th>NHẬN LÚC</th><th></th></tr></thead><tbody>{verificationItems.map((item) => <tr key={item.id}><td>{item.source === "chat" ? <input type="checkbox" aria-label={`Chọn ${item.subject}`} checked={batchSelection.includes(item.id)} onChange={(e) => setBatchSelection(e.target.checked ? [...batchSelection, item.id] : batchSelection.filter((id) => id !== item.id))} /> : null}</td><td>{item.subject}{item.source === "chat" && item.days != null ? <span className="muted"> · {item.days} ngày{item.remaining_days_at_submission != null ? `, còn ${item.remaining_days_at_submission} ngày khi gửi` : ""}</span> : null}</td><td>{item.from_address}</td><td>{item.reason_code.replaceAll("_", " ").toLowerCase()}</td><td>{formatDate(item.received_at)}</td><td><button onClick={() => api<VerificationDetail>(`/verification-items/${item.id}`).then((detail) => { setVerificationLeave({ employee_code: detail.proposed?.employee_code ?? "", start_date: detail.proposed?.start_date ?? "", end_date: detail.proposed?.end_date ?? "", start_session: detail.proposed?.start_session ?? "full", end_session: detail.proposed?.end_session ?? "full", previous_start_date: "", previous_end_date: "" }); setVerificationDetail(detail); }).catch((cause: unknown) => setError(message(cause)))}>Mở</button></td></tr>)}{!verificationItems.length && <tr><td colSpan={6} className="empty">Không có yêu cầu chờ xác minh.</td></tr>}</tbody></table></div>
+        <div className="table-wrap"><table><thead><tr><th aria-label="Chọn"></th><th>TIÊU ĐỀ</th><th>NGƯỜI GỬI</th><th>LÝ DO</th><th>NHẬN LÚC</th><th></th></tr></thead><tbody>{verificationItems.map((item) => <tr key={item.id}><td>{item.source === "chat" ? <input type="checkbox" aria-label={`Chọn ${item.subject}`} checked={batchSelection.includes(item.id)} onChange={(e) => setBatchSelection(e.target.checked ? [...batchSelection, item.id] : batchSelection.filter((id) => id !== item.id))} /> : null}</td><td>{item.subject}{item.source === "chat" && item.days != null ? <span className="muted"> · {item.days} ngày{item.remaining_days_at_submission != null ? `, còn ${item.remaining_days_at_submission} ngày khi gửi` : ""}</span> : null}</td><td>{item.from_address}</td><td><span className="reason-chip">{reasonLabel(item.reason_code)}</span></td><td>{formatDate(item.received_at)}</td><td><button onClick={() => api<VerificationDetail>(`/verification-items/${item.id}`).then((detail) => { setVerificationLeave({ employee_code: detail.proposed?.employee_code ?? "", start_date: detail.proposed?.start_date ?? "", end_date: detail.proposed?.end_date ?? "", start_session: detail.proposed?.start_session ?? "full", end_session: detail.proposed?.end_session ?? "full", previous_start_date: "", previous_end_date: "" }); setVerificationDetail(detail); }).catch((cause: unknown) => setError(message(cause)))}>Mở</button></td></tr>)}{!verificationItems.length && <tr><td colSpan={6} className="empty">Không có yêu cầu chờ xác minh.</td></tr>}</tbody></table></div>
       </section>}
       {tab === "desktop" && <><section className="panel"><div className="panel-head"><div><h2>Điền mẫu DOCX</h2><p className="muted">Thay placeholder trên bản sao mới. Hệ thống không sửa mẫu nguồn và không tự soạn điều khoản hợp đồng.</p></div></div><form className="modal" onSubmit={fillDocxTemplate}><label>Đường dẫn mẫu DOCX trên máy HR<input value={docxTemplatePath} onChange={(e) => setDocxTemplatePath(e.target.value)} placeholder={`${sandboxRoot}/HR_AI/templates/contracts/mau.docx`} required /></label><label>Tên tệp kết quả<input value={docxOutputName} onChange={(e) => setDocxOutputName(e.target.value)} placeholder="HDLD_NV001_2027.docx" required /></label><label>Giá trị placeholder (JSON)<textarea value={docxReplacements} onChange={(e) => setDocxReplacements(e.target.value)} rows={10} required /></label><p className="muted">Dùng khóa như <code>full_name</code> cho placeholder <code>{"{{full_name}}"}</code>. Placeholder chưa được điền sẽ làm thao tác thất bại. Kết quả được lưu trong <code>{`${sandboxRoot}/HR_AI/contracts/`}</code>.</p><div className="button-row"><button className="primary" disabled={!docxTemplatePath || !docxOutputName}>Xác nhận và tạo bản DOCX</button></div></form>{createdDocxPath && <div className="link-code"><strong>Đã tạo</strong><span>{createdDocxPath}</span></div>}</section><section className="panel"><div className="panel-head"><div><h2>Chỉnh sửa XLSX</h2><p className="muted">Sửa ô trên bản sao mới. Công thức hiện có được giữ lại; không nhận công thức mới và không ghi đè tệp nguồn.</p></div></div><form className="modal" onSubmit={editXlsx}><label>Nguồn, tên bản mới và các ô cần sửa (JSON)<textarea value={xlsxEditJson} onChange={(e) => setXlsxEditJson(e.target.value)} rows={8} required /></label><p className="muted">Nguồn phải nằm trong <code>{`${sandboxRoot}/HR_AI/workspace`}</code>. Tối đa 500 ô mỗi lần. Mỗi ô gồm <code>sheet</code>, <code>cell</code> và <code>value</code>; xác nhận được lưu mã hóa và chỉ dùng một lần.</p><div className="button-row"><button className="primary">Chuẩn bị và xác nhận XLSX</button></div></form>{xlsxEditPath && <div className="link-code"><strong>Đã tạo bản mới</strong><span>{xlsxEditPath}</span></div>}</section><section className="panel"><div className="panel-head"><div><h2>Thao tác PDF</h2><p className="muted">Hỗ trợ merge, rotate và extract_pages. Tệp đầu vào phải nằm trong {sandboxRoot}/HR_AI/workspace; kết quả không ghi đè tệp cũ.</p></div></div><form className="modal" onSubmit={transformPdf}><label>Thao tác và tệp (JSON)<textarea value={pdfTransformJson} onChange={(e) => setPdfTransformJson(e.target.value)} rows={9} required /></label><p className="muted">Merge nhận nhiều tệp; rotate cần <code>rotation</code> 90/180/270; extract_pages cần mảng <code>pages</code> đánh số từ 1. Hệ thống lưu payload xác nhận đã mã hóa và chỉ thực thi đúng payload đó một lần.</p><div className="button-row"><button className="primary">Chuẩn bị và xác nhận PDF</button></div></form>{pdfTransformPath && <div className="link-code"><strong>Đã tạo</strong><span>{pdfTransformPath}</span></div>}</section></>}
       {tab === "departments" && <section className="panel"><div className="panel-head"><div><h2>Cơ cấu phòng ban</h2><p className="muted">Danh mục phòng ban dùng trong hồ sơ nhân viên</p></div></div>{canWriteEmployees && <form className="inline-form" onSubmit={addDepartment}><input placeholder="Tên phòng ban mới" value={newDepartment} onChange={(e) => setNewDepartment(e.target.value)} required /><button className="primary">Thêm phòng ban</button></form>}<div className="department-list">{departments.map((d) => <div key={d.id}><span className="department-icon">▦</span><strong>{d.name}</strong><code>{d.id}</code></div>)}{!departments.length && <p className="empty">Chưa có phòng ban.</p>}</div></section>}
@@ -1663,4 +1725,44 @@ function formatDate(value: string | null) { if (!value) return "—"; const pars
 function formatTimestamp(value: string) { return new Intl.DateTimeFormat("vi-VN", { dateStyle: "short", timeStyle: "short" }).format(new Date(value)); }
 function formatMoney(value: string, currency: string) { return `${new Intl.NumberFormat("vi-VN", { maximumFractionDigits: 2 }).format(Number(value))} ${currency}`; }
 function statusLabel(value: string) { return value === "active" ? "Đang làm việc" : value === "on_leave" ? "Đang nghỉ" : "Đã nghỉ việc"; }
+const ROLE_LABELS: Record<string, string> = {
+  superadmin: "Quản trị hệ thống",
+  ceo: "Giám đốc",
+  deputy_director: "Phó giám đốc",
+  hr: "Nhân sự",
+  accountant: "Kế toán",
+  employee: "Nhân viên",
+};
+
+const RISK_LABELS: Record<string, string> = { low: "Thấp", medium: "Trung bình", high: "Cao" };
+const SCOPE_LABELS: Record<string, string> = { all: "Toàn công ty", department: "Phòng ban được giao", self: "Chỉ bản thân", none: "Không giới hạn", whitelist: "Theo whitelist", document: "Theo tài liệu" };
+const PERMISSION_GROUPS = [
+  { key: "chat", label: "Trợ lý & chat" },
+  { key: "hr", label: "Hồ sơ, nghỉ phép & lương" },
+  { key: "docs", label: "Tài liệu & hợp đồng" },
+  { key: "desktop", label: "Máy HR, web & email" },
+  { key: "system", label: "Quản trị hệ thống" },
+  { key: "other", label: "Khác" },
+];
+
+function permissionGroup(code: string) {
+  if (code.startsWith("chat.")) return "chat";
+  if (code.startsWith("hr.") || code.startsWith("leave.")) return "hr";
+  if (code.startsWith("docs.") || code.startsWith("contract.")) return "docs";
+  if (code.startsWith("desktop.") || code.startsWith("email.") || code.startsWith("sheets.")) return "desktop";
+  if (code.startsWith("system.") || code.startsWith("rbac.") || code.startsWith("audit.")) return "system";
+  return "other";
+}
+
+const REASON_LABELS: Record<string, string> = {
+  leave_email_requires_hr_review: "Cần HR đối chiếu",
+  LEAVE_CANCELLATION_REQUIRES_HR: "Xin hủy đơn nghỉ",
+  LEAVE_CHANGE_REQUIRES_HR: "Xin đổi ngày nghỉ",
+  CHAT_LEAVE_SUBMISSION: "Đơn gửi qua chat",
+};
+
+function reasonLabel(code: string) {
+  return REASON_LABELS[code] ?? code.replaceAll("_", " ").toLowerCase();
+}
+
 function message(error: unknown) { return error instanceof Error ? error.message : "Đã xảy ra lỗi. Vui lòng thử lại."; }

@@ -249,6 +249,8 @@ async def test_tool_returns_confirm_command_and_never_claims_approval(
     assert result["status"] == "awaiting_sender_confirmation"
     assert result["confirm_command"].startswith("/confirm ")
     assert "Chưa gửi HR" in result["note"] and "warning" not in result
+    # Today's balance and the balance after approval are both explicit (10 → 8).
+    assert result["leave_balance_now"] == 10.0 and result["leave_balance_if_approved"] == 8.0
 
 
 async def test_tool_reports_bad_dates_and_missing_chat_identity(monkeypatch: pytest.MonkeyPatch):
