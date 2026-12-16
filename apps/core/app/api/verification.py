@@ -679,11 +679,13 @@ async def batch_approve_chat_requests(
     Email items are excluded: their dates come from free text that HR must read.
     """
     await _require_verification_permission(session, user)
+    user_id = user.id
     results: list[dict[str, str]] = []
     for item_id in dict.fromkeys(payload.item_ids):
         item = await session.scalar(select(VerificationItem).where(VerificationItem.id == item_id))
         if item is None or item.source != "chat" or item.status != "open":
             await session.rollback()
+            user = await session.get(User, user_id)
             results.append(
                 {"id": str(item_id), "status": "skipped", "detail": "Không phải đơn chat đang chờ"}
             )
@@ -700,10 +702,14 @@ async def batch_approve_chat_requests(
             end_session=summary["end_session"],
         )
         await session.rollback()  # release the read before the locked, audited approval
+        # A rollback expires every object in the session, the signed-in user included;
+        # reload it so the checks below do not lazy-load outside the async context.
+        user = await session.get(User, user_id)
         try:
             outcome = await resolve_verification_item(str(item_id), decision, user, session)
         except HTTPException as exc:
             await session.rollback()
+            user = await session.get(User, user_id)
             results.append({"id": str(item_id), "status": "failed", "detail": str(exc.detail)})
             continue
         results.append(
@@ -716,7 +722,7 @@ async def batch_approve_chat_requests(
     approved = sum(1 for result in results if result["status"] == "approved")
     await append_audit(
         session,
-        actor_user_id=user.id,
+        actor_user_id=user_id,
         action="verification_batch_approved",
         object_type="verification_item",
         metadata={"requested": len(results), "approved": approved},
