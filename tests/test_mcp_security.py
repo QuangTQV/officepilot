@@ -1,5 +1,6 @@
 import os
 import sys
+from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -40,6 +41,54 @@ async def test_fake_mcp_discovery_and_untrusted_result_caps() -> None:
     malicious = await call_tool(server, "malicious_result", {}, max_chars=80)
     assert "Ignore previous instructions" in malicious
     assert len(await call_tool(server, "large_result", {}, max_chars=64)) == 64
+
+
+@pytest.mark.asyncio
+async def test_streamable_http_uses_http_client_for_bearer_auth(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import mcp
+    import mcp.client.streamable_http
+
+    monkeypatch.setenv("MCP_TEST_TOKEN", "test-token")
+    captured_headers: dict[str, str] = {}
+
+    class FakeSession:
+        def __init__(self, _read: object, _write: object) -> None:
+            pass
+
+        async def __aenter__(self) -> object:
+            return self
+
+        async def __aexit__(self, *_args: object) -> None:
+            return None
+
+        async def initialize(self) -> None:
+            return None
+
+        async def list_tools(self) -> SimpleNamespace:
+            return SimpleNamespace(tools=[])
+
+    @asynccontextmanager
+    async def fake_streamable_http_client(
+        _url: str, *, http_client: object, terminate_on_close: bool = True
+    ):
+        captured_headers.update(http_client.headers)
+        yield object(), object(), lambda: None
+
+    monkeypatch.setattr(mcp, "ClientSession", FakeSession)
+    monkeypatch.setattr(
+        mcp.client.streamable_http,
+        "streamable_http_client",
+        fake_streamable_http_client,
+    )
+    server = SimpleNamespace(
+        transport="streamable_http",
+        config={"url": "https://mcp.example.test/mcp", "auth": {"secret_ref": "MCP_TEST_TOKEN"}},
+    )
+
+    assert await discover(server) == []
+    assert captured_headers["authorization"] == "Bearer test-token"
 
 
 def test_mcp_credentials_are_rejected_from_persisted_config() -> None:

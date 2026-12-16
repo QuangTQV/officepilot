@@ -57,6 +57,7 @@ Cập nhật: 2026-12-15. Memory là tóm tắt trạng thái, không thay thế
 - Import hỗ trợ CSV/Google Sheets qua OAuth, preview và commit đúng snapshot/hash; mapping lưu theo user; chỉ tạo hồ sơ mới, không ghi đè.
 - Operations có heartbeat/incidents/backup, incident notification retry, backup mã hóa AES-GCM và Drive checksum; restore script cần DB đích và xác nhận riêng. Backup/restore thật, OAuth scopes, pg_dump/restore và khôi phục thử chưa được xác minh đầy đủ.
 - MCP mặc định tắt; có discovery/review theo tool definition, permission, data policy và command allowlist cho stdio. Side effect cần payload lưu mã hóa/hash, xác nhận đúng sender, hạn dùng và thực thi một lần. Chưa kiểm chứng server MCP thật qua Gateway.
+- 2026-12-16: Kiểm tra MCP Streamable HTTP thật với public weather MCP `https://allemannsdata.com/weather/mcp` (không auth, dữ liệu thời tiết công khai). Lần đầu phát hiện bridge truyền `headers=` vào `streamable_http_client`, trong khi MCP SDK 1.30 yêu cầu `http_client`; đã sửa bằng `httpx.AsyncClient(headers=...)`, thêm unit test bearer-header. Discovery thành công (12 tools); gọi `get_forecast` cho Oslo thành công và trả forecast. `.venv/bin/pytest -q tests/test_mcp_security.py` (5 passed), Ruff hai file MCP và `git diff --check` đạt. Đây mới là kiểm tra kết nối/discovery/call trực tiếp; chưa cấu hình Dashboard, chưa chạy qua LLM/Telegram/Discord hoặc xác minh server bên thứ ba về quyền riêng tư/độ tin cậy.
 
 ## AI, cấu hình và migrations
 
