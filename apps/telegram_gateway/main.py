@@ -9,6 +9,7 @@ from aiogram.filters import Command
 from aiogram.types import CallbackQuery, Message
 from dotenv import load_dotenv
 
+from apps.core.app.logging import configure_logging
 from apps.telegram_gateway.job_api import (
     DEFAULT_FILE_REQUEST,
     DEFAULT_IMAGE_REQUEST,
@@ -309,7 +310,7 @@ def build_bot(token: str, bot_name: str) -> tuple[Bot, Dispatcher]:
 
 
 async def main() -> None:
-    logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
+    configure_logging()
     from apps.telegram_gateway.discord_gateway import build_discord_client
     from apps.workers.heartbeats import heartbeat_loop
 

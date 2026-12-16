@@ -418,3 +418,20 @@ def test_verification_decision_treats_blank_dates_as_missing():
     )
     assert decision.previous_start_date is None and decision.previous_end_date is None
     assert str(decision.start_date) == "2026-12-21"
+
+
+def test_logs_never_show_a_telegram_bot_token(capsys):
+    import logging
+
+    from apps.core.app.logging import configure_logging
+
+    configure_logging("INFO")
+    url = "https://api.telegram.org/bot123456789:AAH-secretPart_xyz/sendMessage"
+    url_object = type("U", (), {"__str__": lambda self: url})()
+    logging.getLogger("httpx").info("HTTP Request: POST %s", url_object)
+    try:
+        raise RuntimeError(f"failed {url}")
+    except RuntimeError:
+        logging.getLogger("x").exception("boom")
+    err = capsys.readouterr().err
+    assert "AAH-secretPart_xyz" not in err and "bot[REDACTED]/sendMessage" in err

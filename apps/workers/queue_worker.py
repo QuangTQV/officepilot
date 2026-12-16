@@ -21,6 +21,7 @@ from apps.agent_runtime.loop import AgentConfig, SessionStore, run_agent_turn
 from apps.agent_runtime.session_store import PersistentSessionStore, conversation_excerpt
 from apps.core.app.config import get_settings
 from apps.core.app.db import SessionLocal
+from apps.core.app.logging import configure_logging
 from apps.core.app.models.hr import User
 from apps.core.app.models.jobs import ChatFile, Job
 from apps.core.app.security.crypto import decrypt_field
@@ -530,7 +531,7 @@ async def _handoff_notify_loop() -> None:
 
 
 async def run() -> None:
-    logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
+    configure_logging()
     llm = create_llm_gateway()
     await recover_stale_jobs()
     logger.info("Queue worker started")

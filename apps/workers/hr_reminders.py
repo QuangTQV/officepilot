@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from apps.core.app.db import SessionLocal
+from apps.core.app.logging import configure_logging
 from apps.core.app.models.assistant import HrHandoff
 from apps.core.app.models.email import VerificationItem
 from apps.core.app.models.hr import (
@@ -315,7 +316,7 @@ async def run_once(now: datetime | None = None, config: ReminderConfig | None = 
 
 
 async def run() -> None:
-    logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
+    configure_logging()
     config = load_config()
     logger.info(
         "HR reminders started (enabled=%s, hour=%s, contract_days=%s, stale_hours=%s)",
