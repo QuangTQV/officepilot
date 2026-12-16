@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from apps.agent_runtime.hr_tools import available_tools, execute_hr_tool, validate_tool_arguments
 from apps.agent_runtime.loop import AgentConfig, SessionStore, run_agent_turn
@@ -26,6 +26,11 @@ from packages.llm_gateway import LLMGateway
 logger = logging.getLogger("officepilot.worker")
 MAX_JOB_SECONDS = 600
 POLL_SECONDS = 1
+# A running job whose worker stops renewing it for LEASE_SECONDS is considered abandoned.
+HEARTBEAT_SECONDS = 30
+LEASE_SECONDS = 120
+RECOVERY_INTERVAL_SECONDS = 60
+MAX_ATTEMPTS = 3
 SESSIONS = SessionStore()
 
 
@@ -61,11 +66,32 @@ async def _notify(job: Job, text: str) -> None:
             )
 
 
+def _owns_claim(job: Job | None, claimed_at: datetime | None) -> bool:
+    """True while the job is still running under the claim this worker made."""
+    return job is not None and job.status == "running" and job.started_at == claimed_at
+
+
+async def _renew_lease(job_id: Any, claimed_at: datetime | None) -> None:
+    while True:
+        await asyncio.sleep(HEARTBEAT_SECONDS)
+        try:
+            async with SessionLocal() as session:
+                job = await session.get(Job, job_id, with_for_update=True)
+                if not _owns_claim(job, claimed_at):
+                    await session.commit()
+                    return
+                job.heartbeat_at = datetime.now(UTC)
+                await session.commit()
+        except Exception:
+            logger.exception("Could not renew lease for job %s", job_id)
+
+
 async def _process(job_id: Any, llm: LLMGateway) -> None:
     async with SessionLocal() as session:
         job = await session.get(Job, job_id)
         if job is None or job.status != "running":
             return
+        claimed_at = job.started_at
         request_text = job.request_text
         job_uuid = job.id
         user_id = job.user_id
@@ -74,6 +100,7 @@ async def _process(job_id: Any, llm: LLMGateway) -> None:
     response_text = ""
     failed = False
     cancelled = False
+    lease = asyncio.create_task(_renew_lease(job_uuid, claimed_at))
     try:
         async with asyncio.timeout(MAX_JOB_SECONDS):
             async with SessionLocal() as init_session:
@@ -148,10 +175,15 @@ async def _process(job_id: Any, llm: LLMGateway) -> None:
         failed = True
         logger.exception("Job failed: %s", job_uuid)
         response_text = f"Hệ thống đang bận, vui lòng thử lại sau. Mã yêu cầu: {str(job_uuid)[:8]}"
+    finally:
+        lease.cancel()
 
     async with SessionLocal() as session:
-        job = await session.get(Job, job_uuid)
-        if job is None:
+        job = await session.get(Job, job_uuid, with_for_update=True)
+        if not _owns_claim(job, claimed_at):
+            # Recovery re-queued this job after the lease lapsed; the new claim owns the result.
+            await session.commit()
+            logger.warning("Discarding result of job %s: claim was superseded", job_uuid)
             return
         if cancelled or job.cancel_requested:
             job.status = "cancelled"
@@ -182,28 +214,51 @@ async def _worker_loop(llm: LLMGateway) -> None:
             logger.exception("Unhandled error processing job %s", job.id)
 
 
-async def recover_stale_jobs() -> None:
-    cutoff = datetime.now(UTC) - timedelta(seconds=MAX_JOB_SECONDS)
+def _release_stale_job(job: Job, now: datetime) -> None:
+    if job.cancel_requested:
+        job.status = "cancelled"
+        job.finished_at = now
+    elif job.attempts < MAX_ATTEMPTS:
+        job.status = "queued"
+        job.started_at = None
+        job.heartbeat_at = None
+    else:
+        job.status = "failed"
+        job.error = "worker_timeout"
+        job.finished_at = now
+
+
+async def recover_stale_jobs() -> int:
+    now = datetime.now(UTC)
+    cutoff = now - timedelta(seconds=LEASE_SECONDS)
     async with SessionLocal() as session:
         stale = list(
             (
                 await session.scalars(
                     select(Job)
-                    .where(Job.status == "running", Job.started_at < cutoff)
+                    .where(
+                        Job.status == "running",
+                        func.coalesce(Job.heartbeat_at, Job.started_at) < cutoff,
+                    )
                     .with_for_update(skip_locked=True)
                 )
             ).all()
         )
         for job in stale:
-            if job.attempts < 3:
-                job.status = "queued"
-                job.started_at = None
-                job.cancel_requested = False
-            else:
-                job.status = "failed"
-                job.error = "worker_timeout"
-                job.finished_at = datetime.now(UTC)
+            _release_stale_job(job, now)
         await session.commit()
+    if stale:
+        logger.warning("Recovered %d job(s) with an expired lease", len(stale))
+    return len(stale)
+
+
+async def _recovery_loop() -> None:
+    while True:
+        await asyncio.sleep(RECOVERY_INTERVAL_SECONDS)
+        try:
+            await recover_stale_jobs()
+        except Exception:
+            logger.exception("Stale job recovery failed")
 
 
 async def run() -> None:
@@ -213,6 +268,7 @@ async def run() -> None:
     logger.info("Queue worker started")
     await asyncio.gather(
         *(_worker_loop(llm) for _ in range(20)),
+        _recovery_loop(),
         heartbeat_loop("queue_worker"),
     )
 

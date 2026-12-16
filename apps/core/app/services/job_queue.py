@@ -216,6 +216,7 @@ async def claim_next_job(session: AsyncSession) -> Job | None:
 
     job.status = "running"
     job.started_at = datetime.now(UTC)
+    job.heartbeat_at = job.started_at
     job.attempts += 1
     await session.commit()
     await session.refresh(job)
