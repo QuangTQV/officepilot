@@ -1,6 +1,6 @@
 import { FormEvent, useCallback, useEffect, useState } from "react";
 
-type CurrentUser = { id: string; username: string; role: string | null; csrf_token: string };
+type CurrentUser = { id: string; username: string; role: string | null; csrf_token: string; permissions?: Record<string, string> };
 type Employee = {
   id: string;
   employee_code: string;
@@ -284,6 +284,11 @@ export default function App() {
     }
   }, [api, user?.role]);
 
+  // Interface hint only: the API still authorizes every request.
+  const can = useCallback((code: string) => Boolean(user?.permissions?.[code]), [user?.permissions]);
+
+  useEffect(() => { setError(""); setNotice(""); }, [tab]);
+
   useEffect(() => {
     api<CurrentUser>('/auth/me')
       .then((current) => {
@@ -448,10 +453,11 @@ export default function App() {
 
   useEffect(() => {
     if (!user || tab !== "contracts") return;
-    Promise.all([api<ContractTemplateRecord[]>("/contract-templates"), api<ContractRecord[]>("/contracts")])
-      .then(([templates, records]) => { setContractTemplates(templates); setContractRows(records); })
+    const templates = can("contract.create") ? api<ContractTemplateRecord[]>("/contract-templates") : Promise.resolve([]);
+    Promise.all([templates, api<ContractRecord[]>("/contracts")])
+      .then(([templateRows, records]) => { setContractTemplates(templateRows); setContractRows(records); })
       .catch((cause: unknown) => setError(message(cause)));
-  }, [api, tab, user]);
+  }, [api, tab, user, can]);
 
   async function resolveVerification(itemId: string, status: "resolved" | "rejected", createLeaveRequest = false, cancelLeaveRequest = false, replaceLeaveRequest = false, note = "") {
     try {
@@ -597,6 +603,7 @@ export default function App() {
       setCsrf(result.csrf_token);
       setUser({ id: result.user_id, username: result.username, role: null, csrf_token: result.csrf_token });
       setPassword("");
+      api<CurrentUser>("/auth/me").then((current) => { setUser(current); setCsrf(current.csrf_token); }).catch(() => undefined);
     } catch (cause) { setError(message(cause)); }
     finally { setBusy(false); }
   }
@@ -1356,15 +1363,15 @@ export default function App() {
     <aside className="sidebar">
       <div className="brand"><div className="brand-mark">HR</div><div><strong>OfficePilot</strong><small>HR AI Agent</small></div></div>
       <p className="nav-label">QUẢN LÝ</p>
-      <button className={tab === "employees" ? "nav active" : "nav"} onClick={() => setTab("employees")}>◫ <span>Nhân viên</span></button>
-      {user.role === "superadmin" && <button className={tab === "access" ? "nav active" : "nav"} onClick={() => setTab("access")}>⌘ <span>Vai trò & quyền</span></button>}
-      <button className={tab === "departments" ? "nav active" : "nav"} onClick={() => setTab("departments")}>▦ <span>Phòng ban</span></button>
-      {["superadmin", "hr"].includes(user.role ?? "") && <button className={tab === "imports" ? "nav active" : "nav"} onClick={() => setTab("imports")}>⇧ <span>Import hồ sơ</span></button>}
-      {user.role === "superadmin" && <button className={tab === "admin" || tab === "tool_config" || tab === "llm_config" || tab === "workflow_config" ? "nav active" : "nav"} onClick={() => setTab("admin")}>⚙ <span>Trung tâm quản trị</span></button>}
-      {["superadmin", "hr", "ceo"].includes(user.role ?? "") && <button className={tab === "contracts" ? "nav active" : "nav"} onClick={() => setTab("contracts")}>▧ <span>Hợp đồng</span></button>}
-      {["superadmin", "hr", "ceo"].includes(user.role ?? "") && <button className={tab === "desktop" ? "nav active" : "nav"} onClick={() => setTab("desktop")}>▣ <span>Tài liệu máy HR</span></button>}
-      {["ceo", "deputy_director"].includes(user.role ?? "") && <button className={tab === "documents" ? "nav active" : "nav"} onClick={() => setTab("documents")}>▤ <span>Duyệt tài liệu</span></button>}
-      {["superadmin", "hr"].includes(user.role ?? "") && <button className={tab === "verification" ? "nav active" : "nav"} onClick={() => setTab("verification")}>✉ <span>Xác minh nghỉ phép</span></button>}
+      <button className={tab === "employees" ? "nav active" : "nav"} onClick={() => setTab("employees")}><span className="nav-icon" aria-hidden="true">◫</span><span className="nav-text">Nhân viên</span></button>
+      {can("rbac.manage") && <button className={tab === "access" ? "nav active" : "nav"} onClick={() => setTab("access")}><span className="nav-icon" aria-hidden="true">⌘</span><span className="nav-text">Vai trò & quyền</span></button>}
+      <button className={tab === "departments" ? "nav active" : "nav"} onClick={() => setTab("departments")}><span className="nav-icon" aria-hidden="true">▦</span><span className="nav-text">Phòng ban</span></button>
+      {can("sheets.import") && <button className={tab === "imports" ? "nav active" : "nav"} onClick={() => setTab("imports")}><span className="nav-icon" aria-hidden="true">⇧</span><span className="nav-text">Import hồ sơ</span></button>}
+      {user.role === "superadmin" && <button className={tab === "admin" || tab === "tool_config" || tab === "llm_config" || tab === "workflow_config" ? "nav active" : "nav"} onClick={() => setTab("admin")}><span className="nav-icon" aria-hidden="true">⚙</span><span className="nav-text">Trung tâm quản trị</span></button>}
+      {(can("hr.contract.read") || can("contract.create")) && <button className={tab === "contracts" ? "nav active" : "nav"} onClick={() => setTab("contracts")}><span className="nav-icon" aria-hidden="true">▧</span><span className="nav-text">Hợp đồng</span></button>}
+      {["superadmin", "hr", "ceo"].includes(user.role ?? "") && <button className={tab === "desktop" ? "nav active" : "nav"} onClick={() => setTab("desktop")}><span className="nav-icon" aria-hidden="true">▣</span><span className="nav-text">Tài liệu máy HR</span></button>}
+      {can("docs.conflict.decide") && <button className={tab === "documents" ? "nav active" : "nav"} onClick={() => setTab("documents")}><span className="nav-icon" aria-hidden="true">▤</span><span className="nav-text">Duyệt tài liệu</span></button>}
+      {can("leave.verify.resolve") && <button className={tab === "verification" ? "nav active" : "nav"} onClick={() => setTab("verification")}><span className="nav-icon" aria-hidden="true">✉</span><span className="nav-text">Xác minh nghỉ phép</span></button>}
       <div className="sidebar-foot"><span className="avatar">{user.username.slice(0, 1).toUpperCase()}</span><div className="user-meta"><strong>{user.username}</strong><small>{user.role ?? "Quản trị"}</small></div><button className="icon-button" title="Đăng xuất" onClick={logout}>↗</button></div>
     </aside>
     <main className="main">
@@ -1465,11 +1472,13 @@ export default function App() {
         </table></div>
       </section>}
       {tab === "contracts" && <section className="panel">
+        {can("contract.create") ? <>
         <div className="panel-head"><div><h2>Mẫu hợp đồng</h2><p className="muted">Chỉ điền dữ liệu từ hồ sơ đã có. Không tự sinh điều khoản. Mẫu phải là DOCX do HR cung cấp.</p></div></div>
         <form className="form-grid" onSubmit={registerContractTemplate}><label>Tên mẫu<input value={templateForm.name} onChange={(e) => setTemplateForm({ ...templateForm, name: e.target.value })} required /></label><label>Loại<select value={templateForm.contract_type} onChange={(e) => setTemplateForm({ ...templateForm, contract_type: e.target.value })}><option value="probation">Thử việc</option><option value="fixed_term">Có thời hạn</option><option value="indefinite">Không xác định thời hạn</option></select></label><label>Phiên bản<input type="number" min={1} value={templateForm.version} onChange={(e) => setTemplateForm({ ...templateForm, version: Number(e.target.value) })} /></label><label className="wide-field">Tệp mẫu DOCX<input type="file" accept=".docx" onChange={(e) => setTemplateFile(e.target.files?.[0] ?? null)} required /></label><p className="muted">Desktop Agent lưu bản mẫu bất biến, kiểm tra DOCX và tự đọc placeholder. Tệp trùng tên không bị ghi đè.</p><button className="primary">Đăng ký mẫu</button></form>
         <div className="table-wrap"><table><thead><tr><th>MẪU</th><th>LOẠI</th><th>PHIÊN BẢN</th><th>PLACEHOLDER</th><th>TRẠNG THÁI</th><th></th></tr></thead><tbody>{contractTemplates.map((item) => <tr key={item.id}><td>{item.name}</td><td>{item.contract_type}</td><td>{item.version}</td><td>{item.placeholders.join(", ")}</td><td>{item.is_active ? "Đang dùng" : "Đã ngừng"}</td><td><button className="secondary" onClick={() => setTemplateActive(item)}>{item.is_active ? "Ngừng dùng" : "Kích hoạt"}</button></td></tr>)}{!contractTemplates.length && <tr><td colSpan={6} className="empty">Chưa đăng ký mẫu.</td></tr>}</tbody></table></div>
         <h2>Tạo hợp đồng nháp</h2><form className="form-grid" onSubmit={prepareContract}><label>Nhân viên<select value={contractForm.employee_id} onChange={(e) => setContractForm({ ...contractForm, employee_id: e.target.value })} required><option value="">Chọn nhân viên…</option>{employees.filter((e) => e.status === "active").map((employee) => <option key={employee.id} value={employee.id}>{employee.employee_code} · {employee.full_name}</option>)}</select></label><label>Mẫu<select value={contractForm.template_id} onChange={(e) => setContractForm({ ...contractForm, template_id: e.target.value })} required><option value="">Chọn mẫu…</option>{contractTemplates.filter((item) => item.is_active).map((item) => <option key={item.id} value={item.id}>{item.name} · v{item.version}</option>)}</select></label><label>Ngày bắt đầu<input type="date" value={contractForm.start_date} onChange={(e) => setContractForm({ ...contractForm, start_date: e.target.value })} required /></label><label>Ngày kết thúc<input type="date" value={contractForm.end_date} onChange={(e) => setContractForm({ ...contractForm, end_date: e.target.value })} /></label><button className="primary">Tạo bản xem trước</button></form>
         {contractDraft && <div className="history-panel"><h3>Xem trước hợp đồng</h3><p>{contractDraft.contract_no} · {contractDraft.employee} · {contractDraft.contract_type}</p><p>{formatDate(contractDraft.start_date)} – {formatDate(contractDraft.end_date)}</p><pre className="document-preview">{contractDraft.preview_text || "Mẫu không có nội dung văn bản để xem trước."}</pre><p className="muted">Đối chiếu nội dung trên với mẫu gốc. Payload đã lưu và hết hạn {formatTimestamp(contractDraft.expires_at)}; khi xác nhận, hệ thống sinh DOCX từ đúng payload và phiên bản mẫu này.</p><button className="primary" onClick={confirmContract}>Xác nhận & tạo DOCX</button><button className="secondary" onClick={() => setContractDraft(null)}>Hủy</button></div>}
+        </> : <p className="read-only-note">Bạn có quyền xem hợp đồng. Đăng ký mẫu và tạo hợp đồng do người có quyền <code>contract.create</code> (thường là HR) thực hiện.</p>}
         <div className="panel-head"><div><h2>Hợp đồng đã ghi nhận</h2><p className="muted">Đánh dấu active chỉ sau khi HR xác nhận đã ký ngoài hệ thống.</p></div><div className="button-row"><button className="secondary" onClick={() => api<string[]>("/print/printers").then((items) => { setPrinters(items); setSelectedPrinter(items[0] ?? ""); }).catch((cause: unknown) => setError(message(cause)))}>Nạp máy in</button><select value={selectedPrinter} onChange={(e) => setSelectedPrinter(e.target.value)}><option value="">Chọn máy in</option>{printers.map((name) => <option key={name}>{name}</option>)}</select></div></div>
         <div className="table-wrap"><table><thead><tr><th>SỐ HỢP ĐỒNG</th><th>NHÂN VIÊN</th><th>LOẠI</th><th>THỜI HẠN</th><th>TRẠNG THÁI</th><th></th></tr></thead><tbody>{contractRows.map((item) => <tr key={item.id}><td>{item.contract_no}</td><td>{item.employee_name}</td><td>{item.contract_type}</td><td>{formatDate(item.start_date)} – {formatDate(item.end_date)}</td><td>{item.status}</td><td>{item.status === "draft" && <button onClick={() => markSigned(item)}>Xác nhận đã ký</button>}{item.has_file && <button onClick={() => printContract(item)}>In…</button>}</td></tr>)}{!contractRows.length && <tr><td colSpan={6} className="empty">Chưa có hợp đồng.</td></tr>}</tbody></table></div>
       </section>}
