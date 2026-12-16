@@ -130,3 +130,10 @@ input[type=file]::file-selector-button{font:inherit;font-size:12px;font-weight:6
 .permission-search:focus-within{outline:2px solid #b9d3bf;border-color:#7fb08f}
 .permission-search input{flex:1;min-width:0;border:0;outline:0;padding:0;font-size:14px;background:transparent}
 .task-icon{width:40px}
+/* Polish: nav labels stay on one line, table actions keep cell borders, open buttons */
+.nav .nav-text{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+td.actions{display:table-cell;text-align:right;white-space:nowrap}
+td.actions button{margin-left:6px}
+td>button:only-child:not(.primary):not(.danger-link){background:#fff;border:1px solid #dfe5df;color:#2f5f43;border-radius:8px;padding:6px 14px;font-size:13px;font-weight:600;cursor:pointer}
+td>button:only-child:not(.primary):not(.danger-link):hover{background:#eef4ef;border-color:#b9d3bf}
+.admin-card-icon svg{width:20px;height:20px;display:block}
