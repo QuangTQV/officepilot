@@ -605,32 +605,34 @@ async def fill_docx_template(
     if pdf_destination.exists():
         destination.unlink(missing_ok=True)
         raise HTTPException(409, "Tệp PDF cùng tên đã tồn tại; hãy dùng tên hợp đồng khác")
-    temporary = tempfile.TemporaryDirectory(prefix="contract-pdf-", dir=output_dir)
-    try:
-        converted = subprocess.run(
-            [
-                str(office),
-                "--headless",
-                "--convert-to",
-                "pdf",
-                "--outdir",
-                temporary,
-                str(destination),
-            ],
-            capture_output=True,
-            timeout=120,
-            check=False,
-        )
+    # TemporaryDirectory is not a path; use its name, and clean up the DOCX on any failure.
+    with tempfile.TemporaryDirectory(prefix="contract-pdf-", dir=output_dir) as temporary:
+        try:
+            converted = subprocess.run(
+                [
+                    str(office),
+                    "--headless",
+                    "--convert-to",
+                    "pdf",
+                    "--outdir",
+                    temporary,
+                    str(destination),
+                ],
+                capture_output=True,
+                timeout=120,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            destination.unlink(missing_ok=True)
+            raise HTTPException(504, "Hết thời gian chờ xuất PDF") from exc
+        except OSError as exc:
+            destination.unlink(missing_ok=True)
+            raise HTTPException(503, "Không chạy được LibreOffice để xuất PDF hợp đồng") from exc
         pdf_temporary = Path(temporary) / pdf_destination.name
         if converted.returncode != 0 or not pdf_temporary.is_file():
             destination.unlink(missing_ok=True)
             raise HTTPException(502, "Không xuất được bản PDF hợp đồng")
         shutil.move(str(pdf_temporary), str(pdf_destination))
-    except subprocess.TimeoutExpired as exc:
-        destination.unlink(missing_ok=True)
-        raise HTTPException(504, "Hết thời gian chờ xuất PDF") from exc
-    finally:
-        temporary.cleanup()
     return {
         "ok": True,
         "path": str(destination),
@@ -1085,4 +1087,10 @@ from apps.desktop_agent import browser as _browser  # noqa: E402,F401
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run(app, host="127.0.0.1", port=int(os.getenv("DESKTOP_AGENT_PORT", "8765")))
+    # Serve by import path: under ``python -m`` this module is ``__main__``, and the browser
+    # routes register on the ``apps.desktop_agent.service`` copy of ``app`` instead.
+    uvicorn.run(
+        "apps.desktop_agent.service:app",
+        host="127.0.0.1",
+        port=int(os.getenv("DESKTOP_AGENT_PORT", "8765")),
+    )
