@@ -86,6 +86,12 @@ Watcher đọc query/label được cấu hình trong `GMAIL_QUERY` (mặc đị
 
 Đơn được duyệt/hủy sẽ được thông báo qua Telegram Employee Bot nếu nhân viên có liên kết đang hoạt động. Cấu hình `TELEGRAM_EMP_BOT_TOKEN`; lỗi gửi được retry tối đa 3 lần. Chưa liên kết bot sẽ hiển thị trạng thái cần báo thủ công trên hồ sơ nhân viên.
 
+## Gửi đơn nghỉ qua chat
+
+Nhân viên có quyền `leave.request.submit` (mặc định cấp cho mọi vai trò ở phạm vi bản thân) có thể nhờ agent gửi đơn nghỉ. Agent chỉ gọi `submit_leave_request` khi ngày đã cụ thể. Tool soạn một mục xác minh ở trạng thái chờ xác nhận và trả về lệnh `/confirm MÃ` (Discord: `!confirm MÃ`), hiệu lực 15 phút, dùng một lần, gắn với đúng tài khoản chat. Sau khi người gửi xác nhận, mục xuất hiện trong tab **Xác minh nghỉ phép** với ngày điền sẵn. HR vẫn là người tạo đơn đã duyệt qua đúng luồng kiểm tra số dư/trùng ngày; nhân viên nhận thông báo Telegram khi đơn được duyệt hoặc bị từ chối (kèm lý do HR ghi).
+
+Sau khi cập nhật cần chạy `alembic upgrade head` (migration `0024_chat_leave_submissions`) và `python scripts/seed_rbac.py` để thêm quyền mới cho các vai trò hiện có. Thông báo kết quả được gửi bởi Gmail watcher, nên tiến trình này phải chạy.
+
 ## Import, hợp đồng, vận hành và MCP
 
 - Tab **Import hồ sơ** nhận CSV UTF-8 hoặc đọc vùng ô Google Sheets bằng OAuth đến 10 MB/10.000 dòng. Import chỉ tạo mã nhân viên mới, có bước kiểm tra và xác nhận đúng snapshot; không ghi đè hồ sơ. Có thể lưu mapping tên cột nguồn sang trường API theo từng người dùng; dữ liệu cột chưa map sẽ bị bỏ. Google OAuth cần quyền đọc Spreadsheet.
