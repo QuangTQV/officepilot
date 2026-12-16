@@ -9,10 +9,12 @@ from sqlalchemy.orm import Session
 
 from apps.agent_runtime import hr_tools
 from apps.agent_runtime.loop import run_agent_turn
+from apps.core.app.models.email import EmailMessage, VerificationItem
 from apps.core.app.models.hr import (
     Department,
     Employee,
     LeaveBalance,
+    LeaveRequest,
     Permission,
     Role,
     RolePermission,
@@ -46,6 +48,7 @@ class AsyncSessionAdapter:
 def hr_fixture() -> tuple[AsyncSessionAdapter, User, Employee, Employee]:
     engine = create_engine("sqlite://")
     tables = [
+        EmailMessage.__table__,
         Department.__table__,
         Employee.__table__,
         Role.__table__,
@@ -54,6 +57,8 @@ def hr_fixture() -> tuple[AsyncSessionAdapter, User, Employee, Employee]:
         User.__table__,
         UserPermissionOverride.__table__,
         LeaveBalance.__table__,
+        LeaveRequest.__table__,
+        VerificationItem.__table__,
     ]
     for table in tables:
         table.create(engine)
