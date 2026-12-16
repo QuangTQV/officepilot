@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import re
+import unicodedata
 from datetime import UTC, datetime, timedelta
 from email.utils import parseaddr, parsedate_to_datetime
 from pathlib import Path
@@ -34,7 +35,21 @@ from apps.workers.heartbeats import heartbeat_loop
 load_dotenv(override=False)
 logger = logging.getLogger("officepilot.gmail")
 GMAIL_API = "https://gmail.googleapis.com/gmail/v1"
-LEAVE_TERMS = ("xin nghỉ", "nghỉ phép", "nghỉ bệnh", "nghỉ việc", "nghỉ từ ngày")
+LEAVE_TERMS = (
+    "xin nghỉ",
+    "xin phép nghỉ",
+    "nghỉ phép",
+    "nghỉ bệnh",
+    "nghỉ ốm",
+    "nghỉ việc",
+    "nghỉ từ ngày",
+    "nghỉ ngày",
+    "nghỉ chiều",
+    "nghỉ sáng",
+    "off",
+    "day off",
+    "leave",
+)
 CHANGE_TERMS = ("đổi ngày", "điều chỉnh", "thay đổi", "dời ngày", "reschedule", "change my leave")
 CANCEL_TERMS = ("hủy nghỉ", "huỷ nghỉ", "hủy đơn", "huỷ đơn", "cancel leave", "cancel my leave")
 EMPLOYEE_CODE_PATTERN = re.compile(
@@ -60,6 +75,29 @@ def _headers(payload: dict[str, Any]) -> dict[str, str]:
         str(item.get("name", "")).casefold(): str(item.get("value", ""))
         for item in payload.get("headers", [])
     }
+
+
+def _normalize_email_text(value: str) -> str:
+    folded = unicodedata.normalize("NFD", value.casefold().replace("đ", "d"))
+    return "".join(char for char in folded if not unicodedata.combining(char))
+
+
+def _is_probable_leave(subject: str, body: str, headers: dict[str, str]) -> bool:
+    auto_submitted = headers.get("auto-submitted", "no").casefold() != "no"
+    bulk_mail = bool(headers.get("list-unsubscribe")) or (
+        headers.get("precedence", "").casefold() == "bulk"
+    )
+    if auto_submitted or bulk_mail:
+        return False
+
+    text = _normalize_email_text(f"{subject}\n{body}")
+    terms = (_normalize_email_text(term) for term in LEAVE_TERMS + CHANGE_TERMS + CANCEL_TERMS)
+    return any(
+        re.search(rf"\b{re.escape(term)}\b", text) is not None
+        if term in {"off", "leave", "day off"}
+        else term in text
+        for term in terms
+    )
 
 
 async def _access_token(http: httpx.AsyncClient) -> str:
@@ -124,10 +162,10 @@ def _workdays(start, end, calendar=None) -> float:
 
 
 def _change_reason(subject: str, body: str) -> str | None:
-    text = f"{subject}\n{body}".casefold()
-    if any(term in text for term in CANCEL_TERMS):
+    text = _normalize_email_text(f"{subject}\n{body}")
+    if any(_normalize_email_text(term) in text for term in CANCEL_TERMS):
         return "LEAVE_CANCELLATION_REQUIRES_HR"
-    if any(term in text for term in CHANGE_TERMS):
+    if any(_normalize_email_text(term) in text for term in CHANGE_TERMS):
         return "LEAVE_CHANGE_REQUIRES_HR"
     return None
 
@@ -391,14 +429,7 @@ async def poll_once() -> int:
                         received_at = parsedate_to_datetime(date_header).astimezone(UTC)
                 except (TypeError, ValueError, OverflowError):
                     pass
-                auto_submitted = header_map.get("auto-submitted", "no").casefold() != "no"
-                bulk_mail = bool(header_map.get("list-unsubscribe")) or (
-                    header_map.get("precedence", "").casefold() == "bulk"
-                )
-                mail_text = f"{subject}\n{body}".casefold()
-                probable_leave = not (auto_submitted or bulk_mail) and any(
-                    term in mail_text for term in LEAVE_TERMS + CHANGE_TERMS + CANCEL_TERMS
-                )
+                probable_leave = _is_probable_leave(subject, body, header_map)
                 row = EmailMessage(
                     gmail_message_id=gmail_id,
                     thread_id=data.get("threadId"),
