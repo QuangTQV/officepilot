@@ -416,6 +416,7 @@ async def test_queue_worker_sessions_isolated_parallel_db_and_cancel(
         *,
         platform: str | None = None,
         platform_user_id: int | None = None,
+        conversation: list[dict[str, str]] | None = None,
     ) -> dict[str, Any]:
         tool_session_ids.append(id(sess))
         seen_platforms.append(platform)
@@ -443,6 +444,10 @@ async def test_queue_worker_sessions_isolated_parallel_db_and_cancel(
         queue_worker,
         "load_sender_context",
         AsyncMock(return_value=SenderContext(today=date(2026, 12, 16), timezone="UTC")),
+    )
+    # This test covers the in-memory store; the database store has its own tests.
+    monkeypatch.setattr(
+        queue_worker.PersistentSessionStore, "available", classmethod(lambda cls: False)
     )
 
     provider = FakeProvider(

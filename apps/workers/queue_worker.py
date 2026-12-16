@@ -14,6 +14,7 @@ from sqlalchemy import func, select
 from apps.agent_runtime.context import format_sender_context, load_sender_context
 from apps.agent_runtime.hr_tools import available_tools, execute_hr_tool, validate_tool_arguments
 from apps.agent_runtime.loop import AgentConfig, SessionStore, run_agent_turn
+from apps.agent_runtime.session_store import PersistentSessionStore, conversation_excerpt
 from apps.core.app.config import get_settings
 from apps.core.app.db import SessionLocal
 from apps.core.app.models.hr import User
@@ -21,6 +22,7 @@ from apps.core.app.models.jobs import Job
 from apps.core.app.services.audit import append_audit
 from apps.core.app.services.job_queue import claim_next_job
 from apps.core.app.services.llm_runtime import create_llm_gateway, load_agent_system_prompt
+from apps.workers.handoff_notifier import notify_resolved_handoffs
 from apps.workers.heartbeats import heartbeat_loop
 from packages.llm_gateway import LLMGateway
 
@@ -32,7 +34,34 @@ HEARTBEAT_SECONDS = 30
 LEASE_SECONDS = 120
 RECOVERY_INTERVAL_SECONDS = 60
 MAX_ATTEMPTS = 3
+HANDOFF_NOTIFY_SECONDS = 30
 SESSIONS = SessionStore()
+PERSISTENT_SESSIONS = PersistentSessionStore()
+
+
+async def _load_history(key: tuple[str, str, str]) -> list[Any]:
+    """Conversation so far: from the database when possible, else this worker's memory."""
+    if PersistentSessionStore.available():
+        try:
+            async with SessionLocal() as session:
+                history = await PERSISTENT_SESSIONS.get(session, key)
+                await session.commit()
+                return history
+        except Exception:
+            logger.exception("Could not load persisted agent session; using memory")
+    return SESSIONS.get(key)
+
+
+async def _save_history(key: tuple[str, str, str], messages: list[Any]) -> None:
+    SESSIONS.save(key, messages)
+    if not PersistentSessionStore.available():
+        return
+    try:
+        async with SessionLocal() as session:
+            await PERSISTENT_SESSIONS.save(session, key, messages)
+            await session.commit()
+    except Exception:
+        logger.exception("Could not persist agent session")
 
 
 async def _notify(job: Job, text: str) -> None:
@@ -112,6 +141,9 @@ async def _process(job_id: Any, llm: LLMGateway) -> None:
                 sender_context = format_sender_context(
                     await load_sender_context(init_session, user)
                 )
+            history = await _load_history(session_key)
+            # Recorded by the worker, so the model cannot rewrite what HR will read.
+            conversation = conversation_excerpt(history, request_text[:8000])
 
             async def _validate(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
                 async with SessionLocal() as val_session:
@@ -139,6 +171,7 @@ async def _process(job_id: Any, llm: LLMGateway) -> None:
                         args,
                         platform=job_platform,
                         platform_user_id=getattr(call_user, f"{job_platform}_user_id", None),
+                        conversation=conversation,
                     )
                     await call_session.commit()
                     return result
@@ -154,7 +187,7 @@ async def _process(job_id: Any, llm: LLMGateway) -> None:
                 request_text[:8000],
                 _execute,
                 _validate,
-                history=SESSIONS.get(session_key),
+                history=history,
                 system_prompt=await load_agent_system_prompt() + sender_context,
                 config=AgentConfig(turn_timeout_s=get_settings().llm_timeout_s),
                 is_cancelled=_is_cancelled,
@@ -164,7 +197,7 @@ async def _process(job_id: Any, llm: LLMGateway) -> None:
                 cancelled = True
                 response_text = "Yêu cầu đã được dừng."
             else:
-                SESSIONS.save(session_key, agent_result.messages)
+                await _save_history(session_key, agent_result.messages)
                 if agent_result.stopped_reason == "max_turns" and not agent_result.text:
                     response_text = (
                         "Đã đạt giới hạn bước xử lý. Vui lòng hỏi lại với yêu cầu cụ thể hơn."
@@ -265,6 +298,17 @@ async def _recovery_loop() -> None:
             logger.exception("Stale job recovery failed")
 
 
+async def _handoff_notify_loop() -> None:
+    while True:
+        await asyncio.sleep(HANDOFF_NOTIFY_SECONDS)
+        try:
+            sent = await notify_resolved_handoffs()
+            if sent:
+                logger.info("Delivered %s HR handoff replies", sent)
+        except Exception:
+            logger.exception("HR handoff reply delivery failed")
+
+
 async def run() -> None:
     logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
     llm = create_llm_gateway()
@@ -273,6 +317,7 @@ async def run() -> None:
     await asyncio.gather(
         *(_worker_loop(llm) for _ in range(20)),
         _recovery_loop(),
+        _handoff_notify_loop(),
         heartbeat_loop("queue_worker"),
     )
 
