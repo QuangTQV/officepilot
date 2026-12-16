@@ -9,6 +9,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+import httpx
+
 
 def _secret(reference: str | None) -> str | None:
     if not reference:
@@ -162,8 +164,16 @@ async def _session(server: Any):
     if secret_ref and not secret:
         raise PermissionError("MCP credential environment reference is not configured")
     headers = {"Authorization": f"Bearer {secret}"} if secret else {}
-    connector = streamable_http_client if transport == "streamable_http" else sse_client
-    async with connector(url, headers=headers) as streams:
+    if transport == "streamable_http":
+        async with httpx.AsyncClient(headers=headers) as http_client:
+            async with streamable_http_client(url, http_client=http_client) as streams:
+                read, write = streams[0], streams[1]
+                async with ClientSession(read, write) as session:
+                    await session.initialize()
+                    yield session
+        return
+
+    async with sse_client(url, headers=headers) as streams:
         read, write = streams[0], streams[1]
         async with ClientSession(read, write) as session:
             await session.initialize()
