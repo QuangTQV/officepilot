@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -64,7 +65,57 @@ async def _save_history(key: tuple[str, str, str], messages: list[Any]) -> None:
         logger.exception("Could not persist agent session")
 
 
-async def _notify(job: Job, text: str) -> None:
+CONFIRMING_TOOLS = frozenset({"browser_operate", "submit_leave_request", "request_hr_handoff"})
+CONFIRMATION_CODE = re.compile(r"[A-HJ-NP-Z2-9]{8}")
+
+
+def confirmation_code_from(tool_name: str, result: Any) -> str | None:
+    """The one-time code a tool created for the user to confirm, if any."""
+    if not isinstance(result, dict):
+        return None
+    code = result.get("code")
+    if not isinstance(code, str) or not CONFIRMATION_CODE.fullmatch(code):
+        return None
+    if tool_name in CONFIRMING_TOOLS or result.get("confirmation_required") is True:
+        return code
+    return None
+
+
+def button_code_for(reply: str, codes: list[str]) -> str | None:
+    """Offer buttons only for the newest code the reply actually shows the user."""
+    for code in reversed(codes):
+        if code in reply:
+            return code
+    return None
+
+
+def _buttons(platform: str, code: str) -> dict[str, Any]:
+    confirm_id, cancel_id = f"op:confirm:{code}", f"op:cancel:{code}"
+    if platform == "telegram":
+        return {
+            "reply_markup": {
+                "inline_keyboard": [
+                    [
+                        {"text": "✅ Xác nhận", "callback_data": confirm_id},
+                        {"text": "✖️ Hủy", "callback_data": cancel_id},
+                    ]
+                ]
+            }
+        }
+    return {
+        "components": [
+            {
+                "type": 1,
+                "components": [
+                    {"type": 2, "style": 3, "label": "Xác nhận", "custom_id": confirm_id},
+                    {"type": 2, "style": 4, "label": "Hủy", "custom_id": cancel_id},
+                ],
+            }
+        ]
+    }
+
+
+async def _notify(job: Job, text: str, confirm_code: str | None = None) -> None:
     token_name = {
         ("telegram", "employee"): "TELEGRAM_EMP_BOT_TOKEN",
         ("telegram", "executive"): "TELEGRAM_EXEC_BOT_TOKEN",
@@ -83,6 +134,7 @@ async def _notify(job: Job, text: str) -> None:
                     "chat_id": job.chat_id,
                     "text": text[:4000],
                     "reply_to_message_id": job.message_id,
+                    **(_buttons("telegram", confirm_code) if confirm_code else {}),
                 },
             )
         else:
@@ -92,6 +144,7 @@ async def _notify(job: Job, text: str) -> None:
                 json={
                     "content": text[:1900],
                     "message_reference": {"message_id": str(job.message_id)},
+                    **(_buttons("discord", confirm_code) if confirm_code else {}),
                 },
             )
 
@@ -130,6 +183,7 @@ async def _process(job_id: Any, llm: LLMGateway) -> None:
     response_text = ""
     failed = False
     cancelled = False
+    confirmation_codes: list[str] = []
     lease = asyncio.create_task(_renew_lease(job_uuid, claimed_at))
     try:
         async with asyncio.timeout(MAX_JOB_SECONDS):
@@ -174,6 +228,9 @@ async def _process(job_id: Any, llm: LLMGateway) -> None:
                         conversation=conversation,
                     )
                     await call_session.commit()
+                    code = confirmation_code_from(tool_name, result)
+                    if code:
+                        confirmation_codes.append(code)
                     return result
 
             async def _is_cancelled() -> bool:
@@ -232,8 +289,11 @@ async def _process(job_id: Any, llm: LLMGateway) -> None:
         job.finished_at = datetime.now(UTC)
         await session.commit()
         delivery_job = job
+    confirm_code = (
+        None if failed or cancelled else button_code_for(response_text, confirmation_codes)
+    )
     try:
-        await _notify(delivery_job, response_text)
+        await _notify(delivery_job, response_text, confirm_code)
     except Exception:
         logger.exception("Could not deliver result for job %s", job_uuid)
 

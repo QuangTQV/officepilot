@@ -33,6 +33,7 @@ HANDOFF_STATUSES = (
     "in_progress",
     "resolved",
     "expired",
+    "cancelled",
 )
 NOTIFY_STATUSES = ("none", "pending", "sent", "failed", "manual")
 
