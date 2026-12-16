@@ -53,3 +53,10 @@
 - Đường dẫn Tesseract/Poppler và thư mục model (`OCR_MODELS_DIR`) chỉ đặt qua `.env` trên máy HR; Dashboard chỉ chọn tên bộ model có sẵn, để không thể trỏ Desktop Agent tới chương trình hoặc thư mục tùy ý.
 - Mặc định giữ model hệ thống, 150 DPI, tối đa 20 trang OCR mỗi PDF: trên bản scan tổng hợp, bộ `best` không tốt hơn đồng đều. Kết quả OCR vẫn là dữ liệu không tin cậy.
 
+## Giảm thao tác cho người dùng (không bỏ bước xác nhận)
+
+- Khi agent tạo mã xác nhận (đơn nghỉ qua chat, chuyển HR, thao tác web, MCP) và câu trả lời hiển thị mã đó, tin nhắn có nút "Xác nhận"/"Hủy" trên Telegram và Discord. Nút "Xác nhận" đi đúng chuỗi kiểm tra như `/confirm MÃ`; nút được gỡ ngay khi bấm để tránh chạy hai lần. Nút "Hủy" đặt bản nháp sang `cancelled` (chỉ chủ mã, chỉ khi còn chờ xác nhận); `hr_handoffs` thêm trạng thái `cancelled` (migration `0027`).
+- Duyệt hàng loạt chỉ áp dụng cho đơn nghỉ gửi qua chat, vì ngày nghỉ đã được chính nhân viên xác nhận bằng mã. Mỗi đơn chạy lại toàn bộ kiểm tra của duyệt lẻ trong transaction riêng; đơn lỗi không chặn đơn khác. Đơn qua email không được duyệt hàng loạt.
+- Với email, nếu bộ đọc khắt khe tìm được mã nhân viên và đúng hai ngày rõ ràng, các ô trên Dashboard được điền sẵn kèm nhắc HR đối chiếu email. Đề xuất không bao giờ được áp dụng tự động.
+- Báo cáo tuần chỉ đọc gửi qua Executive Bot vào thứ Hai 8 giờ (cấu hình `HR_WEEKLY_REPORT_*`), mỗi dòng lọc theo phạm vi `hr.leave.read`/`hr.contract.read` của người nhận; mỗi người tối đa một bản mỗi tuần.
+
