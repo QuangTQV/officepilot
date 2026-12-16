@@ -333,6 +333,14 @@ async def run() -> None:
                     logger.info("Sent %s HR reminder digest(s)", sent)
             except Exception:
                 logger.exception("HR reminder run failed")
+            try:
+                from apps.workers import hr_weekly_report
+
+                weekly = await hr_weekly_report.run_once()
+                if weekly:
+                    logger.info("Sent %s weekly HR report(s)", weekly)
+            except Exception:
+                logger.exception("Weekly HR report run failed")
             await asyncio.sleep(CHECK_INTERVAL_SECONDS)
     finally:
         heartbeat.cancel()
