@@ -147,3 +147,17 @@ def _valid_date(value: str) -> bool:
         return True
     except ValueError:
         return False
+
+
+VISION_POLICY_KEY = "llm_vision_policy"
+
+
+async def get_vision_policy(session: AsyncSession) -> dict[str, Any]:
+    """Whether images may be sent to a cloud (API) model; off unless a Superadmin allows it."""
+    row = await session.get(SystemSetting, VISION_POLICY_KEY)
+    if row is not None and isinstance(row.value, dict):
+        return {
+            "images_allow_cloud": bool(row.value.get("images_allow_cloud")),
+            "source": "database",
+        }
+    return {"images_allow_cloud": _env_flag("LLM_IMAGES_ALLOW_CLOUD"), "source": "environment"}

@@ -298,6 +298,52 @@ async def update_embedding_profile(
     return {"status": "saved", "source": "database"}
 
 
+class VisionPolicyUpdate(BaseModel):
+    images_allow_cloud: bool
+
+
+@router.get("/vision-policy")
+async def get_vision_policy_config(
+    session: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)
+):
+    await _require_superadmin(session, user)
+    from apps.core.app.services.tool_configuration import get_vision_policy
+
+    policy = await get_vision_policy(session)
+    await session.commit()
+    return policy
+
+
+@router.put("/vision-policy")
+async def update_vision_policy(
+    payload: VisionPolicyUpdate,
+    session: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Allow images (and the conversation sent with them) to reach a cloud vision model."""
+    await _require_superadmin(session, user)
+    from apps.core.app.services.tool_configuration import VISION_POLICY_KEY
+
+    value = {"images_allow_cloud": payload.images_allow_cloud}
+    row = await session.get(SystemSetting, VISION_POLICY_KEY)
+    if row is None:
+        session.add(SystemSetting(key=VISION_POLICY_KEY, value=value, updated_by=user.id))
+    else:
+        row.value = value
+        row.updated_by = user.id
+    await append_audit(
+        session,
+        actor_user_id=user.id,
+        action="llm_vision_policy_changed",
+        object_type="system_setting",
+        object_id=VISION_POLICY_KEY,
+        metadata=value,
+        ip_or_channel="dashboard",
+    )
+    await session.commit()
+    return {**value, "source": "database"}
+
+
 @router.get("/agent-prompt")
 async def get_agent_prompt(
     session: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)

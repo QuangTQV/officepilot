@@ -88,3 +88,9 @@
 - "Xử lý tùy biến" dùng tool phân tích bảng có các phép cố định thay vì chạy code tùy ý, vì AGENTS.md nguyên tắc 12 cấm tool chạy Python/SQL tùy ý.
 - Link chỉ được mở trong whitelist trình duyệt; link khác trên trang được liệt kê với `allowed=false` để người dùng biết, agent không mở.
 - Sửa lỗi: cột `verification_items.status` chỉ có 20 ký tự nên trạng thái `awaiting_confirmation` (21 ký tự) của đơn nghỉ gửi qua chat không lưu được trên PostgreSQL; migration `0030` nới lên 30.
+
+## Gửi ảnh tới model API (quyết định của chủ dự án, 16/12/2026)
+
+- Lượt có ảnh dùng profile LLM `vision` (thêm vào `config/llm.yaml`, mặc định cùng endpoint local; chỉnh provider/model trên Dashboard).
+- Mặc định ảnh chỉ đi tới model `local_only`. Chủ dự án yêu cầu cho phép dùng API: Superadmin bật "Cho phép gửi ảnh tới model API" (AI & nhà cung cấp → Đọc ảnh, env `LLM_IMAGES_ALLOW_CLOUD`). Khi bật, lượt có ảnh được gửi với độ nhạy `normal`, nên **ảnh và toàn bộ nội dung cuộc trò chuyện đi kèm** có thể tới nhà cung cấp đám mây dù `SENSITIVE_DATA_LOCAL_ONLY=true`. Đây là ngoại lệ có chủ đích với nguyên tắc 7; mọi lần đổi được ghi audit `llm_vision_policy_changed`.
+- Lượt không có ảnh vẫn theo chính sách dữ liệu cũ.

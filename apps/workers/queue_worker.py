@@ -25,6 +25,7 @@ from apps.core.app.security.crypto import decrypt_field
 from apps.core.app.services.audit import append_audit
 from apps.core.app.services.job_queue import claim_next_job
 from apps.core.app.services.llm_runtime import create_llm_gateway, load_agent_system_prompt
+from apps.core.app.services.tool_configuration import get_vision_policy
 from apps.workers.handoff_notifier import notify_resolved_handoffs
 from apps.workers.heartbeats import heartbeat_loop
 from packages.llm_gateway import LLMGateway
@@ -174,6 +175,15 @@ async def _renew_lease(job_id: Any, claimed_at: datetime | None) -> None:
 ATTACHMENT_PREVIEW_CHARS = 6000
 
 
+async def _image_profile(llm: LLMGateway) -> str | None:
+    """The ``vision`` profile when one is configured; otherwise images use agent_main."""
+    names = getattr(llm, "profile_names", None)
+    try:
+        return "vision" if names is not None and "vision" in await names() else None
+    except Exception:
+        return None
+
+
 async def attachment_context(session, user_id: Any, attachments: list[dict[str, Any]]) -> str:
     """Describe files sent with the message, with a short preview, for the model.
 
@@ -244,6 +254,7 @@ async def _process(job_id: Any, llm: LLMGateway) -> None:
                 sender_context = format_sender_context(
                     await load_sender_context(init_session, user)
                 )
+                vision_policy = await get_vision_policy(init_session)
                 if job_attachments:
                     request_text = request_text[:8000] + await attachment_context(
                         init_session, user_id, job_attachments
@@ -299,7 +310,11 @@ async def _process(job_id: Any, llm: LLMGateway) -> None:
                 _validate,
                 history=history,
                 system_prompt=await load_agent_system_prompt() + sender_context,
-                config=AgentConfig(turn_timeout_s=get_settings().llm_timeout_s),
+                config=AgentConfig(
+                    turn_timeout_s=get_settings().llm_timeout_s,
+                    image_profile=await _image_profile(llm),
+                    images_allow_cloud=vision_policy["images_allow_cloud"],
+                ),
                 is_cancelled=_is_cancelled,
                 job_id=str(job_uuid),
             )

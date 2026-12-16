@@ -73,6 +73,10 @@ class AgentConfig:
     turn_timeout_s: int = 90
     sensitivity: Literal["normal", "high"] = "high"
     parallel_tools: bool = True
+    # Turns carrying an image use this profile when configured; images go to a cloud
+    # profile only when a Superadmin allowed it (otherwise they stay local-only).
+    image_profile: str | None = None
+    images_allow_cloud: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -257,17 +261,20 @@ async def run_agent_turn(
 
         try:
             async with asyncio.timeout(cfg.turn_timeout_s):
+                has_image = any(
+                    block.type == "image" for message in messages for block in message.content
+                )
+                cloud_images = has_image and cfg.images_allow_cloud
                 req = ChatRequest(
                     messages=messages,
                     tools=tools,
                     timeout_s=cfg.turn_timeout_s,
-                    sensitivity=cfg.sensitivity,
-                    require_local=any(
-                        block.type == "image" for message in messages for block in message.content
-                    ),
+                    sensitivity="normal" if cloud_images else cfg.sensitivity,
+                    require_local=has_image and not cfg.images_allow_cloud,
                     job_id=job_id,
                 )
-                response = await llm.chat_stream(cfg.profile, req, on_text_delta=_on_delta)
+                profile = (cfg.image_profile or cfg.profile) if has_image else cfg.profile
+                response = await llm.chat_stream(profile, req, on_text_delta=_on_delta)
         except TimeoutError:
             await _emit(TurnEndEvent(turn=turn, stop_reason="timeout"))
             return AgentResult("", turns, "timeout", messages[1:], Usage(total_in, total_out))

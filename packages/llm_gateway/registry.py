@@ -112,6 +112,9 @@ class LLMGateway:
                     profiles[name].update(override)
         return profiles
 
+    async def profile_names(self) -> set[str]:
+        return set(await self._load_runtime_profiles())
+
     @staticmethod
     def _is_local(config: dict[str, Any]) -> bool:
         return config.get("data_policy") == "local_only"

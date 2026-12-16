@@ -235,6 +235,7 @@ export default function App() {
   const [llmTestResult, setLLMTestResult] = useState<{ healthy: boolean; detail?: string; model?: string } | null>(null);
   const [agentPrompt, setAgentPrompt] = useState("");
   const [agentPromptSource, setAgentPromptSource] = useState("built_in");
+  const [imagesAllowCloud, setImagesAllowCloud] = useState(false);
   const [gmailConfig, setGmailConfig] = useState<GmailWatcherConfig>({ query: "label:HR-AI is:unread", mailbox: "me", poll_seconds: 120, backend: "api", browser_account: "", send_enabled: false, source: "environment" });
   const [leaveCalendar, setLeaveCalendar] = useState<LeaveCalendar>({ working_days: [0,1,2,3,4], holidays: [], source: "environment" });
   const [embeddingProfile, setEmbeddingProfile] = useState<EmbeddingProfile | null>(null);
@@ -442,6 +443,7 @@ export default function App() {
     Promise.all([api<LLMProfile[]>("/llm-config/profiles"), api<{content:string;source:string}>("/llm-config/agent-prompt"), api<EmbeddingProfile>("/llm-config/embedding")])
       .then(([profiles, prompt, embedding]) => { setLlmProfiles(profiles); setSelectedLLMProfile((current) => profiles.some((profile) => profile.name === current) ? current : profiles[0]?.name ?? ""); setAgentPrompt(prompt.content); setAgentPromptSource(prompt.source); setEmbeddingProfile(embedding); })
       .catch((cause: unknown) => setError(message(cause)));
+    api<{ images_allow_cloud: boolean }>("/llm-config/vision-policy").then((policy) => setImagesAllowCloud(policy.images_allow_cloud)).catch((cause: unknown) => setError(message(cause)));
   }, [api, tab, user]);
 
   useEffect(() => {
@@ -1087,6 +1089,15 @@ export default function App() {
     finally { setTestingLLMProfile(false); }
   }
 
+  async function saveVisionPolicy(allow: boolean) {
+    if (allow && !window.confirm("Cho phép gửi ảnh tới model API? Ảnh và nội dung cuộc trò chuyện đi kèm (có thể có dữ liệu nhân sự) sẽ được gửi tới nhà cung cấp của profile vision.")) return;
+    try {
+      const saved = await api<{ images_allow_cloud: boolean }>("/llm-config/vision-policy", { method: "PUT", body: JSON.stringify({ images_allow_cloud: allow }) });
+      setImagesAllowCloud(saved.images_allow_cloud);
+      setNotice(saved.images_allow_cloud ? "Đã cho phép gửi ảnh tới model API." : "Ảnh chỉ được xử lý bằng model local.");
+    } catch (cause) { setError(message(cause)); }
+  }
+
   async function saveAgentPrompt(event: FormEvent) {
     event.preventDefault();
     if (!window.confirm("Lưu system prompt mới? Prompt áp dụng cho các job mới; hãy giữ nguyên các quy tắc an toàn và phân quyền.")) return;
@@ -1564,6 +1575,7 @@ export default function App() {
         </form>}
         {llmTestResult && <p className={llmTestResult.healthy ? "config-test success" : "config-test error"}>{llmTestResult.healthy ? `Kết nối thành công · ${llmTestResult.model ?? selectedLLMProfile}` : llmTestResult.detail ?? "Kết nối thất bại."}</p>}
         <div className="notice-box">Lưu profile trước khi bấm kiểm tra kết nối. API key Dashboard được mã hóa; để trống nếu muốn giữ nguyên. Profile <code>embedding</code> hiện do cấu hình BGE-M3 cục bộ quản lý riêng. Khi bật <code>local_only</code>, chỉ chọn endpoint nội bộ mà tổ chức kiểm soát.</div>
+        <section className="panel"><div className="panel-head"><div><h2>Đọc ảnh</h2><p className="muted">Lượt có ảnh (ảnh gửi trong chat, ảnh hướng dẫn website) dùng profile <code>vision</code>; chọn provider/model có khả năng xem ảnh ở danh sách profile phía trên.</p></div></div><label className="wide-field"><input type="checkbox" style={{ width: "auto" }} checked={imagesAllowCloud} onChange={(event) => void saveVisionPolicy(event.target.checked)} /> Cho phép gửi ảnh tới model API (đám mây)</label><p className="muted">{imagesAllowCloud ? "Đang bật: ảnh và nội dung cuộc trò chuyện đi kèm được gửi tới nhà cung cấp của profile vision, kể cả khi dữ liệu nhạy cảm mặc định chỉ xử lý local." : "Đang tắt: ảnh chỉ được gửi tới profile local_only; nếu chưa có model local xem được ảnh, trợ lý sẽ báo không đọc được."}</p></section>
         {embeddingProfile && <section className="panel"><div className="panel-head"><div><h2>Embedding & tìm kiếm ngữ nghĩa</h2><p className="muted">Đổi model hoặc dimensions có thể cần chạy scripts/rebuild_embeddings.py để đồng bộ vector cũ.</p></div></div><form className="form-grid" onSubmit={saveEmbeddingProfile}>
           <label>Provider<select value={embeddingProfile.provider} onChange={(event) => setEmbeddingProfile({ ...embeddingProfile, provider: event.target.value as EmbeddingProfile["provider"], data_policy: event.target.value === "azure_openai" ? "allow_cloud" : "local_only" })}><option value="sentence_transformers">Sentence Transformers (local)</option><option value="azure_openai">Azure OpenAI</option></select></label><label>Model<input value={embeddingProfile.model} onChange={(event) => setEmbeddingProfile({ ...embeddingProfile, model: event.target.value })} required /></label>
           {embeddingProfile.provider === "azure_openai" && <><label>Endpoint<input type="url" value={embeddingProfile.endpoint ?? ""} onChange={(event) => setEmbeddingProfile({ ...embeddingProfile, endpoint: event.target.value })} required /></label><label>Deployment<input value={embeddingProfile.deployment ?? ""} onChange={(event) => setEmbeddingProfile({ ...embeddingProfile, deployment: event.target.value })} required /></label><label>API key mới<input type="password" autoComplete="new-password" value={embeddingKey} onChange={(event) => setEmbeddingKey(event.target.value)} placeholder={embeddingProfile.api_key_configured ? "Đã cấu hình; để trống để giữ nguyên" : "Nhập API key"} /></label></>}
