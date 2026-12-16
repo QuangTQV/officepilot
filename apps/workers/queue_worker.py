@@ -103,11 +103,42 @@ STALE_CODE_REPLY = (
 )
 
 
+USED_CODE = "(mã cũ, đã hết hiệu lực)"
+
+
 def stale_confirmation_codes(reply: str, issued: list[str]) -> list[str]:
     """Confirmation codes the reply shows that no tool created during this job."""
     fresh = {code.upper() for code in issued}
-    stale = [code.upper() for code in CONFIRM_MENTION.findall(reply)]
-    return sorted({code for code in stale if code not in fresh})
+    stale = {code.upper() for code in CONFIRM_MENTION.findall(reply)} - fresh
+    if USED_CODE in reply:
+        # The model copied an earlier answer whose code was removed from the history.
+        stale.add(USED_CODE)
+    return sorted(stale)
+
+
+def forget_confirmation_codes(messages: list[Any], codes: list[str]) -> list[Any]:
+    """Remove one-time codes from the saved conversation.
+
+    A small model that sees an earlier answer with a code tends to copy it, code included,
+    instead of calling the tool again; the code is single-use, so the history never needs it.
+    """
+    known = {code.upper() for code in codes}
+
+    def scrub(text: str) -> str:
+        text = CONFIRM_MENTION.sub(lambda m: m.group(0).replace(m.group(1), USED_CODE), text)
+        for code in known:
+            text = text.replace(code, USED_CODE)
+        return text
+
+    cleaned = []
+    for message in messages:
+        blocks = []
+        for block in message.content:
+            if block.text and block.type in {"text", "tool_result"}:
+                block = dataclasses.replace(block, text=scrub(block.text))
+            blocks.append(block)
+        cleaned.append(dataclasses.replace(message, content=blocks))
+    return cleaned
 
 
 def telegram_html(text: str) -> str:
@@ -350,14 +381,14 @@ async def _process(job_id: Any, llm: LLMGateway) -> None:
                 images_allow_cloud=vision_policy["images_allow_cloud"],
             )
 
-            async def _run(extra_prompt: str = ""):
+            async def _run(extra_prompt: str = "", past: list[Any] | None = None):
                 return await run_agent_turn(
                     llm,
                     authorized_tools,
                     request_text[: 8000 + 40_000],
                     _execute,
                     _validate,
-                    history=history,
+                    history=history if past is None else past,
                     system_prompt=base_prompt + extra_prompt,
                     config=agent_config,
                     is_cancelled=_is_cancelled,
@@ -367,16 +398,23 @@ async def _process(job_id: Any, llm: LLMGateway) -> None:
             agent_result = await _run()
             stale = stale_confirmation_codes(agent_result.text or "", confirmation_codes)
             if stale and agent_result.stopped_reason != "cancelled":
-                # The model copied an old code from history instead of calling the tool.
+                # The model copied an earlier answer instead of calling the tool. Repeated
+                # requests in the history make it copy again, so retry without the history;
+                # the conversation then starts over from this request.
                 logger.warning("Job %s: reply reused confirmation codes no tool issued", job_uuid)
-                agent_result = await _run(STALE_CODE_NOTE.format(codes=", ".join(stale)))
+                agent_result = await _run(STALE_CODE_NOTE.format(codes=", ".join(stale)), [])
                 if stale_confirmation_codes(agent_result.text or "", confirmation_codes):
-                    agent_result = dataclasses.replace(agent_result, text=STALE_CODE_REPLY)
+                    agent_result = dataclasses.replace(
+                        agent_result, text=STALE_CODE_REPLY, messages=[]
+                    )
             if agent_result.stopped_reason == "cancelled":
                 cancelled = True
                 response_text = "Yêu cầu đã được dừng."
             else:
-                await _save_history(session_key, agent_result.messages)
+                await _save_history(
+                    session_key,
+                    forget_confirmation_codes(agent_result.messages, confirmation_codes),
+                )
                 if agent_result.stopped_reason == "max_turns" and not agent_result.text:
                     response_text = (
                         "Đã đạt giới hạn bước xử lý. Vui lòng hỏi lại với yêu cầu cụ thể hơn."

@@ -580,6 +580,13 @@ async def test_worker_retries_when_reply_reuses_an_old_confirmation_code(
     jobs = {"j": _FakeJob("j", "u", platform="telegram")}
     notified: list[tuple[str, str | None]] = []
     queue_worker = _patch_worker(monkeypatch, jobs, {"u": _FakeUser("u")}, notified)
+    queue_worker.SESSIONS.save(
+        ("telegram", "100", "u"),
+        [
+            Message("user", [Block("text", text="Lượt cũ: xin nghỉ")]),
+            Message("assistant", [Block("text", text="Mã đơn: /confirm QLDC2345")]),
+        ],
+    )
     provider = FakeProvider(
         [
             # The model copies a code from an earlier message without calling the tool.
@@ -592,9 +599,19 @@ async def test_worker_retries_when_reply_reuses_an_old_confirmation_code(
         ]
     )
     await queue_worker._process("j", _make_gateway(tmp_path, monkeypatch, provider))
-    retry_system = [m for m in provider.requests[1].messages if m.role == "system"]
-    assert "QLDC2345" in retry_system[0].content[0].text
+    first, retry = provider.requests[0].messages, provider.requests[1].messages
+    assert "QLDC2345" in [m for m in retry if m.role == "system"][0].content[0].text
+
+    # The retry starts from this request only: the history it copied from is left out.
+    def texts(messages):
+        return " ".join(b.text or "" for m in messages for b in m.content)
+
+    assert "Lượt cũ" in texts(first) and "Lượt cũ" not in texts(retry)
     assert notified == [("Gửi `/confirm NEWC2345` để gửi HR", "NEWC2345")]
+    # One-time codes never stay in the saved conversation.
+    saved = queue_worker.SESSIONS.get(("telegram", "100", "u"))
+    texts = " ".join(b.text or "" for m in saved for b in m.content)
+    assert "NEWC2345" not in texts and queue_worker.USED_CODE in texts
 
 
 @pytest.mark.asyncio
@@ -613,6 +630,14 @@ async def test_worker_never_shows_a_code_no_tool_issued(
     await queue_worker._process("j", _make_gateway(tmp_path, monkeypatch, provider))
     assert notified == [(queue_worker.STALE_CODE_REPLY, None)]
     assert "QLDC2345" not in jobs["j"].result["text"]
+    assert queue_worker.SESSIONS.get(("telegram", "100", "u")) == []
+
+
+def test_copying_a_scrubbed_answer_counts_as_stale():
+    from apps.workers import queue_worker
+
+    copied = f"Đã soạn đơn. Gõ /confirm {queue_worker.USED_CODE}"
+    assert queue_worker.stale_confirmation_codes(copied, []) == [queue_worker.USED_CODE]
 
 
 def test_stale_codes_and_telegram_html():
