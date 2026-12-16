@@ -34,7 +34,7 @@ export function EmailReplyPanel({ api, itemId, onError, onNotice }: { api: Api; 
   return (
     <div className="email-reply">
       <h4>Trả lời người gửi</h4>
-      {!draft.enabled && <p className="muted">Gửi email đang tắt. Superadmin bật bằng <code>GMAIL_SEND_ENABLED=true</code>; bạn vẫn có thể xem bản nháp.</p>}
+      {!draft.enabled && <p className="muted">Gửi email đang tắt. Superadmin bật trong Vận hành → Gmail; bạn vẫn có thể xem bản nháp.</p>}
       <p className="muted">Gửi tới: <strong>{draft.to_address ?? "địa chỉ không hợp lệ"}</strong> · Tiêu đề: {draft.subject}. Người nhận luôn là người đã gửi email gốc, trong cùng luồng thư.</p>
       {!prepared && <>
         <textarea rows={9} value={body} maxLength={5000} onChange={(event) => setBody(event.target.value)} aria-label="Nội dung email trả lời" />

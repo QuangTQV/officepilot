@@ -7,7 +7,7 @@ import struct
 import uuid
 from io import BytesIO
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from zipfile import BadZipFile, ZipFile
 
 from fastapi import (
@@ -66,6 +66,12 @@ class GmailWatcherConfigUpdate(BaseModel):
     query: str = Field(min_length=1, max_length=500)
     mailbox: str = Field(min_length=1, max_length=320)
     poll_seconds: int = Field(ge=30, le=3600)
+    # "browser": read and reply through the HR person's signed-in Chrome (owner decision).
+    backend: Literal["api", "browser"] = "api"
+    browser_account: str = Field(
+        default="", max_length=254, pattern=r"^$|^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$"
+    )
+    send_enabled: bool = False
 
 
 class LeaveCalendarUpdate(BaseModel):

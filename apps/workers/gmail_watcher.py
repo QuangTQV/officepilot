@@ -438,6 +438,122 @@ async def notify_rejected_chat_submissions() -> int:
     return delivered
 
 
+async def _store_message(
+    session,
+    key: str,
+    *,
+    gmail_id: str,
+    thread_id: str | None,
+    from_address: str,
+    subject: str,
+    received_at: datetime,
+    body: str,
+    header_map: dict[str, str],
+) -> None:
+    """Store one message and queue it for HR; shared by the API and Chrome paths."""
+    probable_leave = _is_probable_leave(subject, body, header_map)
+    row = EmailMessage(
+        gmail_message_id=gmail_id,
+        thread_id=thread_id,
+        from_address=from_address,
+        subject=subject,
+        received_at=received_at,
+        body_text=encrypt_field(body if probable_leave else "", key),
+        classification="leave_request" if probable_leave else "other",
+        process_status="needs_verification" if probable_leave else "stored",
+        parse_result={},
+    )
+    session.add(row)
+    await session.flush()
+    if probable_leave:
+        intent_reason = _change_reason(subject, body)
+        duplicate_id = None
+        approved = False
+        if intent_reason is None:
+            duplicate_id = await _find_duplicate(
+                session, _parse_request(body), row.thread_id, row.received_at
+            )
+        if duplicate_id is not None:
+            row.process_status = "duplicate"
+            row.parse_result = {"duplicate_of": str(duplicate_id)}
+            await append_audit(
+                session,
+                action="leave_email_duplicate_skipped",
+                object_type="email_message",
+                object_id=str(row.id),
+                metadata={"duplicate_leave_request_id": str(duplicate_id)},
+                ip_or_channel="gmail_watcher",
+            )
+        else:
+            if intent_reason is None:
+                approved = await _auto_approve(
+                    session,
+                    body,
+                    row.id,
+                    subject,
+                    from_address,
+                    header_map.get("authentication-results", ""),
+                )
+        if duplicate_id is None and approved:
+            row.process_status = "auto_approved"
+            row.parse_result = {"auto_approved": True}
+        elif duplicate_id is None:
+            item_payload: dict[str, object] = {
+                "subject": subject,
+                "from_address": from_address,
+            }
+            proposed = proposed_leave(body) if intent_reason is None else None
+            if proposed:
+                # A prefill for HR to check against the email; never applied alone.
+                item_payload["proposed"] = proposed
+            session.add(
+                VerificationItem(
+                    item_type="leave_email",
+                    ref_id=row.id,
+                    reason_code=intent_reason or "leave_email_requires_hr_review",
+                    payload=item_payload,
+                    status="open",
+                )
+            )
+
+
+async def poll_browser_once(key: str, watcher_config: dict[str, Any]) -> int:
+    """Read Gmail in the HR person's signed-in Chrome through the Desktop Agent.
+
+    The page gives no Authentication-Results, so these messages never pass the
+    automatic-approval gate and always wait for HR.
+    """
+    request: dict[str, Any] = {"query": watcher_config["query"], "max_messages": 20}
+    if watcher_config.get("browser_account"):
+        request["account"] = watcher_config["browser_account"]
+    data = await gmail_client.desktop_gmail("/gmail/fetch", request)
+    inserted = 0
+    async with SessionLocal() as session:
+        for item in data.get("messages") or []:
+            if not isinstance(item, dict):
+                continue
+            gmail_id = str(item.get("message_id") or "")[:128]
+            if not re.fullmatch(r"[A-Za-z0-9_-]{6,128}", gmail_id) or await session.scalar(
+                select(EmailMessage.id).where(EmailMessage.gmail_message_id == gmail_id)
+            ):
+                continue
+            thread_id = str(item.get("thread_id") or "")[:128] or None
+            await _store_message(
+                session,
+                key,
+                gmail_id=gmail_id,
+                thread_id=thread_id,
+                from_address=str(item.get("from_address") or "unknown")[:320],
+                subject=str(item.get("subject") or "(không có tiêu đề)")[:1000],
+                received_at=datetime.now(UTC),  # when HR's Gmail showed it
+                body=str(item.get("body") or "")[:100_000],
+                header_map={},
+            )
+            inserted += 1
+        await session.commit()
+    return inserted
+
+
 async def poll_once() -> int:
     settings = get_settings()
     key = settings.field_encryption_key.get_secret_value()
@@ -445,6 +561,8 @@ async def poll_once() -> int:
         raise RuntimeError("FIELD_ENCRYPTION_KEY is required before storing Gmail content")
     async with SessionLocal() as config_session:
         watcher_config = await get_gmail_watcher_config(config_session)
+    if watcher_config["backend"] == "browser":
+        return await poll_browser_once(key, watcher_config)
     async with httpx.AsyncClient(timeout=30) as http:
         token = await _access_token(http)
         mailbox = watcher_config["mailbox"]
@@ -485,70 +603,17 @@ async def poll_once() -> int:
                         received_at = parsedate_to_datetime(date_header).astimezone(UTC)
                 except (TypeError, ValueError, OverflowError):
                     pass
-                probable_leave = _is_probable_leave(subject, body, header_map)
-                row = EmailMessage(
-                    gmail_message_id=gmail_id,
+                await _store_message(
+                    session,
+                    key,
+                    gmail_id=gmail_id,
                     thread_id=data.get("threadId"),
                     from_address=from_address,
                     subject=subject,
                     received_at=received_at,
-                    body_text=encrypt_field(body if probable_leave else "", key),
-                    classification="leave_request" if probable_leave else "other",
-                    process_status="needs_verification" if probable_leave else "stored",
-                    parse_result={},
+                    body=body,
+                    header_map=header_map,
                 )
-                session.add(row)
-                await session.flush()
-                if probable_leave:
-                    intent_reason = _change_reason(subject, body)
-                    duplicate_id = None
-                    approved = False
-                    if intent_reason is None:
-                        duplicate_id = await _find_duplicate(
-                            session, _parse_request(body), row.thread_id, row.received_at
-                        )
-                    if duplicate_id is not None:
-                        row.process_status = "duplicate"
-                        row.parse_result = {"duplicate_of": str(duplicate_id)}
-                        await append_audit(
-                            session,
-                            action="leave_email_duplicate_skipped",
-                            object_type="email_message",
-                            object_id=str(row.id),
-                            metadata={"duplicate_leave_request_id": str(duplicate_id)},
-                            ip_or_channel="gmail_watcher",
-                        )
-                    else:
-                        if intent_reason is None:
-                            approved = await _auto_approve(
-                                session,
-                                body,
-                                row.id,
-                                subject,
-                                from_address,
-                                header_map.get("authentication-results", ""),
-                            )
-                    if duplicate_id is None and approved:
-                        row.process_status = "auto_approved"
-                        row.parse_result = {"auto_approved": True}
-                    elif duplicate_id is None:
-                        item_payload: dict[str, object] = {
-                            "subject": subject,
-                            "from_address": from_address,
-                        }
-                        proposed = proposed_leave(body) if intent_reason is None else None
-                        if proposed:
-                            # A prefill for HR to check against the email; never applied alone.
-                            item_payload["proposed"] = proposed
-                        session.add(
-                            VerificationItem(
-                                item_type="leave_email",
-                                ref_id=row.id,
-                                reason_code=intent_reason or "leave_email_requires_hr_review",
-                                payload=item_payload,
-                                status="open",
-                            )
-                        )
                 inserted += 1
             await session.commit()
         return inserted

@@ -86,7 +86,7 @@ type ContractTemplateRecord = { id: string; name: string; contract_type: string;
 type ContractRecord = { id: string; employee_id: string; employee_name: string; contract_no: string; contract_type: string; start_date: string; end_date: string | null; status: string; has_file: boolean };
 type ContractDraftInfo = { draft_id: string; confirmation_hash: string; employee: string; contract_no: string; contract_type: string; start_date: string; end_date: string | null; expires_at: string; confirmation_required: boolean; preview_text: string };
 type LeaveAutoApprovalConfig = { enabled: boolean; max_days: number; source: "database" | "environment" | "default" };
-type GmailWatcherConfig = { query: string; mailbox: string; poll_seconds: number; source: string };
+type GmailWatcherConfig = { query: string; mailbox: string; poll_seconds: number; backend: "api" | "browser"; browser_account: string; send_enabled: boolean; source: string };
 type LeaveCalendar = { working_days: number[]; holidays: string[]; source: string };
 type BrowserPolicy = { domains: string[]; actions: Array<"read" | "fill" | "select" | "click" | "press" | "submit">; source: string };
 type BrowserDomainGuide = { domain: string; instructions: string; has_image: boolean; image_sha256: string | null; image_bytes: number | null; created_at: string; updated_at: string };
@@ -235,7 +235,7 @@ export default function App() {
   const [llmTestResult, setLLMTestResult] = useState<{ healthy: boolean; detail?: string; model?: string } | null>(null);
   const [agentPrompt, setAgentPrompt] = useState("");
   const [agentPromptSource, setAgentPromptSource] = useState("built_in");
-  const [gmailConfig, setGmailConfig] = useState<GmailWatcherConfig>({ query: "label:HR-AI is:unread", mailbox: "me", poll_seconds: 120, source: "environment" });
+  const [gmailConfig, setGmailConfig] = useState<GmailWatcherConfig>({ query: "label:HR-AI is:unread", mailbox: "me", poll_seconds: 120, backend: "api", browser_account: "", send_enabled: false, source: "environment" });
   const [leaveCalendar, setLeaveCalendar] = useState<LeaveCalendar>({ working_days: [0,1,2,3,4], holidays: [], source: "environment" });
   const [embeddingProfile, setEmbeddingProfile] = useState<EmbeddingProfile | null>(null);
   const [embeddingKey, setEmbeddingKey] = useState("");
@@ -1178,7 +1178,7 @@ export default function App() {
   async function saveGmailConfig(event: FormEvent) {
     event.preventDefault();
     try {
-      setGmailConfig(await api<GmailWatcherConfig>("/tool-config/gmail", { method: "PUT", body: JSON.stringify({ query: gmailConfig.query, mailbox: gmailConfig.mailbox, poll_seconds: gmailConfig.poll_seconds }) }));
+      setGmailConfig(await api<GmailWatcherConfig>("/tool-config/gmail", { method: "PUT", body: JSON.stringify({ query: gmailConfig.query, mailbox: gmailConfig.mailbox, poll_seconds: gmailConfig.poll_seconds, backend: gmailConfig.backend, browser_account: gmailConfig.browser_account.trim(), send_enabled: gmailConfig.send_enabled }) }));
       setNotice("Đã lưu cấu hình Gmail; watcher sẽ dùng cấu hình mới ở lần poll tiếp theo.");
     } catch (cause) { setError(message(cause)); }
   }
@@ -1587,7 +1587,7 @@ export default function App() {
         </section>
         <section className="panel">
           <div className="panel-head"><div><h2>Kết nối Gmail watcher</h2><p className="muted">OAuth credential vẫn nằm ngoài Dashboard; các tham số truy vấn và tần suất poll được lưu trong DB.</p></div></div>
-          <form className="form-grid" onSubmit={saveGmailConfig}><label>Mailbox<input value={gmailConfig.mailbox} onChange={(event) => setGmailConfig({ ...gmailConfig, mailbox: event.target.value })} required /></label><label>Khoảng poll (giây)<input type="number" min={30} max={3600} value={gmailConfig.poll_seconds} onChange={(event) => setGmailConfig({ ...gmailConfig, poll_seconds: Number(event.target.value) })} required /></label><label className="wide-field">Gmail query<input value={gmailConfig.query} onChange={(event) => setGmailConfig({ ...gmailConfig, query: event.target.value })} maxLength={500} required /></label><p className="muted wide-field">Nguồn cấu hình: {gmailConfig.source === "database" ? "Dashboard" : "biến môi trường"}. Cần cấp quyền Gmail read-only và nhãn phù hợp.</p><button className="primary">Lưu Gmail watcher</button></form>
+          <form className="form-grid" onSubmit={saveGmailConfig}><label>Cách truy cập Gmail<select value={gmailConfig.backend} onChange={(event) => setGmailConfig({ ...gmailConfig, backend: event.target.value as GmailWatcherConfig["backend"] })}><option value="api">Gmail API (Google OAuth)</option><option value="browser">Chrome đã đăng nhập trên máy HR</option></select></label>{gmailConfig.backend === "browser" ? <label>Tài khoản Gmail trong Chrome (tùy chọn)<input type="email" value={gmailConfig.browser_account} onChange={(event) => setGmailConfig({ ...gmailConfig, browser_account: event.target.value })} placeholder="hr@congty.vn" maxLength={254} /></label> : null}<label className="wide-field"><input type="checkbox" style={{ width: "auto" }} checked={gmailConfig.send_enabled} onChange={(event) => setGmailConfig({ ...gmailConfig, send_enabled: event.target.checked })} /> Cho phép HR gửi email trả lời (luôn cần xem trước và xác nhận)</label>{gmailConfig.backend === "browser" ? <p className="notice-box wide-field">Chế độ Chrome: Desktop Agent mở Gmail trong Chrome mà HR đã tự đăng nhập (chạy với --remote-debugging-port). Email mở ra sẽ thành đã đọc; trang Gmail không có kết quả xác thực SPF/DKIM nên không bao giờ tự duyệt nghỉ phép. Trước khi bấm Gửi, agent kiểm tra người nhận đúng là người gửi email gốc. Giao diện Gmail thay đổi có thể làm chế độ này ngừng chạy.</p> : null}<label>Mailbox<input value={gmailConfig.mailbox} onChange={(event) => setGmailConfig({ ...gmailConfig, mailbox: event.target.value })} required /></label><label>Khoảng poll (giây)<input type="number" min={30} max={3600} value={gmailConfig.poll_seconds} onChange={(event) => setGmailConfig({ ...gmailConfig, poll_seconds: Number(event.target.value) })} required /></label><label className="wide-field">Gmail query<input value={gmailConfig.query} onChange={(event) => setGmailConfig({ ...gmailConfig, query: event.target.value })} maxLength={500} required /></label><p className="muted wide-field">Nguồn cấu hình: {gmailConfig.source === "database" ? "Dashboard" : "biến môi trường"}. {gmailConfig.backend === "api" ? " Cần cấp quyền Gmail read-only (và gmail.send nếu cho phép gửi) cùng nhãn phù hợp." : " Mailbox chỉ dùng cho Gmail API; Chrome dùng tài khoản đã đăng nhập."}</p><button className="primary">Lưu Gmail watcher</button></form>
         </section>
         <section className="panel">
           <div className="panel-head"><div><h2>Tài liệu tham chiếu theo tool</h2><p className="muted">Tệp được trích văn bản, mã hóa khi lưu và chỉ được tìm trong phạm vi tool người dùng có quyền. Nội dung trích dẫn được xem là dữ liệu không tin cậy.</p></div></div>

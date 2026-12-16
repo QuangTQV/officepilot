@@ -117,3 +117,39 @@ async def send_message(
     )
     response.raise_for_status()
     return str(response.json().get("id", ""))
+
+
+class DesktopGmailError(RuntimeError):
+    """The Desktop Agent could not complete a Gmail step in Chrome."""
+
+    def __init__(self, code: str, status_code: int | None = None) -> None:
+        super().__init__(code)
+        self.code = code
+        self.status_code = status_code
+
+
+async def desktop_gmail(path: str, payload: dict, *, timeout: float = 180) -> dict:
+    """Run one fixed Gmail procedure (``/gmail/fetch`` or ``/gmail/reply``) in Chrome."""
+    from apps.core.app.config import get_settings
+
+    settings = get_settings()
+    token = settings.desktop_agent_token.get_secret_value()
+    if not token:
+        raise DesktopGmailError("desktop_agent_not_configured")
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as http:
+            response = await http.post(
+                f"{settings.desktop_agent_url.rstrip('/')}{path}",
+                headers={"X-Internal-Token": token},
+                json=payload,
+            )
+    except httpx.TimeoutException as exc:
+        raise DesktopGmailError("unknown_outcome_timeout") from exc
+    except httpx.HTTPError as exc:
+        raise DesktopGmailError("desktop_agent_unavailable") from exc
+    if response.status_code >= 400:
+        raise DesktopGmailError(f"desktop_http_{response.status_code}", response.status_code)
+    data = response.json()
+    if not isinstance(data, dict):
+        raise DesktopGmailError("desktop_bad_response")
+    return data

@@ -106,6 +106,22 @@ async def test_reply_is_previewed_confirmed_once_and_sent_in_thread(monkeypatch)
 
     monkeypatch.setattr(email_replies.httpx, "AsyncClient", client_factory)
     monkeypatch.setattr(gmail_client, "access_token", fake_token)
+    gmail_config = {"send_enabled": False, "backend": "api", "browser_account": ""}
+
+    async def fake_config(_session):
+        return dict(gmail_config)
+
+    monkeypatch.setattr(email_replies, "_gmail_config", fake_config)
+    chrome_calls: list[tuple[str, dict]] = []
+    chrome_status = {"code": None}
+
+    async def fake_desktop(path, payload, **_kwargs):
+        chrome_calls.append((path, payload))
+        if chrome_status["code"]:
+            raise gmail_client.DesktopGmailError("x", chrome_status["code"])
+        return {"ok": True}
+
+    monkeypatch.setattr(gmail_client, "desktop_gmail", fake_desktop)
 
     engine = create_async_engine(DATABASE_URL)
     factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
@@ -154,12 +170,9 @@ async def test_reply_is_previewed_confirmed_once_and_sent_in_thread(monkeypatch)
     client = real_client(transport=httpx.ASGITransport(app=app), base_url="http://t")
     body = {"verification_item_id": str(item.id), "body": "Chào anh, HR cần mã nhân viên."}
     try:
-        monkeypatch.setenv("GMAIL_SEND_ENABLED", "false")
-        get_settings.cache_clear()
         assert (await client.post("/api/v1/email-replies/prepare", json=body)).status_code == 409
 
-        monkeypatch.setenv("GMAIL_SEND_ENABLED", "true")
-        get_settings.cache_clear()
+        gmail_config["send_enabled"] = True
         current["user"] = staff.id
         assert (await client.post("/api/v1/email-replies/prepare", json=body)).status_code == 403
 
@@ -203,6 +216,34 @@ async def test_reply_is_previewed_confirmed_once_and_sent_in_thread(monkeypatch)
             json={"confirmation_hash": prepared["confirmation_hash"]},
         )
         assert refused.status_code == 502 and "gmail.send" in refused.json()["detail"]
+
+        # Chrome mode: the Desktop Agent replies in the thread to the original sender only.
+        gmail_config.update(backend="browser", browser_account="hr@example.test")
+        prepared = (await client.post("/api/v1/email-replies/prepare", json=body)).json()
+        assert chrome_calls == []
+        via_chrome = await client.post(
+            f"/api/v1/email-replies/{prepared['id']}/send",
+            json={"confirmation_hash": prepared["confirmation_hash"]},
+        )
+        assert via_chrome.status_code == 200 and via_chrome.json()["status"] == "sent"
+        assert chrome_calls[-1] == (
+            "/gmail/reply",
+            {
+                "thread_id": f"t-{tag}",
+                "expected_recipient": "a.nguyen@example.test",
+                "body": "Chào anh, HR cần mã nhân viên.",
+                "account": "hr@example.test",
+            },
+        )
+        assert len(sent) == 2  # the API was not used in Chrome mode (1 sent + 1 refused)
+
+        chrome_status["code"] = 409
+        prepared = (await client.post("/api/v1/email-replies/prepare", json=body)).json()
+        mismatch = await client.post(
+            f"/api/v1/email-replies/{prepared['id']}/send",
+            json={"confirmation_hash": prepared["confirmation_hash"]},
+        )
+        assert mismatch.status_code == 502 and "không khớp" in mismatch.json()["detail"]
     finally:
         await client.aclose()
         app.dependency_overrides.clear()
@@ -213,7 +254,8 @@ async def test_reply_is_previewed_confirmed_once_and_sent_in_thread(monkeypatch)
                 select(OutgoingEmail).where(OutgoingEmail.source_email_id == message.id)
             )
         ).all()
-        assert sorted(r.status for r in rows) == ["failed", "sent"]
+        assert sorted(r.status for r in rows) == ["failed", "failed", "sent", "sent"]
+        assert {r.error for r in rows} == {None, "gmail_http_403", "browser_recipient_mismatch"}
         assert all("mã nhân viên" not in r.body_enc for r in rows)
         logs = (
             await session.scalars(select(AuditLog).where(AuditLog.object_type == "outgoing_email"))

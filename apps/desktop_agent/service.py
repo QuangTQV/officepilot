@@ -1122,6 +1122,7 @@ async def write_file(
 
 
 from apps.desktop_agent import browser as _browser  # noqa: E402,F401
+from apps.desktop_agent import gmail_browser as _gmail_browser  # noqa: E402,F401
 
 if __name__ == "__main__":
     import uvicorn

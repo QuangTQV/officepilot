@@ -68,5 +68,15 @@
 - Người nhận cố định là địa chỉ đã gửi email gốc, gửi trong cùng luồng thư (threadId, In-Reply-To); không nhập được người nhận khác, CC hay BCC.
 - Bản nháp lấy từ mẫu có sẵn theo `reason_code`, không dùng LLM. Người gửi xem trước, rồi xác nhận một lần trong 10 phút; Core chỉ gửi đúng nội dung đã lưu (mã hóa, có hash). Bảng `outgoing_emails` (migration `0028`) lưu lịch sử. Audit ghi tên miền người nhận và độ dài nội dung, không ghi nội dung.
 - Agent trong chat không có tool gửi email.
+- Bật/tắt gửi nay chỉnh được trên Dashboard (Vận hành → Gmail); `GMAIL_SEND_ENABLED` chỉ dùng khi chưa lưu cấu hình nào.
 - Gmail lỗi thì trạng thái là `failed`, không bao giờ báo đã gửi; khi hết thời gian chờ thì nhắc kiểm tra thư mục Đã gửi trước khi gửi lại.
+
+## Gmail qua Chrome đã đăng nhập (quyết định của chủ dự án, 16/12/2026)
+
+- Chủ dự án muốn agent dùng Gmail như người thật, không cần Google OAuth, và chấp nhận các rủi ro đã được nêu: nội dung email có thể chứa câu lệnh lừa agent; trang Gmail không cho kết quả SPF/DKIM; giao diện Gmail đổi có thể làm chức năng ngừng chạy; Google có thể nghi thao tác tự động.
+- Mặc định vẫn là Gmail API. Superadmin chọn "Chrome đã đăng nhập trên máy HR" trong Vận hành → Gmail (`backend=browser`, có thể đặt tài khoản `browser_account`); env tương ứng `GMAIL_BACKEND`, `GMAIL_BROWSER_ACCOUNT`.
+- Không có LLM điều khiển Gmail. Desktop Agent chỉ có hai thủ tục cố định: `/gmail/fetch` (đọc thư khớp query) và `/gmail/reply` (trả lời trong một luồng). Mọi request ngoài các tên miền Google bị chặn; không đọc cookie, mật khẩu hay storage (nguyên tắc 11 vẫn giữ: HR tự đăng nhập, agent chỉ dùng phiên đang mở). Đây là ngoại lệ có chủ đích với whitelist trình duyệt chung.
+- Gửi vẫn cần xem trước + xác nhận như chế độ API. Trước khi bấm Gửi, Desktop Agent đọc người nhận trong ô trả lời; khác đúng một địa chỉ là người gửi email gốc thì hủy nháp, không gửi và báo lỗi.
+- Thư đọc từ Chrome không có header xác thực nên **không bao giờ được tự duyệt nghỉ phép**; luôn vào hàng HR xác minh. Mở thư trong Gmail sẽ đánh dấu đã đọc. Thời điểm nhận ghi là lúc watcher đọc thấy thư.
+- Chưa thử với hộp thư Gmail thật; selector giao diện Gmail có thể cần chỉnh.
 
