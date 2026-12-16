@@ -183,7 +183,7 @@ async def test_confirm_moves_submission_into_hr_queue_once():
     confirmed = await ls.confirm_leave_submission(session, user, "telegram", 111, code)
     assert confirmed.status == "open"
     assert confirmed.confirmation_code_hash is None and confirmed.expires_at is None
-    with pytest.raises(ls.LeaveSubmissionError, match="đã được xử lý"):
+    with pytest.raises(ls.LeaveSubmissionError, match="đã được xác nhận"):
         await ls.confirm_leave_submission(
             _Session(scalar=[item], objects={str(employee.id): employee}),
             user,

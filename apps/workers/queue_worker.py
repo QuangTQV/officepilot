@@ -142,6 +142,29 @@ def forget_confirmation_codes(messages: list[Any], codes: list[str]) -> list[Any
     return cleaned
 
 
+def _is_question(message: Any) -> bool:
+    return message.role == "user" and any(block.type == "text" for block in message.content)
+
+
+def drop_repeated_question(messages: list[Any], question: str) -> list[Any]:
+    """Remove earlier turns that asked exactly this question.
+
+    Asked again, a small model copies its old answer instead of calling the tools, so a
+    status that changed since (an approved request, a newly published policy) came back
+    stale, and so did any answer it had got wrong the first time.
+    """
+    target = " ".join(question.casefold().split())
+    kept: list[Any] = []
+    skipping = False
+    for message in messages:
+        if _is_question(message):
+            text = " ".join(block.text or "" for block in message.content if block.type == "text")
+            skipping = " ".join(text.casefold().split()) == target
+        if not skipping:
+            kept.append(message)
+    return kept
+
+
 def telegram_html(text: str) -> str:
     """Render the light Markdown the model writes (bold, code, headings) as Telegram HTML."""
     escaped = html.escape(text, quote=False)
@@ -335,6 +358,7 @@ async def _process(job_id: Any, llm: LLMGateway) -> None:
             history = await _load_history(session_key)
             # Recorded by the worker, so the model cannot rewrite what HR will read.
             conversation = conversation_excerpt(history, user_message[:8000])
+            history = drop_repeated_question(history, user_message)
 
             async def _validate(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
                 async with SessionLocal() as val_session:

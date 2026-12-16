@@ -24,6 +24,7 @@ from apps.core.app.models.hr import Employee, User
 from apps.core.app.rbac.authorize import ResourceContext, authorize
 from apps.core.app.security.crypto import decrypt_field, encrypt_field
 from apps.core.app.services.audit import append_audit
+from apps.core.app.services.confirmation_messages import processed_message
 
 CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 HANDOFF_TTL = timedelta(minutes=15)
@@ -193,7 +194,7 @@ async def confirm_handoff(
     if item is None or item.platform != platform or item.platform_user_id != platform_user_id:
         raise HandoffNotFound
     if item.status != "awaiting_confirmation":
-        raise HandoffError("Yêu cầu này đã được xử lý.")
+        raise HandoffError(processed_message(item.status))
     now = datetime.now(UTC)
     if item.expires_at is None or item.expires_at <= now:
         item.status = "expired"

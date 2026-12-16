@@ -341,9 +341,12 @@ async def test_cancel_batch_approve_and_weekly_report_on_postgres(monkeypatch):
         async with factory() as s:
             yield s
 
-    async def override_user():
-        async with factory() as s:
-            return await s.get(User, hr.id)
+    from fastapi import Depends
+
+    async def override_user(s=Depends(get_db)):
+        # Same request session as the endpoint, like the real dependency: a rollback there
+        # expires this user too (that once crashed batch approval with a 500).
+        return await s.get(User, hr.id)
 
     app.dependency_overrides[get_db] = override_db
     app.dependency_overrides[dependencies.get_current_user] = override_user
@@ -369,11 +372,12 @@ async def test_cancel_batch_approve_and_weekly_report_on_postgres(monkeypatch):
 
         batch = await client.post(
             "/api/v1/verification-items/batch-approve",
-            json={"item_ids": [str(ok_item.id), str(too_long.id), str(uuid.uuid4())]},
+            # A failing item first: the items after it must still be processed.
+            json={"item_ids": [str(too_long.id), str(ok_item.id), str(uuid.uuid4())]},
         )
         assert batch.status_code == 200, batch.text
         statuses = [entry["status"] for entry in batch.json()["results"]]
-        assert statuses == ["approved", "failed", "skipped"], batch.json()
+        assert statuses == ["failed", "approved", "skipped"], batch.json()
     finally:
         await client.aclose()
         app.dependency_overrides.clear()

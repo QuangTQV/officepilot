@@ -23,6 +23,7 @@ from apps.core.app.models.hr import Employee, LeaveBalance, LeaveRequest, User
 from apps.core.app.rbac.authorize import ResourceContext, authorize
 from apps.core.app.security.crypto import decrypt_field, encrypt_field
 from apps.core.app.services.audit import append_audit
+from apps.core.app.services.confirmation_messages import processed_message
 from apps.core.app.services.leave_calendar import count_workdays, day_slots
 from apps.core.app.services.tool_configuration import get_leave_calendar_config
 
@@ -284,7 +285,7 @@ async def confirm_leave_submission(
     ):
         raise SubmissionNotFound
     if item.status != "awaiting_confirmation":
-        raise LeaveSubmissionError("Yêu cầu này đã được xử lý.")
+        raise LeaveSubmissionError(processed_message(item.status))
     now = datetime.now(UTC)
     if item.expires_at is None or item.expires_at <= now:
         item.status = "expired"
@@ -344,3 +345,4 @@ def submission_reason(item: VerificationItem) -> str:
     if not encrypted:
         return ""
     return decrypt_field(encrypted, get_settings().field_encryption_key.get_secret_value())
+

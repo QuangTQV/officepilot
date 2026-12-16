@@ -176,7 +176,7 @@ async def test_confirm_opens_the_handoff_once():
     item, code = await _drafted(user)
     opened = await hh.confirm_handoff(_Session(scalar=[item]), user, "telegram", 111, code)
     assert opened.status == "open" and opened.confirmation_code_hash is None
-    with pytest.raises(hh.HandoffError, match="đã được xử lý"):
+    with pytest.raises(hh.HandoffError, match="đã được xác nhận"):
         await hh.confirm_handoff(_Session(scalar=[item]), user, "telegram", 111, code)
 
 
@@ -416,3 +416,11 @@ async def test_session_store_and_handoff_flow_on_postgres(monkeypatch: pytest.Mo
         assert item.notify_status == "sent" and item.notify_attempts == 1
         assert "500.000" in hh.read_summary(item)
     await engine.dispose()
+
+
+def test_used_cancelled_and_expired_codes_say_what_happened():
+    from apps.core.app.services.confirmation_messages import processed_message
+
+    assert "bị hủy" in processed_message("cancelled")
+    assert "hết hạn" in processed_message("expired")
+    assert "đã được xác nhận" in processed_message("open")

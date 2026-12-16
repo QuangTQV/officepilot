@@ -45,3 +45,9 @@ def test_local_today_uses_configured_zone(monkeypatch):
     today, zone = local_today(datetime(2026, 12, 15, 18, 30, tzinfo=UTC))
     assert today == date(2026, 12, 16)
     assert zone == "Asia/Ho_Chi_Minh"
+
+
+def test_context_lists_the_next_weeks_so_the_model_need_not_count_days():
+    text = format_sender_context(SenderContext(today=date(2026, 12, 17), timezone="UTC"))
+    assert "tuần sau: Thứ Hai 21/12/2026" in text
+    assert "Thứ Sáu 25/12/2026" in text and "Thứ Sáu 01/01/2027" in text

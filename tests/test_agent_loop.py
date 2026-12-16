@@ -648,3 +648,25 @@ def test_stale_codes_and_telegram_html():
     assert queue_worker.stale_confirmation_codes("Không có mã", []) == []
     html = queue_worker.telegram_html("## Đơn\n**Mã**: `/confirm AAAA2222` <x> & y")
     assert html == "<b>Đơn</b>\n<b>Mã</b>: <code>/confirm AAAA2222</code> &lt;x&gt; &amp; y"
+
+
+def test_repeated_question_drops_the_old_turn_from_history():
+    from apps.workers.queue_worker import drop_repeated_question
+
+    def msg(role, text, kind="text"):
+        return Message(role, [Block(kind, text=text)])
+
+    history = [
+        msg("user", "Tôi còn bao nhiêu ngày phép?"),
+        Message(
+            "assistant",
+            [Block("tool_use", tool_use_id="t", name="get_leave_balance", input={})],
+        ),
+        msg("user", "{}", "tool_result"),
+        msg("assistant", "Còn 10 ngày, 1 đơn đang chờ"),
+        msg("user", "Cảm ơn"),
+        msg("assistant", "Không có gì"),
+    ]
+    kept = drop_repeated_question(history, "  tôi còn bao nhiêu NGÀY phép? ")
+    assert [m.content[0].text for m in kept] == ["Cảm ơn", "Không có gì"]
+    assert drop_repeated_question(history, "Câu khác") == history
