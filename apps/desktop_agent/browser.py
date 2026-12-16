@@ -221,7 +221,7 @@ _pending: dict[str, tuple[BrowserActionPlan, datetime]] = {}
 @app.post("/browser/plan")
 async def browser_plan(
     payload: BrowserActionPlan, x_internal_token: str | None = Header(default=None)
-) -> dict[str, str]:
+) -> dict[str, object]:
     _auth(x_internal_token)
     services = _allowed_services()
     configured_actions = _allowed_actions()
