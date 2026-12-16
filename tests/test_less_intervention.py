@@ -121,6 +121,54 @@ async def test_button_confirm_uses_the_same_chain_as_the_command(monkeypatch):
     assert "Đã thực hiện" in text
 
 
+async def test_unknown_code_is_not_reported_as_a_web_permission_problem(monkeypatch):
+    def responder(status: int, body: dict | None = None):
+        async def fake(*_args):
+            return httpx.Response(status, json=body or {})
+
+        return fake
+
+    for name in ("confirm_mcp_tool", "confirm_leave_submission", "confirm_hr_handoff"):
+        monkeypatch.setattr(job_api, name, responder(404))
+    # An employee without web rights gets 403 from the last link of the chain.
+    monkeypatch.setattr(
+        job_api,
+        "confirm_browser_action",
+        responder(403, {"detail": "Bạn chưa được cấp quyền thao tác Desktop Agent"}),
+    )
+    assert await job_api.confirm_by_code("telegram", 1, "ABCD2345") == (
+        job_api.NO_PENDING_CONFIRMATION
+    )
+    monkeypatch.setattr(
+        job_api, "confirm_browser_action", responder(403, {"detail": "Website bị chặn"})
+    )
+    assert "Website" in await job_api.confirm_by_code("telegram", 1, "ABCD2345")
+
+
+async def test_telegram_falls_back_to_plain_text(monkeypatch: pytest.MonkeyPatch):
+    sent: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        sent.append(body)
+        return httpx.Response(400 if "parse_mode" in body else 200, json={})
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        queue_worker.httpx,
+        "AsyncClient",
+        lambda **kwargs: real_client(transport=httpx.MockTransport(handler), **kwargs),
+    )
+    monkeypatch.setenv("TELEGRAM_EMP_BOT_TOKEN", "x")
+    job = type(
+        "J", (), {"platform": "telegram", "bot": "employee", "chat_id": 5, "message_id": 9}
+    )()
+    await queue_worker._notify(job, "**Mã** /confirm ABCD2345", "ABCD2345")
+    assert sent[0]["parse_mode"] == "HTML" and sent[0]["text"].startswith("<b>Mã</b>")
+    assert "parse_mode" not in sent[1] and sent[1]["text"] == "**Mã** /confirm ABCD2345"
+    assert sent[1]["reply_markup"] == sent[0]["reply_markup"]
+
+
 async def test_cancel_messages(monkeypatch: pytest.MonkeyPatch):
     for status, expected in ((200, "Đã hủy"), (409, "đã được xử lý"), (404, "Không có")):
 
@@ -354,3 +402,110 @@ async def test_cancel_batch_approve_and_weekly_report_on_postgres(monkeypatch):
         assert hr.id in reports and "Nhân viên A" in reports[hr.id][1]
         assert staff.id not in reports  # employees have only their own scope and no exec bot
     await engine.dispose()
+
+
+def test_verification_decision_treats_blank_dates_as_missing():
+    from apps.core.app.api.verification import VerificationDecision
+
+    decision = VerificationDecision(
+        status="resolved",
+        create_leave_request=True,
+        employee_code="NV-1",
+        start_date="2026-12-21",
+        end_date="2026-12-22",
+        previous_start_date="",
+        previous_end_date="",
+    )
+    assert decision.previous_start_date is None and decision.previous_end_date is None
+    assert str(decision.start_date) == "2026-12-21"
+
+
+def test_logs_never_show_a_telegram_bot_token(capsys):
+    import logging
+
+    from apps.core.app.logging import configure_logging
+
+    configure_logging("INFO")
+    url = "https://api.telegram.org/bot123456789:AAH-secretPart_xyz/sendMessage"
+    url_object = type("U", (), {"__str__": lambda self: url})()
+    logging.getLogger("httpx").info("HTTP Request: POST %s", url_object)
+    try:
+        raise RuntimeError(f"failed {url}")
+    except RuntimeError:
+        logging.getLogger("x").exception("boom")
+    err = capsys.readouterr().err
+    assert "AAH-secretPart_xyz" not in err and "bot[REDACTED]/sendMessage" in err
+
+
+@pytest.mark.skipif(
+    not os.getenv("OFFICEPILOT_TEST_DATABASE_URL"),
+    reason="needs a migrated throwaway PostgreSQL database",
+)
+async def test_leave_balance_lists_approved_and_waiting_requests():
+    # Regression: the bot said an approved request was still waiting and subtracted it twice.
+    from sqlalchemy import select
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+    from apps.agent_runtime.hr_tools import execute_hr_tool
+    from apps.core.app.models.email import VerificationItem
+    from apps.core.app.models.hr import Employee, LeaveBalance, LeaveRequest, Role, User
+    from apps.core.app.rbac.seed import seed_rbac
+
+    engine = create_async_engine(os.environ["OFFICEPILOT_TEST_DATABASE_URL"])
+    factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+    tag = uuid.uuid4().hex[:6].upper()
+    async with factory() as session:
+        await seed_rbac(session)
+        roles = {r.code: r for r in (await session.scalars(select(Role))).all()}
+        emp = Employee(employee_code=f"B-{tag}", full_name="Nhân viên B", status="active")
+        other = Employee(employee_code=f"C-{tag}", full_name="Nhân viên C", status="active")
+        session.add_all([emp, other])
+        await session.flush()
+        user = User(role_id=roles["employee"].id, employee_id=emp.id)
+        session.add_all(
+            [
+                user,
+                LeaveBalance(
+                    employee_id=emp.id,
+                    year=2026,
+                    entitled_days=12,
+                    used_days=4,
+                    remaining_days=8,
+                ),
+                LeaveRequest(
+                    employee_id=emp.id,
+                    start_date=date(2026, 12, 21),
+                    end_date=date(2026, 12, 22),
+                    days=2,
+                    status="approved",
+                    created_by="test",
+                ),
+            ]
+        )
+        for owner, start in ((emp, "2026-12-28"), (other, "2026-12-29")):
+            session.add(
+                VerificationItem(
+                    item_type="leave_request",
+                    source="chat",
+                    reason_code="chat_leave_submission",
+                    status="open",
+                    payload={
+                        "employee_id": str(owner.id),
+                        "start_date": start,
+                        "end_date": start,
+                        "days": 1,
+                    },
+                )
+            )
+        await session.commit()
+
+        result = await execute_hr_tool(session, user, "get_leave_balance", {"year": 2026})
+    await engine.dispose()
+    assert result["remaining_days"] == 8
+    assert result["approved_requests"] == [
+        {"start_date": "2026-12-21", "end_date": "2026-12-22", "days": 2}
+    ]
+    assert result["waiting_for_hr"] == [
+        {"start_date": "2026-12-28", "end_date": "2026-12-28", "days": 1}
+    ]
+    assert "approved_requests" in result["note"]

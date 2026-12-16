@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
+import html
 import logging
 import os
 import re
@@ -19,6 +21,7 @@ from apps.agent_runtime.loop import AgentConfig, SessionStore, run_agent_turn
 from apps.agent_runtime.session_store import PersistentSessionStore, conversation_excerpt
 from apps.core.app.config import get_settings
 from apps.core.app.db import SessionLocal
+from apps.core.app.logging import configure_logging
 from apps.core.app.models.hr import User
 from apps.core.app.models.jobs import ChatFile, Job
 from apps.core.app.security.crypto import decrypt_field
@@ -88,6 +91,66 @@ def confirmation_code_from(tool_name: str, result: Any) -> str | None:
     return None
 
 
+CONFIRM_MENTION = re.compile(r"[/!]confirm\W{0,3}([A-HJ-NP-Z2-9]{8})\b", re.IGNORECASE)
+STALE_CODE_NOTE = (
+    "\n\nKiểm tra tự động: câu trả lời trước của bạn đưa ra lệnh xác nhận với mã {codes} "
+    "nhưng không có công cụ nào tạo mã đó trong lượt này (mã cũ trong lịch sử đã hết hiệu "
+    "lực). Mã xác nhận chỉ được lấy từ kết quả công cụ của lượt hiện tại: hãy gọi lại công "
+    "cụ phù hợp để tạo mã mới, hoặc hỏi lại người gửi nếu còn thiếu thông tin."
+)
+STALE_CODE_REPLY = (
+    "Mình chưa tạo được yêu cầu xác nhận mới cho bạn. Bạn gửi lại yêu cầu giúp mình nhé "
+    "(ví dụ: “Cho tôi nghỉ ngày 21/12/2026 đến 22/12/2026 vì việc gia đình”)."
+)
+
+
+USED_CODE = "(mã cũ, đã hết hiệu lực)"
+
+
+def stale_confirmation_codes(reply: str, issued: list[str]) -> list[str]:
+    """Confirmation codes the reply shows that no tool created during this job."""
+    fresh = {code.upper() for code in issued}
+    stale = {code.upper() for code in CONFIRM_MENTION.findall(reply)} - fresh
+    if USED_CODE in reply:
+        # The model copied an earlier answer whose code was removed from the history.
+        stale.add(USED_CODE)
+    return sorted(stale)
+
+
+def forget_confirmation_codes(messages: list[Any], codes: list[str]) -> list[Any]:
+    """Remove one-time codes from the saved conversation.
+
+    A small model that sees an earlier answer with a code tends to copy it, code included,
+    instead of calling the tool again; the code is single-use, so the history never needs it.
+    """
+    known = {code.upper() for code in codes}
+
+    def scrub(text: str) -> str:
+        text = CONFIRM_MENTION.sub(lambda m: m.group(0).replace(m.group(1), USED_CODE), text)
+        for code in known:
+            text = text.replace(code, USED_CODE)
+        return text
+
+    cleaned = []
+    for message in messages:
+        blocks = []
+        for block in message.content:
+            if block.text and block.type in {"text", "tool_result"}:
+                block = dataclasses.replace(block, text=scrub(block.text))
+            blocks.append(block)
+        cleaned.append(dataclasses.replace(message, content=blocks))
+    return cleaned
+
+
+def telegram_html(text: str) -> str:
+    """Render the light Markdown the model writes (bold, code, headings) as Telegram HTML."""
+    escaped = html.escape(text, quote=False)
+    escaped = re.sub(r"^#{1,6}\s*(.+)$", r"<b>\1</b>", escaped, flags=re.MULTILINE)
+    escaped = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", escaped, flags=re.DOTALL)
+    escaped = re.sub(r"`([^`\n]+)`", r"<code>\1</code>", escaped)
+    return escaped
+
+
 def button_code_for(reply: str, codes: list[str]) -> str | None:
     """Offer buttons only for the newest code the reply actually shows the user."""
     for code in reversed(codes):
@@ -135,15 +198,21 @@ async def _notify(job: Job, text: str, confirm_code: str | None = None) -> None:
         return
     async with httpx.AsyncClient(timeout=15) as client:
         if job.platform == "telegram":
-            await client.post(
+            message = {
+                "chat_id": job.chat_id,
+                "reply_to_message_id": job.message_id,
+                **(_buttons("telegram", confirm_code) if confirm_code else {}),
+            }
+            response = await client.post(
                 f"https://api.telegram.org/bot{token}/sendMessage",
-                json={
-                    "chat_id": job.chat_id,
-                    "text": text[:4000],
-                    "reply_to_message_id": job.message_id,
-                    **(_buttons("telegram", confirm_code) if confirm_code else {}),
-                },
+                json={**message, "text": telegram_html(text[:3800]), "parse_mode": "HTML"},
             )
+            if response.status_code == 400:
+                # Formatting Telegram rejects must not cost the user the answer.
+                await client.post(
+                    f"https://api.telegram.org/bot{token}/sendMessage",
+                    json={**message, "text": text[:4000]},
+                )
         else:
             await client.post(
                 f"https://discord.com/api/v10/channels/{job.chat_id}/messages",
@@ -306,27 +375,47 @@ async def _process(job_id: Any, llm: LLMGateway) -> None:
                     current = await check_session.get(Job, job_uuid)
                     return bool(current is not None and current.cancel_requested)
 
-            agent_result = await run_agent_turn(
-                llm,
-                authorized_tools,
-                request_text[: 8000 + 40_000],
-                _execute,
-                _validate,
-                history=history,
-                system_prompt=await load_agent_system_prompt() + sender_context,
-                config=AgentConfig(
-                    turn_timeout_s=get_settings().llm_timeout_s,
-                    image_profile=await _image_profile(llm),
-                    images_allow_cloud=vision_policy["images_allow_cloud"],
-                ),
-                is_cancelled=_is_cancelled,
-                job_id=str(job_uuid),
+            base_prompt = await load_agent_system_prompt() + sender_context
+            agent_config = AgentConfig(
+                turn_timeout_s=get_settings().llm_timeout_s,
+                image_profile=await _image_profile(llm),
+                images_allow_cloud=vision_policy["images_allow_cloud"],
             )
+
+            async def _run(extra_prompt: str = "", past: list[Any] | None = None):
+                return await run_agent_turn(
+                    llm,
+                    authorized_tools,
+                    request_text[: 8000 + 40_000],
+                    _execute,
+                    _validate,
+                    history=history if past is None else past,
+                    system_prompt=base_prompt + extra_prompt,
+                    config=agent_config,
+                    is_cancelled=_is_cancelled,
+                    job_id=str(job_uuid),
+                )
+
+            agent_result = await _run()
+            stale = stale_confirmation_codes(agent_result.text or "", confirmation_codes)
+            if stale and agent_result.stopped_reason != "cancelled":
+                # The model copied an earlier answer instead of calling the tool. Repeated
+                # requests in the history make it copy again, so retry without the history;
+                # the conversation then starts over from this request.
+                logger.warning("Job %s: reply reused confirmation codes no tool issued", job_uuid)
+                agent_result = await _run(STALE_CODE_NOTE.format(codes=", ".join(stale)), [])
+                if stale_confirmation_codes(agent_result.text or "", confirmation_codes):
+                    agent_result = dataclasses.replace(
+                        agent_result, text=STALE_CODE_REPLY, messages=[]
+                    )
             if agent_result.stopped_reason == "cancelled":
                 cancelled = True
                 response_text = "Yêu cầu đã được dừng."
             else:
-                await _save_history(session_key, agent_result.messages)
+                await _save_history(
+                    session_key,
+                    forget_confirmation_codes(agent_result.messages, confirmation_codes),
+                )
                 if agent_result.stopped_reason == "max_turns" and not agent_result.text:
                     response_text = (
                         "Đã đạt giới hạn bước xử lý. Vui lòng hỏi lại với yêu cầu cụ thể hơn."
@@ -442,7 +531,7 @@ async def _handoff_notify_loop() -> None:
 
 
 async def run() -> None:
-    logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
+    configure_logging()
     llm = create_llm_gateway()
     await recover_stale_jobs()
     logger.info("Queue worker started")

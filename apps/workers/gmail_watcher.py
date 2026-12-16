@@ -18,6 +18,7 @@ from sqlalchemy import or_, select
 
 from apps.core.app.config import get_settings
 from apps.core.app.db import SessionLocal
+from apps.core.app.logging import configure_logging
 from apps.core.app.models.email import EmailMessage, VerificationItem
 from apps.core.app.models.hr import Employee, LeaveBalance, LeaveRequest, User
 from apps.core.app.security.crypto import encrypt_field
@@ -620,7 +621,7 @@ async def poll_once() -> int:
 
 
 async def run() -> None:
-    logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
+    configure_logging()
     logger.info("Gmail watcher started; automatic leave approval is opt-in and policy-limited")
     heartbeat = asyncio.create_task(heartbeat_loop("gmail_watcher"))
     try:

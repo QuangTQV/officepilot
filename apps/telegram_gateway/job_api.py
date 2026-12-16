@@ -270,9 +270,29 @@ async def confirm_by_code(
     handoff_response = await confirm_hr_handoff(platform, platform_user_id, code)
     if handoff_response is not None and handoff_response.status_code != 404:
         return format_handoff_confirmation(handoff_response)
-    return format_browser_confirmation(
-        await confirm_browser_action(platform, platform_user_id, code)
-    )
+    browser_response = await confirm_browser_action(platform, platform_user_id, code)
+    if browser_response is not None and _no_pending_browser_action(browser_response):
+        return NO_PENDING_CONFIRMATION
+    return format_browser_confirmation(browser_response)
+
+
+NO_PENDING_CONFIRMATION = (
+    "Không có thao tác nào đang chờ xác nhận với mã này: mã có thể đã hết hạn (15 phút) "
+    "hoặc đã được dùng. Hãy gửi lại yêu cầu để nhận mã mới."
+)
+
+
+def _no_pending_browser_action(response: httpx.Response) -> bool:
+    """The code matched nothing: unknown, or the sender cannot use web actions at all."""
+    if response.status_code == 404:
+        return True
+    if response.status_code != 403:
+        return False
+    try:
+        detail = str(response.json().get("detail", ""))
+    except ValueError:
+        return False
+    return "chưa được cấp quyền thao tác" in detail
 
 
 async def cancel_by_code(platform: str, platform_user_id: int, code: str) -> str:

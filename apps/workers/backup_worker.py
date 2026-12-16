@@ -22,6 +22,7 @@ from sqlalchemy.engine import make_url
 
 from apps.core.app.config import get_settings
 from apps.core.app.db import SessionLocal
+from apps.core.app.logging import configure_logging
 from apps.core.app.models.operations import BackupRun, SystemSetting
 from apps.core.app.services.audit import append_audit
 from apps.workers.heartbeats import heartbeat_loop
@@ -315,7 +316,7 @@ async def _schedule_weekly_backup() -> None:
 
 
 async def run() -> None:
-    logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
+    configure_logging()
     asyncio.create_task(heartbeat_loop("backup_worker"))
     while True:
         await _schedule_weekly_backup()

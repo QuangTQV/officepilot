@@ -185,3 +185,4 @@ td>button:only-child:not(.primary):not(.danger-link):hover{background:#eef4ef;bo
 @media(max-width:720px){.modal-backdrop{z-index:60;padding:10px;align-items:end}.modal-backdrop>.modal{max-height:92vh;overflow:auto;padding:18px 16px;border-radius:16px 16px 12px 12px}}
 @media(max-width:720px){.permission-row .risk{justify-self:start;align-self:center}}
 @media(max-width:720px){.batch-bar{flex-direction:column;align-items:stretch;gap:10px}.batch-bar button{width:100%;min-height:42px}}
+.flash{position:sticky;top:12px;z-index:30;box-shadow:0 6px 20px rgba(30,50,40,.12)}
