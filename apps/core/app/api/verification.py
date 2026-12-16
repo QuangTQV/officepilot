@@ -3,7 +3,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -41,6 +41,14 @@ class VerificationDecision(BaseModel):
     previous_end_date: date | None = None
     previous_start_session: Literal["full", "am", "pm"] = "full"
     previous_end_session: Literal["full", "am", "pm"] = "full"
+
+    @field_validator(
+        "start_date", "end_date", "previous_start_date", "previous_end_date", mode="before"
+    )
+    @classmethod
+    def _blank_date_is_missing(cls, value: object) -> object:
+        # Dashboard forms send "" for date fields the chosen action does not use.
+        return None if value == "" else value
 
 
 def _day_slots(

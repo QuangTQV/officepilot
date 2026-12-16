@@ -262,7 +262,7 @@ export default function App() {
     const response = await fetch(`/api/v1${path}`, { ...init, headers, credentials: "same-origin" });
     if (!response.ok) {
       const data = await response.json().catch(() => ({}));
-      throw new Error(data.detail ?? `Yêu cầu lỗi (${response.status})`);
+      throw new Error(errorDetail(data.detail) ?? `Yêu cầu lỗi (${response.status})`);
     }
     if (response.status === 204) return undefined as T;
     return response.json() as Promise<T>;
@@ -497,7 +497,8 @@ export default function App() {
           cancel_leave_request: cancelLeaveRequest,
           replace_leave_request: replaceLeaveRequest,
           note,
-          ...(createLeaveRequest || cancelLeaveRequest || replaceLeaveRequest ? verificationLeave : {}) }),
+          // Empty fields (e.g. the previous period, used only for date changes) are left out: the API rejects "" as a date.
+          ...(createLeaveRequest || cancelLeaveRequest || replaceLeaveRequest ? Object.fromEntries(Object.entries(verificationLeave).filter(([, value]) => value !== "")) : {}) }),
       });
       setVerificationItems((items) => items.filter((item) => item.id !== itemId));
       setVerificationDetail(null);
@@ -1763,6 +1764,16 @@ const REASON_LABELS: Record<string, string> = {
 
 function reasonLabel(code: string) {
   return REASON_LABELS[code] ?? code.replaceAll("_", " ").toLowerCase();
+}
+
+// FastAPI returns a list of field errors for invalid input; show which fields, not "[object Object]".
+function errorDetail(detail: unknown): string | undefined {
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail)) {
+    const fields = detail.map((item) => (Array.isArray(item?.loc) ? item.loc[item.loc.length - 1] : "")).filter(Boolean);
+    return `Dữ liệu chưa hợp lệ${fields.length ? `: ${fields.join(", ")}` : ""}. Vui lòng kiểm tra lại.`;
+  }
+  return undefined;
 }
 
 function message(error: unknown) { return error instanceof Error ? error.message : "Đã xảy ra lỗi. Vui lòng thử lại."; }

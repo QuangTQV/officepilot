@@ -402,3 +402,19 @@ async def test_cancel_batch_approve_and_weekly_report_on_postgres(monkeypatch):
         assert hr.id in reports and "Nhân viên A" in reports[hr.id][1]
         assert staff.id not in reports  # employees have only their own scope and no exec bot
     await engine.dispose()
+
+
+def test_verification_decision_treats_blank_dates_as_missing():
+    from apps.core.app.api.verification import VerificationDecision
+
+    decision = VerificationDecision(
+        status="resolved",
+        create_leave_request=True,
+        employee_code="NV-1",
+        start_date="2026-12-21",
+        end_date="2026-12-22",
+        previous_start_date="",
+        previous_end_date="",
+    )
+    assert decision.previous_start_date is None and decision.previous_end_date is None
+    assert str(decision.start_date) == "2026-12-21"
