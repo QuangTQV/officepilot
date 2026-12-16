@@ -10,6 +10,7 @@ from apps.core.app.api.contracts import router as contracts_router
 from apps.core.app.api.departments import router as departments_router
 from apps.core.app.api.desktop import router as desktop_router
 from apps.core.app.api.documents import router as documents_router
+from apps.core.app.api.email_replies import router as email_replies_router
 from apps.core.app.api.employees import router as employees_router
 from apps.core.app.api.hr_handoffs import router as hr_handoffs_router
 from apps.core.app.api.imports import router as imports_router
@@ -73,6 +74,7 @@ app.include_router(operations_router, prefix="/api/v1")
 app.include_router(rbac_router, prefix="/api/v1")
 app.include_router(telegram_router, prefix="/api/v1")
 app.include_router(confirmations_router, prefix="/api/v1")
+app.include_router(email_replies_router, prefix="/api/v1")
 app.include_router(tool_config_router, prefix="/api/v1")
 app.include_router(verification_router, prefix="/api/v1")
 app.include_router(wiki_router, prefix="/api/v1")

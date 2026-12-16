@@ -4,14 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import json
 import logging
 import os
 import re
 import unicodedata
 from datetime import UTC, datetime, timedelta
 from email.utils import parseaddr, parsedate_to_datetime
-from pathlib import Path
 from typing import Any
 
 import httpx
@@ -23,6 +21,7 @@ from apps.core.app.db import SessionLocal
 from apps.core.app.models.email import EmailMessage, VerificationItem
 from apps.core.app.models.hr import Employee, LeaveBalance, LeaveRequest, User
 from apps.core.app.security.crypto import encrypt_field
+from apps.core.app.services import gmail_client
 from apps.core.app.services.audit import append_audit
 from apps.core.app.services.leave_calendar import count_workdays
 from apps.core.app.services.tool_configuration import (
@@ -101,29 +100,7 @@ def _is_probable_leave(subject: str, body: str, headers: dict[str, str]) -> bool
 
 
 async def _access_token(http: httpx.AsyncClient) -> str:
-    token_path = Path(os.getenv("GOOGLE_OAUTH_TOKEN_FILE", ""))
-    client_path = Path(os.getenv("GOOGLE_OAUTH_CLIENT_FILE", ""))
-    if not token_path.is_file() or not client_path.is_file():
-        raise RuntimeError("Google OAuth client/token file is not configured")
-    token_data = json.loads(token_path.read_text(encoding="utf-8"))
-    if (
-        token_data.get("access_token")
-        and float(token_data.get("expiry_timestamp", 0)) > datetime.now(UTC).timestamp() + 60
-    ):
-        return str(token_data["access_token"])
-    client_data = json.loads(client_path.read_text(encoding="utf-8"))
-    client = client_data.get("installed") or client_data.get("web") or client_data
-    response = await http.post(
-        "https://oauth2.googleapis.com/token",
-        data={
-            "client_id": client["client_id"],
-            "client_secret": client["client_secret"],
-            "refresh_token": token_data["refresh_token"],
-            "grant_type": "refresh_token",
-        },
-    )
-    response.raise_for_status()
-    return str(response.json()["access_token"])
+    return await gmail_client.access_token(http)
 
 
 def _parse_request(body: str):

@@ -60,3 +60,13 @@
 - Với email, nếu bộ đọc khắt khe tìm được mã nhân viên và đúng hai ngày rõ ràng, các ô trên Dashboard được điền sẵn kèm nhắc HR đối chiếu email. Đề xuất không bao giờ được áp dụng tự động.
 - Báo cáo tuần chỉ đọc gửi qua Executive Bot vào thứ Hai 8 giờ (cấu hình `HR_WEEKLY_REPORT_*`), mỗi dòng lọc theo phạm vi `hr.leave.read`/`hr.contract.read` của người nhận; mỗi người tối đa một bản mỗi tuần.
 
+## Gửi email trả lời từ hòm thư HR (quyết định của chủ dự án, 16/12/2026)
+
+- Đặc tả mục 12.1 và 12.5 ghi "hệ thống không gửi email". Ngày 16/12/2026 chủ dự án quyết định cho phép gửi. Phần này thay cho quy định đó; file đặc tả gốc chưa được sửa.
+- Mặc định tắt (`GMAIL_SEND_ENABLED=false`). Token OAuth phải có thêm scope `gmail.send`.
+- Chỉ người có cả `email.send` (mặc định cấp cho HR và Superadmin) và `leave.verify.resolve` mới gửi được, từ chi tiết email trong tab Xác minh nghỉ phép.
+- Người nhận cố định là địa chỉ đã gửi email gốc, gửi trong cùng luồng thư (threadId, In-Reply-To); không nhập được người nhận khác, CC hay BCC.
+- Bản nháp lấy từ mẫu có sẵn theo `reason_code`, không dùng LLM. Người gửi xem trước, rồi xác nhận một lần trong 10 phút; Core chỉ gửi đúng nội dung đã lưu (mã hóa, có hash). Bảng `outgoing_emails` (migration `0028`) lưu lịch sử. Audit ghi tên miền người nhận và độ dài nội dung, không ghi nội dung.
+- Agent trong chat không có tool gửi email.
+- Gmail lỗi thì trạng thái là `failed`, không bao giờ báo đã gửi; khi hết thời gian chờ thì nhắc kiểm tra thư mục Đã gửi trước khi gửi lại.
+
