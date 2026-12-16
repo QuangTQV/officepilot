@@ -77,6 +77,10 @@ def confirmation_code_from(tool_name: str, result: Any) -> str | None:
     if not isinstance(result, dict):
         return None
     code = result.get("code")
+    command = result.get("confirm_command")
+    if code is None and isinstance(command, str):
+        # Leave and handoff drafts return the command ("/confirm CODE"), not a bare code.
+        code = command.rsplit(" ", 1)[-1]
     if not isinstance(code, str) or not CONFIRMATION_CODE.fullmatch(code):
         return None
     if tool_name in CONFIRMING_TOOLS or result.get("confirmation_required") is True:

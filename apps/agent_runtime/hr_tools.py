@@ -898,11 +898,18 @@ async def _submit_leave_request(
         "status": "awaiting_sender_confirmation",
         "period": draft["period"],
         "working_days": draft["days"],
-        "remaining_days": draft["remaining_days"],
+        # Two explicit numbers: the model once reported today's balance as the balance after.
+        "leave_balance_now": draft["remaining_days"],
+        "leave_balance_if_approved": (
+            None
+            if draft["remaining_days"] is None
+            else round(float(draft["remaining_days"]) - float(draft["days"]), 2)
+        ),
         "confirm_command": f"{command} {draft['code']}",
         "expires_in_minutes": draft["expires_in_minutes"],
         "note": (
             "Chưa gửi HR. Nhắc người gửi kiểm tra khoảng nghỉ rồi gõ đúng lệnh xác nhận. "
+            "Số dư hiện tại là leave_balance_now; nếu HR duyệt sẽ còn leave_balance_if_approved. "
             "Sau khi xác nhận, HR xác minh và duyệt; chưa được coi là đã duyệt."
         ),
     }
