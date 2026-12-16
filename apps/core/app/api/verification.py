@@ -3,7 +3,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,6 +20,10 @@ from apps.core.app.services.leave_submissions import submission_reason, submissi
 from apps.core.app.services.tool_configuration import get_leave_calendar_config
 
 router = APIRouter(prefix="/verification-items", tags=["verification"])
+
+
+class BatchApproveRequest(BaseModel):
+    item_ids: list[uuid.UUID] = Field(min_length=1, max_length=50)
 
 
 class VerificationDecision(BaseModel):
@@ -131,6 +135,8 @@ def _list_entry(item: VerificationItem, email: EmailMessage | None) -> dict[str,
             "from_address": f"{summary['employee_name']} ({summary['employee_code']})",
             "received_at": item.created_at.isoformat(),
             "created_at": item.created_at.isoformat(),
+            "days": summary["days"],
+            "remaining_days_at_submission": item.payload.get("remaining_days_at_submission"),
         }
     return {
         "id": str(item.id),
@@ -186,8 +192,28 @@ async def get_verification_item(
         "received_at": email.received_at.isoformat(),
         "body_text": body,
         "source": "email",
-        "proposed": None,
+        "proposed": _email_proposal(item),
     }
+
+
+def _email_proposal(item: VerificationItem) -> dict[str, str] | None:
+    """The watcher's strict parse of the email, shown to HR as a prefill to check."""
+    proposed = item.payload.get("proposed") if isinstance(item.payload, dict) else None
+    keys = ("employee_code", "start_date", "end_date", "start_session", "end_session")
+    if not isinstance(proposed, dict) or not all(isinstance(proposed.get(k), str) for k in keys):
+        return None
+    try:
+        date.fromisoformat(proposed["start_date"])
+        date.fromisoformat(proposed["end_date"])
+    except ValueError:
+        return None
+    if proposed["start_session"] not in {"full", "am", "pm"} or proposed["end_session"] not in {
+        "full",
+        "am",
+        "pm",
+    }:
+        return None
+    return {key: proposed[key][:40] for key in keys}
 
 
 async def _chat_detail(
@@ -630,3 +656,63 @@ async def resolve_verification_item(
         "cancelled_leave_request_id": str(cancelled_request.id) if cancelled_request else "",
         "superseded_leave_request_id": str(replaced_request.id) if replaced_request else "",
     }
+
+
+@router.post("/batch-approve")
+async def batch_approve_chat_requests(
+    payload: BatchApproveRequest,
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, object]:
+    """Approve several chat leave requests exactly as submitted, one transaction each.
+
+    Every item goes through the same checks as a single approval (active employee,
+    balance, overlapping leave, submitter matches); a failing item does not stop the rest.
+    Email items are excluded: their dates come from free text that HR must read.
+    """
+    await _require_verification_permission(session, user)
+    results: list[dict[str, str]] = []
+    for item_id in dict.fromkeys(payload.item_ids):
+        item = await session.scalar(select(VerificationItem).where(VerificationItem.id == item_id))
+        if item is None or item.source != "chat" or item.status != "open":
+            await session.rollback()
+            results.append(
+                {"id": str(item_id), "status": "skipped", "detail": "Không phải đơn chat đang chờ"}
+            )
+            continue
+        summary = submission_summary(item)
+        decision = VerificationDecision(
+            status="resolved",
+            note="Duyệt hàng loạt đơn nghỉ qua chat",
+            create_leave_request=True,
+            employee_code=summary["employee_code"],
+            start_date=date.fromisoformat(summary["start_date"]),
+            end_date=date.fromisoformat(summary["end_date"]),
+            start_session=summary["start_session"],
+            end_session=summary["end_session"],
+        )
+        await session.rollback()  # release the read before the locked, audited approval
+        try:
+            outcome = await resolve_verification_item(str(item_id), decision, user, session)
+        except HTTPException as exc:
+            await session.rollback()
+            results.append({"id": str(item_id), "status": "failed", "detail": str(exc.detail)})
+            continue
+        results.append(
+            {
+                "id": str(item_id),
+                "status": "approved",
+                "leave_request_id": str(outcome.get("leave_request_id", "")),
+            }
+        )
+    approved = sum(1 for result in results if result["status"] == "approved")
+    await append_audit(
+        session,
+        actor_user_id=user.id,
+        action="verification_batch_approved",
+        object_type="verification_item",
+        metadata={"requested": len(results), "approved": approved},
+        ip_or_channel="dashboard",
+    )
+    await session.commit()
+    return {"approved": approved, "results": results}
