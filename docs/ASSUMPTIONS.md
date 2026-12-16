@@ -47,3 +47,9 @@
 - Giới hạn 3 yêu cầu đang mở mỗi người để tránh spam; không có SLA trả lời tự động vì đặc tả chưa quy định (agent không được hứa thời hạn).
 - Lịch sử hội thoại lưu mã hóa 30 phút (cấu hình được), không lưu ảnh. Đây là giả định về thời gian lưu dữ liệu cá nhân; cần người có thẩm quyền xác nhận theo chính sách bảo vệ dữ liệu.
 
+## Cài đặt OCR trên Dashboard
+
+- Chỉ Superadmin chỉnh OCR (bật/tắt, ngôn ngữ, bộ model, DPI, số trang OCR tối đa, chế độ bố cục trang); mọi thay đổi ghi audit.
+- Đường dẫn Tesseract/Poppler và thư mục model (`OCR_MODELS_DIR`) chỉ đặt qua `.env` trên máy HR; Dashboard chỉ chọn tên bộ model có sẵn, để không thể trỏ Desktop Agent tới chương trình hoặc thư mục tùy ý.
+- Mặc định giữ model hệ thống, 150 DPI, tối đa 20 trang OCR mỗi PDF: trên bản scan tổng hợp, bộ `best` không tốt hơn đồng đều. Kết quả OCR vẫn là dữ liệu không tin cậy.
+

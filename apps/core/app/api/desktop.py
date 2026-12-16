@@ -82,6 +82,16 @@ class BrowserConfirmRequest(DesktopIdentity):
     code: str = Field(pattern=r"^[A-Z0-9]{8}$")
 
 
+class OcrConfig(BaseModel):
+    # The Desktop Agent validates these again; it owns the list of installed model sets.
+    enabled: bool = True
+    languages: list[str] = Field(default_factory=lambda: ["vie", "eng"], min_length=1, max_length=5)
+    model: str = Field(default="system", min_length=1, max_length=40)
+    dpi: int = Field(default=150, ge=100, le=400)
+    max_pages: int = Field(default=20, ge=1, le=50)
+    page_mode: Literal[3, 4, 6, 11] = 3
+
+
 class BrowserPolicyConfig(BaseModel):
     domains: list[str] = Field(default_factory=list, max_length=100)
     actions: list[Literal["read", "fill", "select", "click", "press", "submit"]] = Field(
@@ -405,6 +415,69 @@ async def set_browser_policy(
             "domain_count": len(result.get("domains", [])),
             "actions": result.get("actions", []),
         },
+        ip_or_channel="dashboard",
+    )
+    await session.commit()
+    return result
+
+
+async def _desktop_config_request(method: str, path: str, body: dict | None = None) -> dict:
+    settings = get_settings()
+    token = settings.desktop_agent_token.get_secret_value()
+    if not token:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Desktop Agent chưa được cấu hình")
+    try:
+        async with httpx.AsyncClient(timeout=15) as client:
+            response = await client.request(
+                method,
+                f"{settings.desktop_agent_url.rstrip('/')}{path}",
+                headers={"X-Internal-Token": token},
+                json=body,
+            )
+        if response.status_code == 422:
+            detail = response.json().get("detail")
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail if isinstance(detail, str) else "Cấu hình OCR không hợp lệ",
+            )
+        response.raise_for_status()
+        return response.json()
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "Desktop Agent từ chối cấu hình") from exc
+    except httpx.HTTPError as exc:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "Desktop Agent chưa khả dụng"
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(
+            status.HTTP_502_BAD_GATEWAY, "Desktop Agent trả về cấu hình không hợp lệ"
+        ) from exc
+
+
+@router.get("/config/ocr")
+async def get_ocr_config(
+    session: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)
+):
+    await _require_system_admin(session, user)
+    result = await _desktop_config_request("GET", "/config/ocr")
+    await session.commit()
+    return result
+
+
+@router.put("/config/ocr")
+async def set_ocr_config(
+    payload: OcrConfig,
+    session: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    await _require_system_admin(session, user)
+    result = await _desktop_config_request("PUT", "/config/ocr", payload.model_dump())
+    await append_audit(
+        session,
+        actor_user_id=user.id,
+        action="desktop_ocr_settings_changed",
+        object_type="desktop_policy",
+        metadata={key: result.get(key) for key in OcrConfig.model_fields},
         ip_or_channel="dashboard",
     )
     await session.commit()

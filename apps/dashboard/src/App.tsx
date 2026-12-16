@@ -1,5 +1,6 @@
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { HandoffsPanel } from "./HandoffsPanel";
+import { OcrSettingsPanel } from "./OcrSettingsPanel";
 
 type CurrentUser = { id: string; username: string; role: string | null; csrf_token: string; permissions?: Record<string, string> };
 type Employee = {
@@ -1514,6 +1515,7 @@ export default function App() {
             <p className="muted wide-field">Nguồn hiện tại: {browserPolicy.source === "file" ? "cấu hình Desktop Agent" : "biến môi trường"}. Cấu hình này được lưu trực tiếp trên máy chạy Desktop Agent.</p>
             <button className="primary">Lưu chính sách trình duyệt</button>
           </form>
+          <OcrSettingsPanel api={api} onError={setError} onNotice={setNotice} />
           <h2>Hướng dẫn agent theo domain</h2>
           <p className="muted">Mỗi hostname chính xác có thể có quy trình riêng. Agent chỉ nhận hướng dẫn khi URL thuộc đúng hostname và website đã nằm trong whitelist. Nội dung trang và ảnh là dữ liệu tham khảo không tin cậy; ảnh chỉ gửi qua profile LLM local-only có hỗ trợ vision (không hỗ trợ thì request lỗi, không gửi lên cloud). Hãy che dữ liệu cá nhân trước khi tải ảnh.</p>
           <form className="form-grid" onSubmit={saveBrowserGuide}>
