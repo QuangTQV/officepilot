@@ -382,6 +382,70 @@ async def notify_pending_leave_requests() -> int:
     return delivered
 
 
+async def notify_rejected_chat_submissions() -> int:
+    """Tell employees when HR rejects a leave request they submitted through chat."""
+    token = os.getenv("TELEGRAM_EMP_BOT_TOKEN", "").strip()
+    delivered = 0
+    async with SessionLocal() as session:
+        rows = (
+            await session.execute(
+                select(VerificationItem, User)
+                .join(User, User.id == VerificationItem.requester_user_id)
+                .where(
+                    VerificationItem.source == "chat",
+                    VerificationItem.status == "rejected",
+                    VerificationItem.payload["decision_notification"].astext == "pending",
+                )
+                .limit(100)
+                .with_for_update(skip_locked=True, of=VerificationItem)
+            )
+        ).all()
+        for item, user in rows:
+            payload = dict(item.payload)
+            if not token or user.telegram_user_id is None or not user.is_active:
+                payload["decision_notification"] = "manual"
+                item.payload = payload
+                await session.commit()
+                continue
+            payload["decision_notification_attempts"] = (
+                int(payload.get("decision_notification_attempts", 0)) + 1
+            )
+            note = payload.get("decision_note") or "HR không ghi lý do."
+            text = (
+                f"HR chưa chấp nhận yêu cầu nghỉ từ {payload['start_date']} đến "
+                f"{payload['end_date']}. Lý do: {note} Nếu cần, hãy gửi lại yêu cầu hoặc "
+                "liên hệ HR."
+            )
+            try:
+                async with httpx.AsyncClient(timeout=15) as http:
+                    response = await http.post(
+                        f"https://api.telegram.org/bot{token}/sendMessage",
+                        json={"chat_id": user.telegram_user_id, "text": text},
+                    )
+                    response.raise_for_status()
+                    if not response.json().get("ok"):
+                        raise RuntimeError("Telegram did not accept the notification")
+                payload["decision_notification"] = "sent"
+                delivered += 1
+            except (httpx.HTTPError, ValueError, RuntimeError):
+                if payload["decision_notification_attempts"] >= 3:
+                    payload["decision_notification"] = "failed"
+            item.payload = payload
+            await append_audit(
+                session,
+                action="leave_submission_rejection_notification",
+                object_type="verification_item",
+                object_id=str(item.id),
+                metadata={
+                    "status": payload["decision_notification"],
+                    "attempt": payload["decision_notification_attempts"],
+                },
+                ip_or_channel="gmail_notification_worker",
+            )
+            await session.commit()
+    return delivered
+
+
 async def poll_once() -> int:
     settings = get_settings()
     key = settings.field_encryption_key.get_secret_value()
@@ -503,6 +567,7 @@ async def run() -> None:
                 logger.exception("Gmail polling failed")
             try:
                 sent = await notify_pending_leave_requests()
+                sent += await notify_rejected_chat_submissions()
                 if sent:
                     logger.info("Sent %s leave notifications", sent)
             except Exception:
