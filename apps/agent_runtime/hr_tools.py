@@ -4,7 +4,7 @@ import base64
 import json
 import os
 import re
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 from urllib.parse import urlparse
@@ -29,6 +29,10 @@ from apps.core.app.models.tool_config import BrowserDomainGuide, ToolReferenceDo
 from apps.core.app.rbac.authorize import ResourceContext, authorize
 from apps.core.app.security.crypto import decrypt_field
 from apps.core.app.services.audit import append_audit
+from apps.core.app.services.leave_submissions import (
+    LeaveSubmissionError,
+    prepare_leave_submission,
+)
 from packages.llm_gateway import ToolSpec
 
 SEARCH_EMPLOYEES = ToolSpec(
@@ -259,6 +263,49 @@ BROWSER_OPERATE = ToolSpec(
     },
 )
 
+SUBMIT_LEAVE_REQUEST = ToolSpec(
+    name="submit_leave_request",
+    description=(
+        "Soạn yêu cầu nghỉ phép của chính người gửi để gửi HR. Chỉ gọi khi ngày nghỉ đã cụ "
+        "thể và không mâu thuẫn. Công cụ chưa gửi ngay: nó trả về mã; người gửi phải tự gõ "
+        "lệnh xác nhận kèm mã. Sau đó HR xác minh và duyệt; trợ lý không duyệt đơn."
+    ),
+    input_schema={
+        "type": "object",
+        "properties": {
+            "start_date": {
+                "type": "string",
+                "minLength": 10,
+                "maxLength": 10,
+                "description": "Ngày bắt đầu, định dạng YYYY-MM-DD.",
+            },
+            "end_date": {
+                "type": "string",
+                "minLength": 10,
+                "maxLength": 10,
+                "description": "Ngày kết thúc, YYYY-MM-DD; bằng start_date nếu nghỉ 1 ngày.",
+            },
+            "start_session": {
+                "type": "string",
+                "maxLength": 4,
+                "description": "full (cả ngày, mặc định), am (sáng) hoặc pm (chiều).",
+            },
+            "end_session": {
+                "type": "string",
+                "maxLength": 4,
+                "description": "full (mặc định), am hoặc pm.",
+            },
+            "reason": {
+                "type": "string",
+                "maxLength": 500,
+                "description": "Lý do ngắn do người gửi nêu; bỏ trống nếu họ không nói.",
+            },
+        },
+        "required": ["start_date", "end_date"],
+        "additionalProperties": False,
+    },
+)
+
 TOOLS = [
     BROWSER_OPERATE,
     BROWSER_READ,
@@ -275,6 +322,7 @@ TOOLS = [
     GET_LEAVE_BALANCE,
     LIST_LEAVE_REQUESTS,
     GET_SALARY_INFO,
+    SUBMIT_LEAVE_REQUEST,
 ]
 TOOL_PERMISSIONS = {
     "search_employees": "hr.profile.read",
@@ -292,6 +340,7 @@ TOOL_PERMISSIONS = {
     "browser_operate": "desktop.web.operate",
     "web_search": "docs.read",
     "search_tool_references": "docs.read",
+    "submit_leave_request": "leave.request.submit",
 }
 REFERENCE_TOOL_NAMES = {name for name in TOOL_PERMISSIONS if name != "search_tool_references"}
 
@@ -584,6 +633,60 @@ async def _allowed_employee(
     return decision.allowed
 
 
+async def _submit_leave_request(
+    session: AsyncSession,
+    user: User,
+    args: dict[str, Any],
+    *,
+    platform: str | None,
+    platform_user_id: int | None,
+) -> dict[str, Any]:
+    employee = await _lookup_employee(session, user, {})
+    if employee is None or not await _allowed_employee(
+        session, user, employee, "leave.request.submit"
+    ):
+        return {"error": "Tài khoản chưa gắn hồ sơ nhân viên hoặc không có quyền gửi đơn nghỉ."}
+    try:
+        start = date.fromisoformat(args["start_date"])
+        end = date.fromisoformat(args["end_date"])
+    except ValueError:
+        return {"error": "Ngày phải theo định dạng YYYY-MM-DD; hãy hỏi lại người gửi."}
+    if not platform or not platform_user_id:
+        return {"error": "Chỉ gửi được đơn nghỉ từ Telegram hoặc Discord đã liên kết."}
+    try:
+        draft = await prepare_leave_submission(
+            session,
+            user,
+            employee,
+            start=start,
+            end=end,
+            start_session=args.get("start_session") or "full",
+            end_session=args.get("end_session") or "full",
+            reason=args.get("reason"),
+            platform=platform,
+            platform_user_id=platform_user_id,
+            today=datetime.now(ZoneInfo(os.getenv("TZ", "Asia/Ho_Chi_Minh"))).date(),
+        )
+    except LeaveSubmissionError as exc:
+        return {"error": str(exc)}
+    command = "/confirm" if platform == "telegram" else "!confirm"
+    result: dict[str, Any] = {
+        "status": "awaiting_sender_confirmation",
+        "period": draft["period"],
+        "working_days": draft["days"],
+        "remaining_days": draft["remaining_days"],
+        "confirm_command": f"{command} {draft['code']}",
+        "expires_in_minutes": draft["expires_in_minutes"],
+        "note": (
+            "Chưa gửi HR. Nhắc người gửi kiểm tra khoảng nghỉ rồi gõ đúng lệnh xác nhận. "
+            "Sau khi xác nhận, HR xác minh và duyệt; chưa được coi là đã duyệt."
+        ),
+    }
+    if draft["insufficient_balance"]:
+        result["warning"] = "Số dư phép hiện tại thấp hơn số ngày xin nghỉ; HR sẽ xem xét."
+    return result
+
+
 async def execute_hr_tool(
     session: AsyncSession,
     user: User,
@@ -738,6 +841,11 @@ async def execute_hr_tool(
         if not response.is_success:
             return {"error": "Không tìm được Wiki hoặc chưa có quyền đọc."}
         return {"untrusted_wiki_sources": response.json()}
+
+    if name == SUBMIT_LEAVE_REQUEST.name:
+        return await _submit_leave_request(
+            session, user, args, platform=platform, platform_user_id=platform_user_id
+        )
 
     if name == "search_employees":
         query = args["query"].strip()

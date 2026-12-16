@@ -16,6 +16,7 @@ from apps.core.app.rbac.authorize import authorize
 from apps.core.app.security.crypto import decrypt_field
 from apps.core.app.services.audit import append_audit
 from apps.core.app.services.leave_calendar import count_workdays, day_slots
+from apps.core.app.services.leave_submissions import submission_reason, submission_summary
 from apps.core.app.services.tool_configuration import get_leave_calendar_config
 
 router = APIRouter(prefix="/verification-items", tags=["verification"])
@@ -109,24 +110,37 @@ async def list_verification_items(
     rows = (
         await session.execute(
             select(VerificationItem, EmailMessage)
-            .join(EmailMessage, EmailMessage.id == VerificationItem.ref_id)
+            .outerjoin(EmailMessage, EmailMessage.id == VerificationItem.ref_id)
             .where(VerificationItem.status == "open")
             .order_by(VerificationItem.created_at)
             .limit(200)
         )
     ).all()
     await session.commit()
-    return [
-        {
+    return [_list_entry(item, email) for item, email in rows]
+
+
+def _list_entry(item: VerificationItem, email: EmailMessage | None) -> dict[str, object]:
+    if item.source == "chat" or email is None:
+        summary = submission_summary(item)
+        return {
             "id": str(item.id),
+            "source": "chat",
             "reason_code": item.reason_code,
-            "subject": email.subject,
-            "from_address": email.from_address,
-            "received_at": email.received_at.isoformat(),
+            "subject": f"Đơn nghỉ qua chat: {summary['period']}",
+            "from_address": f"{summary['employee_name']} ({summary['employee_code']})",
+            "received_at": item.created_at.isoformat(),
             "created_at": item.created_at.isoformat(),
         }
-        for item, email in rows
-    ]
+    return {
+        "id": str(item.id),
+        "source": "email",
+        "reason_code": item.reason_code,
+        "subject": email.subject,
+        "from_address": email.from_address,
+        "received_at": email.received_at.isoformat(),
+        "created_at": item.created_at.isoformat(),
+    }
 
 
 @router.get("/{item_id}")
@@ -142,13 +156,15 @@ async def get_verification_item(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Không tìm thấy mục xác minh") from exc
     row = await session.execute(
         select(VerificationItem, EmailMessage)
-        .join(EmailMessage, EmailMessage.id == VerificationItem.ref_id)
-        .where(VerificationItem.id == item_uuid)
+        .outerjoin(EmailMessage, EmailMessage.id == VerificationItem.ref_id)
+        .where(VerificationItem.id == item_uuid, VerificationItem.status != "awaiting_confirmation")
     )
     result = row.first()
     if result is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Không tìm thấy mục xác minh")
     item, email = result
+    if item.source == "chat" or email is None:
+        return await _chat_detail(session, user, item)
     key = get_settings().field_encryption_key.get_secret_value()
     body = decrypt_field(email.body_text, key)
     await append_audit(
@@ -169,6 +185,48 @@ async def get_verification_item(
         "from_address": email.from_address,
         "received_at": email.received_at.isoformat(),
         "body_text": body,
+        "source": "email",
+        "proposed": None,
+    }
+
+
+async def _chat_detail(
+    session: AsyncSession, user: User, item: VerificationItem
+) -> dict[str, object]:
+    summary = submission_summary(item)
+    reason = submission_reason(item)
+    remaining = item.payload.get("remaining_days_at_submission")
+    lines = [
+        f"Nhân viên: {summary['employee_name']} ({summary['employee_code']})",
+        f"Khoảng nghỉ: {summary['period']}",
+        f"Số ngày làm việc: {summary['days']}",
+        "Số dư khi gửi: " + (f"{remaining} ngày" if remaining is not None else "chưa có dữ liệu"),
+        f"Lý do: {reason or '(không nêu)'}",
+        "Nguồn: nhân viên tự gửi qua chat và đã xác nhận bằng mã một lần.",
+    ]
+    await append_audit(
+        session,
+        actor_user_id=user.id,
+        action="verification_chat_read",
+        object_type="verification_item",
+        object_id=str(item.id),
+        metadata={},
+        ip_or_channel="dashboard",
+    )
+    await session.commit()
+    return {
+        "id": str(item.id),
+        "source": "chat",
+        "status": item.status,
+        "reason_code": item.reason_code,
+        "subject": f"Đơn nghỉ qua chat: {summary['period']}",
+        "from_address": f"{summary['employee_name']} ({summary['employee_code']})",
+        "received_at": item.created_at.isoformat(),
+        "body_text": "\n".join(lines),
+        "proposed": {
+            key: summary[key]
+            for key in ("employee_code", "start_date", "end_date", "start_session", "end_session")
+        },
     }
 
 
@@ -505,9 +563,21 @@ async def resolve_verification_item(
             raise HTTPException(
                 status.HTTP_409_CONFLICT, "Nhân viên đã có đơn nghỉ được duyệt trùng ngày"
             )
-        email = await session.scalar(select(EmailMessage).where(EmailMessage.id == item.ref_id))
-        if email is None:
-            raise HTTPException(status.HTTP_409_CONFLICT, "Không tìm thấy email nguồn")
+        if item.source == "chat":
+            if str(employee.id) != item.payload.get("employee_id"):
+                raise HTTPException(
+                    status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    "Đơn qua chat chỉ được tạo cho chính nhân viên đã gửi",
+                )
+            source_email_id = None
+            # The employee's free-text reason stays encrypted on the verification item.
+            leave_reason = "Xác minh từ yêu cầu qua chat"
+        else:
+            email = await session.scalar(select(EmailMessage).where(EmailMessage.id == item.ref_id))
+            if email is None:
+                raise HTTPException(status.HTTP_409_CONFLICT, "Không tìm thấy email nguồn")
+            source_email_id = email.id
+            leave_reason = f"Xác minh từ email: {email.subject}"[:500]
         leave_request = LeaveRequest(
             employee_id=employee.id,
             start_date=start,
@@ -515,9 +585,9 @@ async def resolve_verification_item(
             start_session=payload.start_session,
             end_session=payload.end_session,
             days=days,
-            reason=f"Xác minh từ email: {email.subject}"[:500],
+            reason=leave_reason,
             status="approved",
-            source_email_id=email.id,
+            source_email_id=source_email_id,
             created_by=str(user.id),
         )
         balance.used_days += days
@@ -527,6 +597,14 @@ async def resolve_verification_item(
     item.status = payload.status
     item.resolved_by = user.id
     item.resolved_at = datetime.now(UTC)
+    if item.source == "chat" and payload.status == "rejected":
+        # The employee asked through chat, so they are told the outcome; see gmail_watcher.
+        item.payload = {
+            **item.payload,
+            "decision_note": (payload.note or "").strip()[:300],
+            "decision_notification": "pending",
+            "decision_notification_attempts": 0,
+        }
     await append_audit(
         session,
         actor_user_id=user.id,

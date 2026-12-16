@@ -12,6 +12,7 @@ from apps.core.app.api.documents import router as documents_router
 from apps.core.app.api.employees import router as employees_router
 from apps.core.app.api.imports import router as imports_router
 from apps.core.app.api.jobs import router as jobs_router
+from apps.core.app.api.leave_submissions import router as leave_submissions_router
 from apps.core.app.api.llm_config import router as llm_config_router
 from apps.core.app.api.mcp import router as mcp_router
 from apps.core.app.api.operations import router as operations_router
@@ -63,6 +64,7 @@ app.include_router(employees_router, prefix="/api/v1")
 app.include_router(imports_router, prefix="/api/v1")
 app.include_router(llm_config_router, prefix="/api/v1")
 app.include_router(jobs_router, prefix="/api/v1")
+app.include_router(leave_submissions_router, prefix="/api/v1")
 app.include_router(mcp_router, prefix="/api/v1")
 app.include_router(operations_router, prefix="/api/v1")
 app.include_router(rbac_router, prefix="/api/v1")
