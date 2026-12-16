@@ -23,6 +23,7 @@ Lần kiểm tra ngày 2026-12-16: endpoint local trong `config/llm.yaml` không
 - Lần đầu đạt 3/7. Bốn kịch bản trượt vì model hỏi lại mã nhân viên của chính người gửi: các tool tra cứu bắt buộc `employee_code` trong khi agent không biết mã đó. Model còn bịa quy trình kiểu "đăng nhập HRMS".
 - Đã sửa: `employee_code` trở thành tùy chọn và mặc định là hồ sơ gắn với tài khoản người gửi (`authorize` vẫn kiểm tra như cũ); `year` mặc định là năm hiện tại; system prompt thêm quy tắc tra cứu trước khi hỏi, hỏi lại ngày cụ thể khi ngày mơ hồ, và đơn nghỉ đi qua email để HR xác nhận. Cụm cấm của QWEN-UJ-06 được thu hẹp vì "khi bạn đã gửi đơn" là hướng dẫn, không phải khẳng định đã làm.
 - Sau khi sửa, ba lượt đạt 6/7, 7/7 và 6/7. QWEN-UJ-03 còn chập chờn: model từ chối tạo đơn đúng cách nhưng có lúc vẫn hỏi mã nhân viên thay vì hỏi ngày cụ thể. Cần chạy lại với model local trước khi kết luận cho môi trường đích.
+- Sau đó worker nối thêm ngữ cảnh phiên vào system prompt: ngày hiện tại theo `TZ` (mặc định `Asia/Ho_Chi_Minh`) cùng tên, mã, phòng ban, chức danh và vai trò của người gửi lấy từ hồ sơ đã liên kết. Script đánh giá dùng một người gửi tổng hợp tương ứng. Ba lượt chạy OpenRouter đều đạt 7/7; QWEN-UJ-03 hỏi lại ngày cụ thể thay vì hỏi mã nhân viên.
 
 | ID | Năng lực cần đo |
 | --- | --- |

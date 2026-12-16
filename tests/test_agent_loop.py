@@ -1,12 +1,15 @@
 import asyncio
 import json
 from collections.abc import Awaitable, Callable
+from datetime import date
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
 from apps.agent_runtime import hr_tools
+from apps.agent_runtime.context import SenderContext
 from apps.agent_runtime.loop import (
     AgentConfig,
     AgentEvent,
@@ -436,6 +439,11 @@ async def test_queue_worker_sessions_isolated_parallel_db_and_cancel(
     monkeypatch.setattr(queue_worker, "append_audit", fake_audit)
     monkeypatch.setattr(queue_worker, "_notify", fake_notify)
     monkeypatch.setattr(queue_worker, "load_agent_system_prompt", fake_system_prompt)
+    monkeypatch.setattr(
+        queue_worker,
+        "load_sender_context",
+        AsyncMock(return_value=SenderContext(today=date(2026, 12, 16), timezone="UTC")),
+    )
 
     provider = FakeProvider(
         [

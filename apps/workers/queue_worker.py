@@ -11,6 +11,7 @@ from typing import Any
 import httpx
 from sqlalchemy import func, select
 
+from apps.agent_runtime.context import format_sender_context, load_sender_context
 from apps.agent_runtime.hr_tools import available_tools, execute_hr_tool, validate_tool_arguments
 from apps.agent_runtime.loop import AgentConfig, SessionStore, run_agent_turn
 from apps.core.app.config import get_settings
@@ -108,6 +109,9 @@ async def _process(job_id: Any, llm: LLMGateway) -> None:
                 if user is None:
                     raise RuntimeError("Job owner no longer exists")
                 authorized_tools = await available_tools(init_session, user)
+                sender_context = format_sender_context(
+                    await load_sender_context(init_session, user)
+                )
 
             async def _validate(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
                 async with SessionLocal() as val_session:
@@ -151,7 +155,7 @@ async def _process(job_id: Any, llm: LLMGateway) -> None:
                 _execute,
                 _validate,
                 history=SESSIONS.get(session_key),
-                system_prompt=await load_agent_system_prompt(),
+                system_prompt=await load_agent_system_prompt() + sender_context,
                 config=AgentConfig(turn_timeout_s=get_settings().llm_timeout_s),
                 is_cancelled=_is_cancelled,
                 job_id=str(job_uuid),
