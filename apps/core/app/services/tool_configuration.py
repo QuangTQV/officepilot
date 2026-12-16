@@ -39,6 +39,23 @@ async def get_leave_auto_approval_config(session: AsyncSession) -> dict[str, Any
     return _parse_config({"enabled": env_enabled, "max_days": env_days}, source)
 
 
+GMAIL_BACKENDS = ("api", "browser")
+
+
+def _env_flag(name: str) -> bool:
+    return os.getenv(name, "false").strip().casefold() in {"1", "true", "yes", "on"}
+
+
+def _gmail_extras(value: dict[str, Any]) -> dict[str, Any]:
+    backend = str(value.get("backend", "api"))
+    account = str(value.get("browser_account") or "").strip()
+    return {
+        "backend": backend if backend in GMAIL_BACKENDS else "api",
+        "browser_account": account,
+        "send_enabled": bool(value.get("send_enabled", False)),
+    }
+
+
 async def get_gmail_watcher_config(session: AsyncSession) -> dict[str, Any]:
     row = await session.get(SystemSetting, GMAIL_WATCHER_CONFIG_KEY)
     if row is not None and isinstance(row.value, dict):
@@ -48,10 +65,20 @@ async def get_gmail_watcher_config(session: AsyncSession) -> dict[str, Any]:
             interval = int(raw_interval)
         except (TypeError, ValueError):
             interval = 120
+        extras = _gmail_extras(
+            {
+                "backend": value.get("backend", os.getenv("GMAIL_BACKEND", "api")),
+                "browser_account": value.get(
+                    "browser_account", os.getenv("GMAIL_BROWSER_ACCOUNT", "")
+                ),
+                "send_enabled": value.get("send_enabled", _env_flag("GMAIL_SEND_ENABLED")),
+            }
+        )
         return {
             "query": str(value.get("query", "label:HR-AI is:unread")),
             "mailbox": str(value.get("mailbox", "me")),
             "poll_seconds": max(30, min(3600, interval)),
+            **extras,
             "source": "database",
         }
     try:
@@ -62,6 +89,13 @@ async def get_gmail_watcher_config(session: AsyncSession) -> dict[str, Any]:
         "query": os.getenv("GMAIL_QUERY", "label:HR-AI is:unread"),
         "mailbox": os.getenv("GMAIL_MAILBOX", "me") or "me",
         "poll_seconds": max(30, min(3600, interval)),
+        **_gmail_extras(
+            {
+                "backend": os.getenv("GMAIL_BACKEND", "api"),
+                "browser_account": os.getenv("GMAIL_BROWSER_ACCOUNT", ""),
+                "send_enabled": _env_flag("GMAIL_SEND_ENABLED"),
+            }
+        ),
         "source": "environment",
     }
 
