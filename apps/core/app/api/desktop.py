@@ -17,10 +17,15 @@ from apps.core.app.api.dependencies import get_current_user, require_permission
 from apps.core.app.config import get_settings
 from apps.core.app.db import get_db
 from apps.core.app.models.hr import Employee, Role, User
-from apps.core.app.models.operations import DesktopOperationConfirmation, SystemSetting
+from apps.core.app.models.operations import (
+    BrowserActionConfirmation,
+    DesktopOperationConfirmation,
+    SystemSetting,
+)
 from apps.core.app.rbac.authorize import authorize
 from apps.core.app.security.crypto import EncryptionError, decrypt_field, encrypt_field
 from apps.core.app.security.internal import internal_token_matches
+from apps.core.app.services import browser_confirmations
 from apps.core.app.services.audit import append_audit
 
 logger = logging.getLogger("officepilot.desktop_proxy")
@@ -71,11 +76,47 @@ class BrowserReadRequest(DesktopIdentity):
     max_chars: int = Field(default=12000, ge=1, le=12000)
 
 
-class BrowserPlanRequest(DesktopIdentity):
-    url: str = Field(min_length=9, max_length=2048)
-    action: Literal["fill", "click", "press", "select", "submit"]
+BrowserAction = Literal["fill", "click", "press", "select", "submit"]
+
+
+class BrowserStepInput(BaseModel):
+    action: BrowserAction
     selector: str = Field(min_length=1, max_length=500)
     value: str | None = Field(default=None, max_length=2000)
+
+    @model_validator(mode="after")
+    def require_value(self):
+        if self.action in {"fill", "press", "select"} and self.value is None:
+            raise ValueError("value is required for this action")
+        return self
+
+
+class BrowserPlanRequest(DesktopIdentity):
+    url: str = Field(min_length=9, max_length=2048)
+    steps: list[BrowserStepInput] | None = Field(default=None, min_length=1, max_length=20)
+    # A single action is still accepted and becomes a one-step plan.
+    action: BrowserAction | None = None
+    selector: str | None = Field(default=None, min_length=1, max_length=500)
+    value: str | None = Field(default=None, max_length=2000)
+
+    @model_validator(mode="after")
+    def build_steps(self):
+        single = self.action is not None or self.selector is not None
+        if self.steps and single:
+            raise ValueError("send either steps or a single action, not both")
+        if not self.steps:
+            if self.action is None or self.selector is None:
+                raise ValueError("steps or action with selector are required")
+            self.steps = [
+                BrowserStepInput(action=self.action, selector=self.selector, value=self.value)
+            ]
+        return self
+
+    def plan(self) -> dict[str, Any]:
+        return {
+            "url": self.url,
+            "steps": [step.model_dump(exclude_none=True) for step in self.steps or []],
+        }
 
 
 class BrowserConfirmRequest(DesktopIdentity):
@@ -585,17 +626,145 @@ async def plan_browser_action(
 ):
     _require_internal(token)
     user = await _user_for_request(session, payload, "desktop.web.operate")
-    body = _payload_body(payload)
-    body.update({"platform": payload.platform, "platform_user_id": payload.platform_user_id})
-    return await _call_desktop(
+    plan = payload.plan()
+    meta = browser_confirmations.plan_metadata(plan)
+    checked = await _call_desktop(
         session,
         user,
-        "/browser/plan",
-        body,
-        action="desktop_browser_plan",
+        "/browser/validate",
+        plan,
+        action="desktop_browser_plan_checked",
         object_type="browser_action_plan",
-        object_id=_safe_host(payload.url),
+        object_id=meta["host"],
+        commit=False,
     )
+    try:
+        row, code = browser_confirmations.new_confirmation(
+            user_id=user.id,
+            platform=payload.platform,
+            platform_user_id=payload.platform_user_id,
+            plan=plan,
+        )
+    except browser_confirmations.ConfirmationKeyMissing as exc:
+        await session.commit()
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "Chưa cấu hình khóa xác nhận thao tác web"
+        ) from exc
+    session.add(row)
+    await session.flush()
+    await append_audit(
+        session,
+        actor_user_id=user.id,
+        action="desktop_browser_plan_requested",
+        object_type="browser_action_confirmation",
+        object_id=str(row.id),
+        metadata={
+            **meta,
+            "payload_hash": row.payload_hash,
+            "expires_at": row.expires_at.isoformat(),
+        },
+        ip_or_channel=f"{payload.platform}_gateway",
+    )
+    await session.commit()
+    return {
+        "code": code,
+        "summary": str(checked.get("summary", ""))[:1000],
+        "submits": meta["submits"],
+        "expires_in_seconds": int(browser_confirmations.CONFIRMATION_TTL.total_seconds()),
+    }
+
+
+async def _run_browser_confirmation(
+    session: AsyncSession,
+    user: User,
+    row: BrowserActionConfirmation | None,
+    channel: str,
+) -> dict[str, Any]:
+    if row is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Mã xác nhận không hợp lệ hoặc đã dùng")
+    if row.status != "pending":
+        raise HTTPException(status.HTTP_409_CONFLICT, "Thao tác web này đã được xử lý")
+    now = datetime.now(UTC)
+    if row.expires_at <= now:
+        row.status = "expired"
+        await session.commit()
+        raise HTTPException(status.HTTP_410_GONE, "Mã xác nhận đã hết hạn")
+    try:
+        plan = browser_confirmations.stored_plan(row)
+        BrowserPlanRequest.model_validate(
+            {"platform": row.platform, f"{row.platform}_user_id": row.platform_user_id, **plan}
+        )
+    except Exception as exc:
+        row.status = "failed"
+        row.finished_at = now
+        await append_audit(
+            session,
+            actor_user_id=user.id,
+            action="desktop_browser_confirmation_rejected",
+            object_type="browser_action_confirmation",
+            object_id=str(row.id),
+            metadata={"reason": "payload_integrity"},
+            ip_or_channel=channel,
+        )
+        await session.commit()
+        raise HTTPException(status.HTTP_409_CONFLICT, "Kế hoạch đã lưu không còn hợp lệ") from exc
+    row.status = "executing"
+    row.confirmed_at = now
+    await append_audit(
+        session,
+        actor_user_id=user.id,
+        action="desktop_browser_confirmation_accepted",
+        object_type="browser_action_confirmation",
+        object_id=str(row.id),
+        metadata={"host": row.host, "payload_hash": row.payload_hash, "submits": row.submits},
+        ip_or_channel=channel,
+    )
+    await session.commit()
+    try:
+        result = await _call_desktop(
+            session,
+            user,
+            "/browser/execute",
+            plan,
+            action="desktop_browser_execute",
+            object_type="browser_action_confirmation",
+            object_id=str(row.id),
+            commit=False,
+        )
+    except HTTPException as exc:
+        row.status = "failed"
+        row.finished_at = datetime.now(UTC)
+        await append_audit(
+            session,
+            actor_user_id=user.id,
+            action="desktop_browser_action_failed",
+            object_type="browser_action_confirmation",
+            object_id=str(row.id),
+            metadata={"host": row.host, "status_code": exc.status_code},
+            ip_or_channel=channel,
+        )
+        await session.commit()
+        raise
+    row.status = "succeeded"
+    row.finished_at = datetime.now(UTC)
+    await append_audit(
+        session,
+        actor_user_id=user.id,
+        action="desktop_browser_action_completed",
+        object_type="browser_action_confirmation",
+        object_id=str(row.id),
+        metadata={
+            "host": row.host,
+            "final_host": _safe_host(str(result.get("url", ""))),
+            "steps_completed": result.get("steps_completed"),
+            "submitted": bool(result.get("submitted")),
+            "draft_left_open": bool(result.get("draft_left_open")),
+            "payload_hash": row.payload_hash,
+        },
+        ip_or_channel=channel,
+    )
+    await session.commit()
+    return result
 
 
 @router.post("/browser/confirm")
@@ -606,19 +775,23 @@ async def confirm_browser_action(
 ):
     _require_internal(token)
     user = await _user_for_request(session, payload, "desktop.web.operate")
-    body = {
-        "platform": payload.platform,
-        "platform_user_id": payload.platform_user_id,
-        "code": payload.code,
-    }
-    return await _call_desktop(
-        session,
-        user,
-        "/browser/confirm",
-        body,
-        action="desktop_browser_confirm",
-        object_type="browser_action_plan",
+    try:
+        code_hash = browser_confirmations.code_hash(payload.code)
+    except browser_confirmations.ConfirmationKeyMissing as exc:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "Chưa cấu hình khóa xác nhận thao tác web"
+        ) from exc
+    row = await session.scalar(
+        select(BrowserActionConfirmation)
+        .where(
+            BrowserActionConfirmation.code_hash == code_hash,
+            BrowserActionConfirmation.user_id == user.id,
+            BrowserActionConfirmation.platform == payload.platform,
+            BrowserActionConfirmation.platform_user_id == payload.platform_user_id,
+        )
+        .with_for_update()
     )
+    return await _run_browser_confirmation(session, user, row, f"{payload.platform}_gateway")
 
 
 @router.post("/browser/confirm-latest")
@@ -629,15 +802,24 @@ async def confirm_latest_browser_action(
 ):
     _require_internal(token)
     user = await _user_for_request(session, payload, "desktop.web.operate")
-    body = {"platform": payload.platform, "platform_user_id": payload.platform_user_id}
-    return await _call_desktop(
-        session,
-        user,
-        "/browser/confirm-latest",
-        body,
-        action="desktop_browser_confirm_latest",
-        object_type="browser_action_plan",
+    row = await session.scalar(
+        select(BrowserActionConfirmation)
+        .where(
+            BrowserActionConfirmation.user_id == user.id,
+            BrowserActionConfirmation.platform == payload.platform,
+            BrowserActionConfirmation.platform_user_id == payload.platform_user_id,
+            BrowserActionConfirmation.status == "pending",
+            BrowserActionConfirmation.expires_at > datetime.now(UTC),
+        )
+        .order_by(BrowserActionConfirmation.created_at.desc())
+        .limit(1)
+        .with_for_update()
     )
+    if row is None:
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND, "Không có thao tác web nào đang chờ xác nhận"
+        )
+    return await _run_browser_confirmation(session, user, row, f"{payload.platform}_gateway")
 
 
 @router.post("/office/docx/fill")

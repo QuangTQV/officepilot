@@ -15,6 +15,7 @@ from apps.telegram_gateway.job_api import (
     confirm_latest_browser_action,
     confirm_leave_submission,
     confirm_mcp_tool,
+    format_browser_confirmation,
     format_handoff_confirmation,
     format_job_status,
     format_leave_confirmation,
@@ -200,15 +201,7 @@ def build_bot(token: str, bot_name: str) -> tuple[Bot, Dispatcher]:
             response = await confirm_browser_action("telegram", message.from_user.id, parts[1])
         else:
             response = await confirm_latest_browser_action("telegram", message.from_user.id)
-        if response is None or not response.is_success:
-            await message.answer(
-                "Không có thao tác chờ xác nhận hoặc thao tác không thực hiện được."
-            )
-            return
-        result = response.json()
-        await message.answer(
-            f"Đã thực hiện thao tác đã xác nhận trên {result.get('title', 'website')}."
-        )
+        await message.answer(format_browser_confirmation(response))
 
     @router.message(Command("cancel"))
     async def cancel_message(message: Message) -> None:

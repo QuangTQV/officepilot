@@ -244,22 +244,37 @@ WEB_SEARCH = ToolSpec(
 )
 
 
+_BROWSER_STEP_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "action": {"type": "string", "enum": ["fill", "click", "press", "select", "submit"]},
+        "selector": {"type": "string", "minLength": 1, "maxLength": 500},
+        "value": {"type": "string", "maxLength": 2000},
+    },
+    "required": ["action", "selector"],
+    "additionalProperties": False,
+}
+
 BROWSER_OPERATE = ToolSpec(
     name="browser_operate",
     description=(
-        "Tạo kế hoạch điền/bấm trên web được whitelist. Không thực hiện ngay; "
-        "trả mã để người dùng xác nhận bằng /confirm hoặc !confirm. "
+        "Tạo kế hoạch thao tác trên web được whitelist: các bước điền/chọn/bấm chạy lần lượt "
+        "trên cùng một trang. Không thực hiện ngay; trả mã để người dùng xác nhận bằng "
+        "/confirm hoặc !confirm. Không điền mật khẩu: người dùng tự đăng nhập trong Chrome. "
         "Hướng dẫn và ảnh tham khảo của Superadmin cho đúng domain (nếu có) đi kèm kết quả."
     ),
     input_schema={
         "type": "object",
         "properties": {
             "url": {"type": "string", "minLength": 9, "maxLength": 2048},
-            "action": {"type": "string", "enum": ["fill", "click", "press", "select", "submit"]},
-            "selector": {"type": "string", "minLength": 1, "maxLength": 500},
-            "value": {"type": "string", "maxLength": 2000},
+            "steps": {
+                "type": "array",
+                "items": _BROWSER_STEP_SCHEMA,
+                "minItems": 1,
+                "maxItems": 20,
+            },
         },
-        "required": ["url", "action", "selector"],
+        "required": ["url", "steps"],
         "additionalProperties": False,
     },
 )
@@ -844,16 +859,21 @@ async def execute_hr_tool(
 
     if name == "browser_operate":
         response = await _post_core_desktop(user, "browser/plan", args, timeout=20)
-        if response is None or not response.is_success:
+        if response is None:
+            return {"error": "Desktop Agent chưa được cấu hình."}
+        if response.status_code == 503:
+            return {"error": "Chưa thể lưu kế hoạch thao tác web (thiếu cấu hình hoặc Chrome)."}
+        if not response.is_success:
             return {"error": "Website hoặc hành động chưa được cho phép."}
         plan = response.json()
         guide = await _browser_domain_guide(session, user, args["url"])
         return {
             **guide,
             "confirmation_required": True,
-            "summary": plan["summary"],
+            "summary": plan.get("summary", ""),
+            "submits": bool(plan.get("submits")),
             "code": plan["code"],
-            "expires_in_seconds": plan["expires_in_seconds"],
+            "expires_in_seconds": plan.get("expires_in_seconds", 600),
             "instruction": (
                 f"Chỉ khi người dùng xác nhận, hãy yêu cầu họ gửi /confirm {plan['code']} "
                 f"(Telegram) hoặc !confirm {plan['code']} (Discord)."

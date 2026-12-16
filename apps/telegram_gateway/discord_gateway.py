@@ -11,6 +11,7 @@ from apps.telegram_gateway.job_api import (
     confirm_latest_browser_action,
     confirm_leave_submission,
     confirm_mcp_tool,
+    format_browser_confirmation,
     format_handoff_confirmation,
     format_job_status,
     format_leave_confirmation,
@@ -134,15 +135,7 @@ def build_discord_client(bot_name: str) -> discord.Client:
                 response = await confirm_browser_action("discord", message.author.id, parts[1])
             else:
                 response = await confirm_latest_browser_action("discord", message.author.id)
-            if response is None or not response.is_success:
-                await message.channel.send(
-                    "Không có thao tác chờ xác nhận hoặc thao tác không thực hiện được."
-                )
-            else:
-                await message.channel.send(
-                    "Đã thực hiện thao tác đã xác nhận trên "
-                    f"{response.json().get('title', 'website')}."
-                )
+            await message.channel.send(format_browser_confirmation(response))
         elif command == "!cancel":
             response = await post_job_api(
                 "/jobs/cancel",

@@ -137,6 +137,29 @@ def format_handoff_confirmation(response: httpx.Response) -> str:
     return "Chưa chuyển được yêu cầu cho HR. Vui lòng thử lại sau."
 
 
+def format_browser_confirmation(response: httpx.Response | None) -> str:
+    if response is None:
+        return "Chưa kết nối được hệ thống. Vui lòng thử lại sau."
+    if response.is_success:
+        data = response.json()
+        title = str(data.get("title") or "website")[:120]
+        if data.get("submitted"):
+            return f"Đã thực hiện thao tác đã xác nhận trên trang “{title}”."
+        return (
+            f"Đã điền sẵn trên trang “{title}” và để tab mở trong Chrome; "
+            "hãy tự kiểm tra rồi gửi biểu mẫu."
+        )
+    messages = {
+        404: "Không có thao tác web nào chờ xác nhận với mã này.",
+        409: "Thao tác web này đã được xử lý hoặc không còn hợp lệ.",
+        410: "Mã xác nhận đã hết hạn; hãy yêu cầu lại.",
+        403: "Website hoặc hành động không còn được phép (không điền ô mật khẩu).",
+    }
+    return messages.get(
+        response.status_code, "Chrome chưa thực hiện được thao tác. Vui lòng thử lại sau."
+    )
+
+
 def format_leave_confirmation(response: httpx.Response) -> str:
     if response.is_success:
         data = response.json()
