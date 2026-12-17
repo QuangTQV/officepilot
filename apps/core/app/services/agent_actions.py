@@ -21,7 +21,7 @@ import json
 import secrets
 import uuid
 from datetime import UTC, date, datetime, timedelta
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 import httpx
@@ -642,7 +642,8 @@ async def _execute_desktop(
             "anh/chị kiểm tra tại máy in."
         )
     output = result.get("path") or result.get("output_path") or payload.get("output_name")
-    return f"Đã tạo file mới: {output}. File gốc giữ nguyên."
+    name = PureWindowsPath(str(output)).name if output else payload.get("output_name")
+    return f"Đã tạo file mới {name} trong thư mục workspace trên máy HR. File gốc giữ nguyên."
 
 
 EXECUTORS = {

@@ -13,6 +13,7 @@ import re
 import uuid
 from collections import Counter
 from datetime import date, datetime, timedelta
+from pathlib import PureWindowsPath
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -1408,6 +1409,10 @@ _CELL = re.compile(r"^[A-Za-z]{1,3}[1-9][0-9]{0,6}$")
 _BAD_NAME = re.compile(r'[<>:"/\\|?*]')
 
 
+def _file_name(raw: str) -> str:
+    return PureWindowsPath(str(raw)).name or str(raw)
+
+
 def _output_name(raw: str, suffix: str) -> str:
     name = (raw or "").strip()
     if (
@@ -1480,7 +1485,8 @@ async def _edit_spreadsheet(
         user,
         "xlsx_edit",
         payload,
-        f"Sửa {len(edits)} ô trong {args['source_path']} → file mới {output}: {shown}{more}",
+        f"Sửa {len(edits)} ô trong {_file_name(args['source_path'])} → file mới {output}: "
+        f"{shown}{more}",
         "Chưa sửa gì. Liệt kê các ô và giá trị để người gửi kiểm tra, đưa nguyên văn lệnh xác "
         "nhận; sau khi xác nhận hệ thống tạo file mới, file gốc giữ nguyên.",
         platform,
@@ -1579,7 +1585,7 @@ async def _print_document(
         user,
         "print_file",
         payload,
-        f"In {copies} bản {inspected.get('name') or args['path']} tại máy in {printer}",
+        f"In {copies} bản {inspected.get('name') or _file_name(args['path'])} tại máy in {printer}",
         "Chưa in. Nêu tên file, máy in, số bản và đưa nguyên văn lệnh xác nhận. Nếu file bị sửa "
         "sau bước này, lệnh in sẽ bị từ chối.",
         platform,

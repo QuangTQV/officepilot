@@ -64,6 +64,11 @@ case "${1:-status}" in
     fi
     for name in ${=$(services)}; do
       launchctl bootout "$DOMAIN/$PREFIX.$name" 2>/dev/null || true
+      # bootout returns before the job is gone; bootstrap fails (error 5) until it is.
+      for _ in {1..20}; do
+        launchctl print "$DOMAIN/$PREFIX.$name" >/dev/null 2>&1 || break
+        sleep 0.5
+      done
       write_plist "$name"
       launchctl bootstrap "$DOMAIN" "$AGENTS/$PREFIX.$name.plist"
       echo "installed $PREFIX.$name"
