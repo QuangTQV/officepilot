@@ -135,12 +135,16 @@ def _overlaps(
     return False
 
 
+_WEEKDAYS = ("Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ Bảy", "Chủ Nhật")
+
+
 def describe_period(start: date, end: date, start_session: str, end_session: str) -> str:
+    # The weekday lets the sender catch a wrongly resolved "thứ Sáu tuần sau" before confirming.
     if start == end:
-        return f"{SESSION_LABELS[start_session]} {start:%d/%m/%Y}"
+        return f"{SESSION_LABELS[start_session]} {_WEEKDAYS[start.weekday()]} {start:%d/%m/%Y}"
     return (
-        f"{SESSION_LABELS[start_session]} {start:%d/%m/%Y} đến "
-        f"{SESSION_LABELS[end_session]} {end:%d/%m/%Y}"
+        f"{SESSION_LABELS[start_session]} {_WEEKDAYS[start.weekday()]} {start:%d/%m/%Y} đến "
+        f"{SESSION_LABELS[end_session]} {_WEEKDAYS[end.weekday()]} {end:%d/%m/%Y}"
     )
 
 
@@ -345,4 +349,3 @@ def submission_reason(item: VerificationItem) -> str:
     if not encrypted:
         return ""
     return decrypt_field(encrypted, get_settings().field_encryption_key.get_secret_value())
-

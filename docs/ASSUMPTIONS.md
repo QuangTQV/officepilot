@@ -1,5 +1,10 @@
 # Giả định đang dùng
 
+- Theo yêu cầu chủ dự án ngày 16/12/2026, ZIP được nhận như file đính kèm chat cá nhân để đọc theo yêu cầu; đây là ngoại lệ có giới hạn so với UC-11 vốn từ chối file nén. Chỉ trích TXT/MD/CSV/DOCX/XLSX/PDF trong bộ nhớ, không giải nén ra ổ đĩa, không chạy macro, không đọc ZIP lồng; tối đa 500 mục, 150 MB giải nén và 400.000 ký tự. Bản gốc và text tuân theo TTL/mã hóa của chat file, không tự đưa vào kho tri thức dùng chung. Nội dung ZIP được xử lý ở mức nhạy cảm cao để chỉ dùng profile `local_only`.
+- Tệp XLSX/CSV có thể dùng header row động. Header được tự nhận diện bằng cấu trúc bảng; khi không đủ chắc, agent cần chọn sheet/dòng tiêu đề hoặc hỏi lại, không gắn cứng vào tên sheet/cột của một workbook cụ thể.
+- Nguồn bảng dùng chung được lưu tách khỏi RAG văn bản: XLSX/CSV gốc mã hóa, metadata sheet/header do admin xác nhận, trạng thái pending đến khi người có quyền duyệt. Bảng chỉ được truy vấn xác định (lọc/nhóm/tổng hợp); sheet tham chiếu được giữ riêng và trả kèm giới hạn kích thước. Việc đọc được ký hiệu không đồng nghĩa có quy tắc công/đối soát đã được HR phê duyệt. Admin phải kiểm tra vai trò sheet và header trước khi kích hoạt; không suy luận công thức nghiệp vụ từ workbook.
+- Data tool tùy chỉnh hiện là tool tra cứu read-only có schema truy vấn giới hạn, gắn tối đa một nguồn bảng đang hoạt động. LLM chỉ đề xuất alias từ mô tả và tên header, không nhận giá trị hàng; Superadmin phải xác nhận mapping trước khi bật tool. Dataset gắn tool bị loại khỏi catalog/truy vấn chung, Core chỉ tìm dữ liệu qua tool sở hữu. Đây không phải môi trường tạo mã hoặc tool tùy ý; side effect cần được triển khai bằng handler được duyệt riêng.
+- Định dạng bảng có cấu trúc ở Dashboard hiện là XLSX/CSV. Tài liệu văn bản vẫn theo parser hiện có (TXT/MD/DOCX/PDF và ZIP trong luồng chat riêng); PDF scan cần OCR qua Desktop Agent, còn định dạng chưa hỗ trợ phải được chuyển đổi hoặc bổ sung parser có kiểm thử. “Mọi loại tài liệu” là mục tiêu mở rộng qua adapter, không cam kết parser phổ quát hay chính xác với định dạng chưa nhận diện.
 - M0–M10 đều có một phần code, nhưng chưa milestone nào được xác nhận hoàn tất theo DoD. Đợt hiện tại bổ sung apply-both có scope, retry cảnh báo xung đột, chỉnh XLSX có xác nhận, upload/kiểm định mẫu DOCX và preview hợp đồng. Chưa có xác minh từ DB trống, môi trường Windows hoặc E2E; migration mới nhất là `0020_local_bge_m3_embeddings` và chưa được áp dụng ở môi trường đích.
 - Môi trường mục tiêu theo đặc tả là Python 3.12 và PostgreSQL 16 + pgvector. Chat và extraction hiện dùng Qwen cục bộ qua `LOCAL_LLM_BASE_URL`; embedding chạy cục bộ bằng BGE-M3. OpenRouter đã được live-test nhưng không phải provider đang chọn trong profile hiện tại.
 - `FIELD_ENCRYPTION_KEY` dùng định dạng Fernet chuẩn do `cryptography` hỗ trợ. Tạo key bằng `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` và lưu ngoài repo.
@@ -85,6 +90,8 @@
 
 - File gửi trong chat được giữ mã hóa 24 giờ (`CHAT_FILE_TTL_HOURS`, 1–168) để trợ lý đọc lại trong cuộc trò chuyện; quá hạn thì bị xóa ở lần tải file kế tiếp. Thời hạn này là giả định, cần người có thẩm quyền xác nhận.
 - File gửi kèm chú thích được trợ lý đọc; file gửi không chú thích vẫn vào kho tri thức như UC-11 (giữ tương thích), trừ khi người gửi không có quyền tải tài liệu.
+- Theo yêu cầu chủ dự án ngày 16/12/2026, ZIP gửi trong chat được đọc như tệp đính kèm riêng của người gửi: trích xuất trong bộ nhớ, chỉ nhận định dạng văn bản/bảng hỗ trợ, giữ đường dẫn nguồn để tra cứu, giới hạn số file/kích thước và không đưa vào kho tri thức dùng chung. Lượt có ZIP luôn `local_only`, kể cả khi chính sách ảnh cho phép cloud; ZIP lồng nhau bị bỏ qua. Đây là ngoại lệ hẹp cho yêu cầu UC-11 từ chối archive, không thay đổi quy tắc ingest tài liệu thông thường.
+- Dòng tiêu đề bảng được suy luận từ hình dạng dữ liệu, không theo tên sheet/cột cụ thể. Nếu có nhiều ứng viên tương đương hoặc không đủ bằng chứng, agent phải hỏi lại thay vì đoán.
 - "Xử lý tùy biến" dùng tool phân tích bảng có các phép cố định thay vì chạy code tùy ý, vì AGENTS.md nguyên tắc 12 cấm tool chạy Python/SQL tùy ý.
 - Link chỉ được mở trong whitelist trình duyệt; link khác trên trang được liệt kê với `allowed=false` để người dùng biết, agent không mở.
 - Sửa lỗi: cột `verification_items.status` chỉ có 20 ký tự nên trạng thái `awaiting_confirmation` (21 ký tự) của đơn nghỉ gửi qua chat không lưu được trên PostgreSQL; migration `0030` nới lên 30.
@@ -94,3 +101,18 @@
 - Lượt có ảnh dùng profile LLM `vision` (thêm vào `config/llm.yaml`, mặc định cùng endpoint local; chỉnh provider/model trên Dashboard).
 - Mặc định ảnh chỉ đi tới model `local_only`. Chủ dự án yêu cầu cho phép dùng API: Superadmin bật "Cho phép gửi ảnh tới model API" (AI & nhà cung cấp → Đọc ảnh, env `LLM_IMAGES_ALLOW_CLOUD`). Khi bật, lượt có ảnh được gửi với độ nhạy `normal`, nên **ảnh và toàn bộ nội dung cuộc trò chuyện đi kèm** có thể tới nhà cung cấp đám mây dù `SENSITIVE_DATA_LOCAL_ONLY=true`. Đây là ngoại lệ có chủ đích với nguyên tắc 7; mọi lần đổi được ghi audit `llm_vision_policy_changed`.
 - Lượt không có ảnh vẫn theo chính sách dữ liệu cũ.
+
+## Đi muộn, về sớm, vắng mặt báo qua chat (17/12/2026)
+
+- Theo mong muốn của HR trong file quy trình HCNS: nhân viên nhắn trợ lý để ghi nhận đi muộn, về sớm, vắng mặt hoặc làm từ xa. Đây **không phải đơn nghỉ phép** và không trừ số dư phép.
+- Luồng giống đơn nghỉ qua chat: trợ lý soạn, chính người gửi bấm xác nhận (mã dùng một lần, 15 phút), rồi bản ghi ở trạng thái `logged` để HR xem trong tab "Đi muộn, vắng mặt" và đánh dấu "Đã xem".
+- Giới hạn mặc định (giả định, cần người có thẩm quyền xác nhận): báo lùi tối đa 31 ngày, báo trước tối đa 90 ngày, tối đa 3 bản đang chờ xác nhận mỗi người, đi muộn/về sớm tối đa 480 phút.
+- Quyền xem: nhân viên chỉ thấy của mình; Phó giám đốc và Kế toán theo phòng ban được giao; HR, CEO, Superadmin xem toàn công ty. Chỉ HR và Superadmin đánh dấu "Đã xem".
+- AI không quyết định phạt, trừ công hay chấm công chuẩn; đối soát chấm công vẫn nằm ngoài phạm vi theo đặc tả.
+
+## Việc định kỳ HCNS (17/12/2026)
+
+- Danh sách việc định kỳ lấy từ file quy trình HCNS (sheet "hành chính", "nhân sự"), nhắc trong bản nhắc việc buổi sáng cho người có quyền `tasks.recurring.manage` (mặc định HR, Superadmin).
+- Tần suất hỗ trợ: hằng ngày, hằng tuần, hằng tháng (ngày N hoặc ngày cuối tháng), theo âm lịch (mùng 1, rằm…, tính theo giờ Việt Nam), và "khi cần" (không nhắc).
+- Khi file chỉ ghi "hằng tháng"/"hằng tuần" mà không nói ngày, script import chọn mặc định ngày 1 hoặc Thứ Hai và ghi chú "Ngày nhắc do hệ thống chọn mặc định, hãy chỉnh lại nếu cần". HR chỉnh lại trên Dashboard.
+- Không xóa việc định kỳ; tạm dừng bằng cách bỏ "Đang áp dụng". Mọi thay đổi ghi audit.

@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
-import os
 import re
 import unicodedata
 from datetime import UTC, datetime, timedelta
@@ -24,6 +23,7 @@ from apps.core.app.models.hr import Employee, LeaveBalance, LeaveRequest, User
 from apps.core.app.security.crypto import encrypt_field
 from apps.core.app.services import gmail_client
 from apps.core.app.services.audit import append_audit
+from apps.core.app.services.direct_messages import routes, send_to_user
 from apps.core.app.services.leave_calendar import count_workdays
 from apps.core.app.services.tool_configuration import (
     get_gmail_watcher_config,
@@ -272,14 +272,13 @@ async def _auto_approve(
 
 
 async def notify_pending_leave_requests() -> int:
-    """Send approved leave outcomes through the employee Telegram bot with bounded retries."""
-    token = os.getenv("TELEGRAM_EMP_BOT_TOKEN", "").strip()
+    """Send leave outcomes to the employee's Telegram or Discord with bounded retries."""
     now = datetime.now(UTC)
     delivered = 0
     async with SessionLocal() as session:
         rows = (
             await session.execute(
-                select(LeaveRequest, Employee, User.telegram_user_id, User.is_active)
+                select(LeaveRequest, Employee, User)
                 .join(Employee, Employee.id == LeaveRequest.employee_id)
                 .outerjoin(User, User.employee_id == Employee.id)
                 .where(
@@ -296,12 +295,12 @@ async def notify_pending_leave_requests() -> int:
                 .with_for_update(skip_locked=True, of=LeaveRequest)
             )
         ).all()
-        for request, employee, telegram_user_id, user_is_active in rows:
+        for request, employee, user in rows:
             if (
                 employee.status != "active"
-                or telegram_user_id is None
-                or not user_is_active
-                or not token
+                or user is None
+                or not user.is_active
+                or not routes(user, "employee")
             ):
                 request.notification_status = "manual"
                 await append_audit(
@@ -331,13 +330,8 @@ async def notify_pending_leave_requests() -> int:
                 )
             try:
                 async with httpx.AsyncClient(timeout=15) as http:
-                    response = await http.post(
-                        f"https://api.telegram.org/bot{token}/sendMessage",
-                        json={"chat_id": telegram_user_id, "text": text},
-                    )
-                    response.raise_for_status()
-                    if not response.json().get("ok"):
-                        raise RuntimeError("Telegram did not accept the notification")
+                    if not await send_to_user(http, user, text):
+                        raise RuntimeError("No chat platform accepted the notification")
                 request.notified_at = datetime.now(UTC)
                 request.notification_status = "sent"
                 request.notification_next_attempt_at = None
@@ -377,7 +371,6 @@ async def notify_pending_leave_requests() -> int:
 
 async def notify_rejected_chat_submissions() -> int:
     """Tell employees when HR rejects a leave request they submitted through chat."""
-    token = os.getenv("TELEGRAM_EMP_BOT_TOKEN", "").strip()
     delivered = 0
     async with SessionLocal() as session:
         rows = (
@@ -395,7 +388,7 @@ async def notify_rejected_chat_submissions() -> int:
         ).all()
         for item, user in rows:
             payload = dict(item.payload)
-            if not token or user.telegram_user_id is None or not user.is_active:
+            if not user.is_active or not routes(user, "employee"):
                 payload["decision_notification"] = "manual"
                 item.payload = payload
                 await session.commit()
@@ -411,13 +404,8 @@ async def notify_rejected_chat_submissions() -> int:
             )
             try:
                 async with httpx.AsyncClient(timeout=15) as http:
-                    response = await http.post(
-                        f"https://api.telegram.org/bot{token}/sendMessage",
-                        json={"chat_id": user.telegram_user_id, "text": text},
-                    )
-                    response.raise_for_status()
-                    if not response.json().get("ok"):
-                        raise RuntimeError("Telegram did not accept the notification")
+                    if not await send_to_user(http, user, text):
+                        raise RuntimeError("No chat platform accepted the notification")
                 payload["decision_notification"] = "sent"
                 delivered += 1
             except (httpx.HTTPError, ValueError, RuntimeError):

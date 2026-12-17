@@ -1,6 +1,7 @@
 """Reading chat files and answering table questions without running code."""
 
 import io
+from zipfile import ZIP_DEFLATED, ZipFile
 
 import pytest
 
@@ -17,6 +18,14 @@ def _xlsx(rows: list[list[object]], title: str = "NhanSu") -> bytes:
         sheet.append(row)
     buffer = io.BytesIO()
     book.save(buffer)
+    return buffer.getvalue()
+
+
+def _zip(files: dict[str, bytes]) -> bytes:
+    buffer = io.BytesIO()
+    with ZipFile(buffer, "w", ZIP_DEFLATED) as archive:
+        for name, content in files.items():
+            archive.writestr(name, content)
     return buffer.getvalue()
 
 
@@ -107,3 +116,88 @@ def test_describe_reports_types_and_sample():
 def test_unknown_sheet_lists_the_real_ones():
     with pytest.raises(fr.FileReadError, match="NhanSu"):
         fr.load_table(_xlsx(ROWS), "ns.xlsx", sheet="Khác")
+
+
+def test_xlsx_header_row_is_inferred_after_titles_and_blank_rows():
+    workbook = _xlsx(
+        [
+            ["Operational work list"],
+            [],
+            ["ID", "Task", "Cadence"],
+            [1, "Review requests", "Weekly"],
+            [2, "Prepare report", "Monthly"],
+            [3, "Check inbox", "Weekly"],
+        ]
+    )
+    _, headers, rows = fr.load_table(workbook, "tasks.xlsx")
+    result = fr.query_table(
+        headers,
+        rows,
+        {"group_by": ["Cadence"], "aggregates": [{"op": "count", "as": "Rows"}]},
+    )
+    assert headers == ["ID", "Task", "Cadence"]
+    assert result["rows"] == [["Weekly", 2], ["Monthly", 1]]
+    assert fr.infer_header_row(fr._xlsx_sheets(workbook, 50, preserve_empty=True)["NhanSu"]) == 3
+
+
+def test_workbook_inspection_distinguishes_reference_sheet_and_structured_table():
+    from openpyxl import Workbook
+
+    book = Workbook()
+    glossary = book.active
+    glossary.title = "Reference"
+    glossary.append(["Attendance codes"])
+    glossary.append(["P", "Present"])
+    glossary.append(["L", "Leave"])
+    table = book.create_sheet("Export_2026")
+    table.append(["Export generated 2026-12-01"])
+    table.append([])
+    table.append(["Employee", "Work date", "Code"])
+    table.append(["E-01", "2026-12-01", "P"])
+    table.append(["E-01", "2026-12-02", "L"])
+    raw = io.BytesIO()
+    book.save(raw)
+
+    inspected = fr.inspect_tables(raw.getvalue(), "attendance.xlsx")
+
+    assert [item["suggested_role"] for item in inspected] == ["reference", "table"]
+    assert inspected[1]["header_row"] == 3
+    assert inspected[1]["columns"] == ["Employee", "Work date", "Code"]
+    assert inspected[1]["row_count"] == 2
+
+
+def test_header_inference_refuses_unstructured_notes():
+    workbook = _xlsx([["Notes"], ["A paragraph"], ["Another paragraph"], ["More notes"]])
+    with pytest.raises(fr.FileReadError, match="dòng tiêu đề"):
+        fr.load_table(workbook, "notes.xlsx")
+
+
+def test_zip_extracts_supported_documents_with_source_paths():
+    archive = _zip(
+        {
+            "wiki/leave-policy.md": "# Quy định nghỉ phép\nRequest leave through HR.",
+            "wiki/workflow.txt": "Monthly export and review.",
+            "assets/logo.png": b"ignored image bytes",
+            "nested/archive.zip": b"ignored nested archive",
+        }
+    )
+    result = fr.extract(archive, "knowledge.zip")
+    assert result.kind == "zip"
+    assert "[Archive file: wiki/leave-policy.md | type=md]" in result.text
+    assert "[Archive file: wiki/workflow.txt | type=txt]" in result.text
+    assert result.meta["archive"] is True
+    assert len(result.meta["included_files"]) == 2
+    assert result.meta["skipped_formats"] == {"png": 1, "zip": 1}
+    matches = fr.search_text(result.text, "nghi phep")
+    assert matches[0]["source"] == "wiki/leave-policy.md"
+
+
+def test_zip_rejects_traversal_and_caps_file_count(monkeypatch: pytest.MonkeyPatch):
+    traversal = _zip({"../outside.md": b"unsafe"})
+    with pytest.raises(fr.FileReadError, match="không an toàn"):
+        fr.extract(traversal, "source.zip")
+
+    monkeypatch.setattr(fr, "MAX_ARCHIVE_FILES", 1)
+    oversized = _zip({"a.md": b"one", "b.md": b"two"})
+    with pytest.raises(fr.FileReadError, match="file"):
+        fr.extract(oversized, "source.zip")

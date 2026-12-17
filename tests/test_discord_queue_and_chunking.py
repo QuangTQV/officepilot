@@ -171,3 +171,44 @@ def test_dedupe_repeated_lines_collapses_stuttered_bullets_and_preserves_code_an
     assert cleaned.count("Các điểm cần CEO chốt xem tại") == 1
     assert "|---|---|" in cleaned
     assert cleaned.count("line_same") == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("platform", ["telegram", "discord"])
+async def test_notify_long_reply_puts_feedback_buttons_on_last_chunk_only(
+    monkeypatch: pytest.MonkeyPatch, platform: str
+) -> None:
+    sent: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json={"ok": True, "id": "1"})
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        queue_worker.httpx,
+        "AsyncClient",
+        lambda **kwargs: real_client(transport=httpx.MockTransport(handler), **kwargs),
+    )
+    monkeypatch.setenv("DISCORD_BOT_TOKEN", "bot-token")
+    monkeypatch.setenv("TELEGRAM_EMP_BOT_TOKEN", "123:tg-token")
+
+    reply = "\n\n".join(f"Mục {i}: " + ("nội dung chính sách nhân sự. " * 12) for i in range(20))
+    job = type(
+        "J",
+        (),
+        {
+            "id": uuid.UUID(int=7),
+            "platform": platform,
+            "bot": "employee",
+            "chat_id": 77,
+            "message_id": 99,
+        },
+    )()
+    await queue_worker._notify(job, reply, feedback=True)  # type: ignore[arg-type]
+
+    key = "reply_markup" if platform == "telegram" else "components"
+    assert len(sent) >= 2
+    assert all(key not in msg for msg in sent[:-1])
+    assert key in sent[-1]
+    assert "fb:up:" in json.dumps(sent[-1], ensure_ascii=False)
