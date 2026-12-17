@@ -50,7 +50,7 @@
 - Hội thoại đính kèm chỉ gồm phần chữ của người gửi và trợ lý do worker ghi lại; không gồm kết quả tool để HR tự tra dữ liệu theo quyền của mình và để model không thể viết lại nội dung HR đọc.
 - Quyền gửi `hr.handoff.request` dùng phạm vi `none` để cả tài khoản chưa gắn hồ sơ nhân viên cũng nhờ được HR. Quyền xử lý `hr.handoff.manage` mặc định cấp cho Superadmin và HR (phạm vi `all`); có thể cấp phạm vi phòng ban.
 - Giới hạn 3 yêu cầu đang mở mỗi người để tránh spam; không có SLA trả lời tự động vì đặc tả chưa quy định (agent không được hứa thời hạn).
-- Lịch sử hội thoại lưu mã hóa 30 phút (cấu hình được), không lưu ảnh. Đây là giả định về thời gian lưu dữ liệu cá nhân; cần người có thẩm quyền xác nhận theo chính sách bảo vệ dữ liệu.
+- Lịch sử hội thoại lưu mã hóa 8 giờ, tức một ngày làm việc (cấu hình được; trước đây 30 phút); kết quả tool cũ được rút gọn khi lưu, không lưu ảnh. Đây là giả định về thời gian lưu dữ liệu cá nhân; cần người có thẩm quyền xác nhận theo chính sách bảo vệ dữ liệu.
 
 ## Cài đặt OCR trên Dashboard
 

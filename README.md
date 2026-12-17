@@ -232,7 +232,7 @@ Khi agent không tự giải quyết được (ngoài phạm vi như tính lươ
 
 HR có quyền `hr.handoff.manage` (mặc định: Superadmin, HR; tôn trọng phạm vi phòng ban) xử lý trong tab **Yêu cầu chuyển HR**: xem tóm tắt và hội thoại, nhận xử lý, trả lời và đóng. Queue worker gửi câu trả lời về đúng tài khoản chat của người hỏi (thử Employee Bot rồi Executive Bot, tối đa 3 lần); không gửi được thì trạng thái là `failed`/`manual` và Dashboard hiển thị "chưa gửi được", không báo đã gửi. Bản nhắc việc buổi sáng có thêm số yêu cầu chưa trả lời.
 
-Lịch sử hội thoại của agent được lưu mã hóa trong bảng `agent_sessions` (tối đa 20 tin/16.000 ký tự, hết hạn sau `AGENT_SESSION_TTL_MINUTES`, mặc định 30 phút) nên không mất khi worker khởi động lại. Ảnh không được lưu. Nếu thiếu `FIELD_ENCRYPTION_KEY` hợp lệ, worker chỉ giữ lịch sử trong RAM như trước.
+Lịch sử hội thoại của agent được lưu mã hóa trong bảng `agent_sessions` (tối đa 40 tin/20.000 ký tự, kết quả tool cũ được rút gọn; hết hạn sau `AGENT_SESSION_TTL_MINUTES`, mặc định 480 phút) nên không mất khi worker khởi động lại. Người dùng gõ `/new` (Discord: `!new`) hoặc "bắt đầu lại" để xóa ngữ cảnh. Ảnh không được lưu. Nếu thiếu `FIELD_ENCRYPTION_KEY` hợp lệ, worker chỉ giữ lịch sử trong RAM như trước.
 
 Sau khi cập nhật: chạy `alembic upgrade head` (migration `0025`) và `python scripts/seed_rbac.py` để thêm hai quyền mới.
 
