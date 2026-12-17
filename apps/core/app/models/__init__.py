@@ -1,8 +1,10 @@
+from apps.core.app.models.assistant import AgentSession, HrHandoff
 from apps.core.app.models.audit import AuditLog
 from apps.core.app.models.documents import (
     Document,
     DocumentChunk,
     DocumentConflict,
+    DocumentConflictAlertDelivery,
     DocumentConflictDecision,
     WikiPage,
     WikiPageVersion,
@@ -36,7 +38,7 @@ from apps.core.app.models.hr import (
     UserPermissionOverride,
     UserScopeDepartment,
 )
-from apps.core.app.models.jobs import Job
+from apps.core.app.models.jobs import ChatFile, Job
 from apps.core.app.models.operations import (
     BackupRun,
     ComponentHeartbeat,
@@ -53,17 +55,22 @@ from apps.core.app.models.operations import (
     PrintJob,
     SystemSetting,
 )
+from apps.core.app.models.tool_config import BrowserDomainGuide, ToolReferenceDocument
 
 __all__ = [
+    "AgentSession",
+    "HrHandoff",
     "AuditLog",
     "EmailMessage",
     "VerificationItem",
     "Document",
     "DocumentChunk",
     "DocumentConflict",
+    "DocumentConflictAlertDelivery",
     "DocumentConflictDecision",
     "WikiPage",
     "WikiPageVersion",
+    "ChatFile",
     "Job",
     "AssetHandover",
     "AttendanceException",
@@ -105,4 +112,6 @@ __all__ = [
     "MCPToolConfirmation",
     "PrintJob",
     "SystemSetting",
+    "ToolReferenceDocument",
+    "BrowserDomainGuide",
 ]

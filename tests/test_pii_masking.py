@@ -231,6 +231,13 @@ class _FakeAgentDB:
         self._employees = employees
         self._by_code = {emp.employee_code: emp for emp in employees.values()}
         self._compensations = compensations
+        self.added: list[Any] = []
+
+    def add(self, obj: Any) -> None:
+        self.added.append(obj)
+
+    async def flush(self) -> None:
+        return None
 
     async def get(self, model: Any, key: Any) -> Any:
         if model is Employee:

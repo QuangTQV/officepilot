@@ -10,10 +10,15 @@ import httpx
 from discord import app_commands
 
 from apps.telegram_gateway.job_api import (
-    confirm_browser_action,
-    confirm_latest_browser_action,
-    confirm_mcp_tool,
+    DEFAULT_FILE_REQUEST,
+    DEFAULT_IMAGE_REQUEST,
+    ack_text,
+    cancel_by_code,
+    chat_file_error,
+    confirm_by_code,
     format_job_status,
+    parse_button_data,
+    post_chat_file,
     post_document_upload,
     post_job_api,
 )
@@ -393,6 +398,57 @@ def build_discord_client(bot_name: str = "unified") -> HRDiscordClient:
             )
 
     @client.event
+    async def on_interaction(interaction: discord.Interaction) -> None:
+        if interaction.type != discord.InteractionType.component:
+            return
+        parsed = parse_button_data((interaction.data or {}).get("custom_id"))
+        if parsed is None or interaction.guild is not None:
+            return
+        if not allow_message("discord", interaction.user.id):
+            await interaction.response.send_message("Bạn thao tác quá nhanh, vui lòng chờ.")
+            return
+        action, code = parsed
+        # Remove the buttons first so a second click cannot run the action twice.
+        await interaction.response.edit_message(view=None)
+        if action == "confirm":
+            text = await confirm_by_code("discord", interaction.user.id, code, max_chars=1800)
+        else:
+            text = await cancel_by_code("discord", interaction.user.id, code)
+        await interaction.followup.send(text)
+
+    async def submit_text(
+        message: discord.Message, text: str, attachments: list[dict[str, Any]], *, role_bot: str
+    ) -> None:
+        payload: dict[str, Any] = {
+            "platform": "discord",
+            "discord_user_id": message.author.id,
+            "bot": role_bot,
+            "chat_id": message.channel.id,
+            "message_id": message.id,
+            "request_text": text,
+        }
+        if attachments:
+            payload["attachments"] = attachments
+        status_msg = await message.channel.send("Đang xử lý...")
+        response = await post_job_api("/jobs", payload)
+        if response is None:
+            await status_msg.edit(
+                content="Chưa gửi được yêu cầu vào hàng đợi. Vui lòng thử lại sau."
+            )
+        elif response.status_code == 429:
+            await status_msg.edit(
+                content=(
+                    "Bạn đang có ba yêu cầu chờ xử lý. "
+                    "Hãy đợi một yêu cầu hoàn tất rồi thử lại."
+                )
+            )
+        elif not response.is_success:
+            await status_msg.edit(content="Không thể tiếp nhận yêu cầu. Vui lòng thử lại sau.")
+        else:
+            result = response.json()
+            await status_msg.edit(content=ack_text(result))
+
+    @client.event
     async def on_message(message: discord.Message) -> None:
         if message.author.bot or not isinstance(message.channel, discord.DMChannel):
             return
@@ -431,32 +487,31 @@ def build_discord_client(bot_name: str = "unified") -> HRDiscordClient:
             ):
                 await message.channel.send("Gửi !confirm để xác nhận thao tác đang chờ.")
                 return
-            if len(parts) == 2:
-                mcp_response = await confirm_mcp_tool("discord", message.author.id, parts[1])
-                if mcp_response is not None and mcp_response.status_code != 404:
-                    if mcp_response.is_success:
-                        result = mcp_response.json()
-                        await message.channel.send(
-                            "Đã thực hiện thao tác MCP đã xác nhận.\n"
-                            + str(result.get("untrusted_result", "MCP server đã hoàn tất."))[:1800]
-                        )
-                    else:
-                        await message.channel.send(
-                            "Không thể thực hiện: yêu cầu đã hết hạn, bị thu hồi hoặc không hợp lệ."
-                        )
-                    return
-                response = await confirm_browser_action("discord", message.author.id, parts[1])
-            else:
-                response = await confirm_latest_browser_action("discord", message.author.id)
+            code = parts[1] if len(parts) == 2 else None
+            await message.channel.send(
+                await confirm_by_code("discord", message.author.id, code, max_chars=1800)
+            )
+        elif command == "!cancel":
+            response = await post_job_api(
+                "/jobs/cancel",
+                {
+                    "platform": "discord",
+                    "discord_user_id": message.author.id,
+                    "bot": role_bot,
+                },
+            )
             if response is None or not response.is_success:
-                await message.channel.send(
-                    "Không có thao tác chờ xác nhận hoặc thao tác không thực hiện được."
-                )
+                await message.channel.send("Chưa hủy được yêu cầu. Vui lòng thử lại sau.")
             else:
-                await message.channel.send(
-                    "Đã thực hiện thao tác đã xác nhận trên "
-                    f"{response.json().get('title', 'website')}."
-                )
+                result = response.json()
+                if not result["cancelled"]:
+                    await message.channel.send("Bạn không có yêu cầu đang chờ hoặc đang chạy.")
+                elif result.get("stop_requested"):
+                    await message.channel.send(
+                        "Đã yêu cầu dừng job đang chạy ở bước an toàn tiếp theo."
+                    )
+                else:
+                    await message.channel.send("Đã hủy yêu cầu đang chờ.")
         elif message.attachments:
             attachment = message.attachments[0]
             if attachment.size > 20_000_000:
@@ -470,40 +525,35 @@ def build_discord_client(bot_name: str = "unified") -> HRDiscordClient:
             except (httpx.HTTPError, ValueError):
                 await message.channel.send("Không tải được file. Vui lòng thử lại.")
                 return
-            result = await post_document_upload(
-                "discord", message.author.id, attachment.filename, download.content
-            )
-            if result is not None and result.is_success:
-                await message.channel.send("Đã nhận tài liệu và đưa vào kho tri thức.")
-            elif result is not None and result.status_code == 403:
-                await message.channel.send("Bạn chưa được cấp quyền tải tài liệu lên hệ thống.")
-            else:
-                await message.channel.send("Chỉ hỗ trợ PDF, DOCX, TXT, MD tối đa 20 MB.")
-        else:
-            status_msg = await message.channel.send("Đang xử lý...")
-            response = await post_job_api(
-                "/jobs",
-                {
-                    "platform": "discord",
-                    "discord_user_id": message.author.id,
-                    "bot": role_bot,
-                    "chat_id": message.channel.id,
-                    "message_id": message.id,
-                    "request_text": text,
-                },
-            )
-            if response is None:
-                await status_msg.edit(
-                    content="Chưa gửi được yêu cầu vào hàng đợi. Vui lòng thử lại sau."
+            is_image = (attachment.content_type or "").startswith("image/")
+            if not text and not is_image:
+                # A bare document keeps the knowledge-base intake (UC-11).
+                result = await post_document_upload(
+                    "discord", message.author.id, attachment.filename, download.content
                 )
-            elif response.status_code == 429:
-                await status_msg.edit(
-                    content=(
-                        "Bạn đang có ba yêu cầu chờ xử lý. "
-                        "Hãy đợi một yêu cầu hoàn tất rồi thử lại."
+                if result is not None and result.is_success:
+                    await message.channel.send(
+                        "Đã nhận tài liệu và đưa vào kho tri thức. Muốn trợ lý đọc hoặc phân "
+                        "tích file, hãy gửi lại file kèm nội dung yêu cầu."
                     )
-                )
-            elif not response.is_success:
-                await status_msg.edit(content="Không thể tiếp nhận yêu cầu. Vui lòng thử lại sau.")
+                    return
+                if result is None:
+                    await message.channel.send("Chưa tiếp nhận được file. Vui lòng thử lại sau.")
+                    return
+            uploaded = await post_chat_file(
+                "discord", message.author.id, role_bot, attachment.filename, download.content
+            )
+            if uploaded is None or not uploaded.is_success:
+                await message.channel.send(chat_file_error(uploaded))
+                return
+            info = uploaded.json()
+            await submit_text(
+                message,
+                text or (DEFAULT_IMAGE_REQUEST if is_image else DEFAULT_FILE_REQUEST),
+                [{"chat_file_id": info["id"], "filename": info["filename"], "kind": info["kind"]}],
+                role_bot=role_bot,
+            )
+        else:
+            await submit_text(message, text, [], role_bot=role_bot)
 
     return client

@@ -13,6 +13,7 @@ from packages.llm_gateway.types import (
     ProviderUnavailable,
     RateLimitError,
     Usage,
+    image_mime,
 )
 
 
@@ -51,7 +52,7 @@ class AnthropicProvider:
                             "type": "image",
                             "source": {
                                 "type": "base64",
-                                "media_type": "image/png",
+                                "media_type": image_mime(block.data),
                                 "data": base64.b64encode(block.data).decode(),
                             },
                         }

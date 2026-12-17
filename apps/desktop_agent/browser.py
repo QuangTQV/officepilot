@@ -1,32 +1,209 @@
-"""Read-only Chrome CDP access with a deny-by-default domain allowlist."""
+"""Chrome CDP access with a deny-by-default domain allowlist.
+
+Plans that change a page are stored and confirmed by Core; this service only validates
+them and runs them once Core sends them back.
+"""
 
 from __future__ import annotations
 
 import os
-import secrets
-from datetime import UTC, datetime, timedelta
+import re
+import tempfile
+from pathlib import Path
 from typing import Literal
 from urllib.parse import urlparse
 
+import yaml
 from fastapi import Header, HTTPException
 from pydantic import BaseModel, Field, model_validator
 
 from apps.desktop_agent.browser_policy import AllowedService, authorize_url
+from apps.desktop_agent.config import resolve_config_file
 from apps.desktop_agent.service import _auth, app
 
 
 class BrowserReadRequest(BaseModel):
     url: str = Field(min_length=9, max_length=2048)
     max_chars: int = Field(default=12000, ge=1, le=12000)
+    offset: int = Field(default=0, ge=0, le=400000)
+
+
+DOCUMENT_TYPES = {
+    "application/pdf": "pdf",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
+    "text/csv": "csv",
+    "text/plain": "txt",
+    "text/markdown": "md",
+}
+MAX_LINKS = 80
+
+
+def document_kind(url: str, content_type: str = "") -> str | None:
+    """The file type a link points to, from its path or the server's Content-Type."""
+    kind = DOCUMENT_TYPES.get(content_type.split(";")[0].strip().casefold())
+    if kind:
+        return kind
+    suffix = urlparse(url).path.rsplit(".", 1)[-1].casefold() if "." in urlparse(url).path else ""
+    return suffix if suffix in {"pdf", "docx", "xlsx", "csv"} else None
+
+
+def page_slice(text: str, offset: int, max_chars: int) -> dict[str, object]:
+    piece = text[offset : offset + max_chars]
+    result: dict[str, object] = {
+        "text": piece,
+        "total_chars": len(text),
+        "truncated": offset + max_chars < len(text),
+    }
+    if offset + max_chars < len(text):
+        result["next_offset"] = offset + max_chars
+    return result
+
+
+def collect_links(raw_links: list[dict], services: list[AllowedService]) -> list[dict]:
+    """Links a reader would see: absolute HTTP(S), de-duplicated, marked if they may be opened."""
+    seen: set[str] = set()
+    links: list[dict] = []
+    for item in raw_links:
+        href = str(item.get("href") or "").split("#", 1)[0]
+        if not href.startswith(("https://", "http://")) or href in seen or len(href) > 2048:
+            continue
+        seen.add(href)
+        text = " ".join(str(item.get("text") or "").split())[:120]
+        links.append({"text": text, "url": href, "allowed": authorize_url(href, services, "read")})
+        if len(links) >= MAX_LINKS:
+            break
+    return links
+
+
+async def _read_document(context, url: str, kind: str) -> str:
+    """Download a document through Chrome's own session (no cookie is read here)."""
+    import packages.file_reader as file_reader
+
+    response = await context.request.get(url, timeout=45000, max_redirects=0)
+    if not response.ok:
+        raise HTTPException(502, "Website trả lỗi khi tải file")
+    raw = await response.body()
+    if len(raw) > file_reader.MAX_BYTES:
+        raise HTTPException(413, "File vượt giới hạn 20 MB")
+    try:
+        return file_reader.extract(raw, f"document.{kind}").text
+    except file_reader.FileReadError as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
 def _allowed_services() -> list[AllowedService]:
-    domains = [
-        item.strip().casefold()
-        for item in os.getenv("BROWSER_ALLOWED_DOMAINS", "").split(",")
-        if item.strip()
+    config_path = resolve_config_file()
+    try:
+        config = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError):
+        config = {}
+    configured_domains = config.get("browser_allowed_domains") if isinstance(config, dict) else None
+    domains = (
+        configured_domains
+        if isinstance(configured_domains, list)
+        else [
+            item.strip().casefold()
+            for item in os.getenv("BROWSER_ALLOWED_DOMAINS", "").split(",")
+            if item.strip()
+        ]
+    )
+    configured_actions = config.get("browser_allowed_actions") if isinstance(config, dict) else None
+    actions = configured_actions if isinstance(configured_actions, list) else ["read"]
+    return [
+        AllowedService(domain=str(domain).casefold(), actions=frozenset(actions))
+        for domain in domains
     ]
-    return [AllowedService(domain=domain, actions=frozenset({"read"})) for domain in domains]
+
+
+def _allowed_actions() -> set[str]:
+    try:
+        config = yaml.safe_load(resolve_config_file().read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError):
+        config = {}
+    stored = config.get("browser_allowed_actions") if isinstance(config, dict) else None
+    if isinstance(stored, list):
+        return set(stored)
+    return {
+        item.strip()
+        for item in os.getenv("BROWSER_ALLOWED_ACTIONS", "read").split(",")
+        if item.strip()
+    }
+
+
+class BrowserPolicyUpdate(BaseModel):
+    domains: list[str] = Field(default_factory=list, max_length=100)
+    actions: list[Literal["read", "fill", "select", "click", "press", "submit"]] = Field(
+        default_factory=lambda: ["read"], max_length=6
+    )
+
+
+def normalize_browser_policy(payload: BrowserPolicyUpdate) -> tuple[list[str], list[str]]:
+    normalized = sorted({domain.strip().casefold() for domain in payload.domains})
+    hostname_pattern = re.compile(
+        r"^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?))*$"
+    )
+    if any(not hostname_pattern.fullmatch(domain) for domain in normalized):
+        raise HTTPException(422, "Whitelist chỉ nhận hostname chính xác, không wildcard")
+    if "read" not in payload.actions:
+        raise HTTPException(422, "Hành động cần có quyền read trên website")
+    return normalized, sorted(set(payload.actions))
+
+
+@app.get("/config/browser-policy")
+async def get_browser_policy(
+    x_internal_token: str | None = Header(default=None),
+) -> dict[str, object]:
+    _auth(x_internal_token)
+    path = resolve_config_file()
+    try:
+        config = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError):
+        config = {}
+    if not isinstance(config, dict):
+        config = {}
+    domains = config.get("browser_allowed_domains")
+    actions = config.get("browser_allowed_actions")
+    if not isinstance(domains, list):
+        domains = [
+            item.strip().casefold()
+            for item in os.getenv("BROWSER_ALLOWED_DOMAINS", "").split(",")
+            if item.strip()
+        ]
+    if not isinstance(actions, list):
+        actions = sorted(_allowed_actions())
+    return {
+        "domains": domains,
+        "actions": actions,
+        "source": "file" if "browser_allowed_domains" in config else "environment",
+    }
+
+
+@app.put("/config/browser-policy")
+async def set_browser_policy(
+    payload: BrowserPolicyUpdate, x_internal_token: str | None = Header(default=None)
+) -> dict[str, object]:
+    _auth(x_internal_token)
+    normalized, actions = normalize_browser_policy(payload)
+    path = resolve_config_file()
+    config = yaml.safe_load(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    config = config if isinstance(config, dict) else {}
+    config["browser_allowed_domains"] = normalized
+    config["browser_allowed_actions"] = actions
+    path.parent.mkdir(parents=True, exist_ok=True)
+    content = yaml.safe_dump(config, sort_keys=False, allow_unicode=True)
+    with tempfile.NamedTemporaryFile(
+        mode="w",
+        encoding="utf-8",
+        dir=path.parent,
+        prefix=".browser-policy.",
+        suffix=".tmp",
+        delete=False,
+    ) as stream:
+        stream.write(content)
+        temporary = Path(stream.name)
+    temporary.replace(path)
+    return {"domains": normalized, "actions": actions, "source": "file"}
 
 
 @app.post("/browser/read")
@@ -59,17 +236,43 @@ async def browser_read(
                         await route.abort()
 
                 await page.route("**/*", route_guard)
-                await page.goto(payload.url, wait_until="domcontentloaded", timeout=30000)
+                kind = document_kind(payload.url)
+                if kind:
+                    text = await _read_document(context, payload.url, kind)
+                    return {
+                        "ok": True,
+                        "url": payload.url,
+                        "kind": kind,
+                        **page_slice(text, payload.offset, payload.max_chars),
+                    }
+                response = await page.goto(
+                    payload.url, wait_until="domcontentloaded", timeout=30000
+                )
                 if not authorize_url(page.url, services, "read"):
                     raise HTTPException(403, "Website đã chuyển hướng ra ngoài whitelist")
+                content_type = response.headers.get("content-type", "") if response else ""
+                kind = document_kind(page.url, content_type)
+                if kind and kind not in {"txt", "md"}:
+                    text = await _read_document(context, page.url, kind)
+                    return {
+                        "ok": True,
+                        "url": page.url,
+                        "kind": kind,
+                        **page_slice(text, payload.offset, payload.max_chars),
+                    }
                 title = await page.title()
                 text = await page.locator("body").inner_text(timeout=10000)
+                raw_links = await page.eval_on_selector_all(
+                    "a[href]",
+                    "els => els.slice(0, 400).map(a => ({href: a.href, text: a.innerText}))",
+                )
                 return {
                     "ok": True,
                     "url": page.url,
+                    "kind": "page",
                     "title": title[:300],
-                    "text": text[: payload.max_chars],
-                    "truncated": len(text) > payload.max_chars,
+                    **page_slice(text, payload.offset, payload.max_chars),
+                    "links": collect_links(raw_links or [], services),
                 }
             finally:
                 await page.close()
@@ -79,11 +282,12 @@ async def browser_read(
         raise HTTPException(503, "Không thể đọc trang Chrome được phép") from exc
 
 
-class BrowserActionPlan(BaseModel):
-    platform: Literal["telegram", "discord"]
-    platform_user_id: int = Field(gt=0)
-    url: str = Field(min_length=9, max_length=2048)
-    action: Literal["fill", "click", "press", "select", "submit"]
+BrowserStepAction = Literal["fill", "click", "press", "select", "submit"]
+SUBMITTING_ACTIONS = frozenset({"click", "press", "submit"})
+
+
+class BrowserStep(BaseModel):
+    action: BrowserStepAction
     selector: str = Field(min_length=1, max_length=500)
     value: str | None = Field(default=None, max_length=2000)
 
@@ -94,48 +298,92 @@ class BrowserActionPlan(BaseModel):
         return self
 
 
-class BrowserConfirmRequest(BaseModel):
-    platform: Literal["telegram", "discord"]
-    platform_user_id: int = Field(gt=0)
-    code: str = Field(pattern=r"^[A-Z0-9]{8}$")
+class BrowserActionPlan(BaseModel):
+    """A plan Core stores encrypted and sends back unchanged after the user confirms it."""
+
+    url: str = Field(min_length=9, max_length=2048)
+    steps: list[BrowserStep] = Field(min_length=1, max_length=20)
 
 
-class BrowserConfirmLatestRequest(BaseModel):
-    platform: Literal["telegram", "discord"]
-    platform_user_id: int = Field(gt=0)
-
-
-_pending: dict[str, tuple[BrowserActionPlan, datetime]] = {}
-
-
-@app.post("/browser/plan")
-async def browser_plan(
-    payload: BrowserActionPlan, x_internal_token: str | None = Header(default=None)
-) -> dict[str, str]:
-    _auth(x_internal_token)
+def _check_plan_policy(plan: BrowserActionPlan) -> list[AllowedService]:
     services = _allowed_services()
-    configured_actions = {
-        item.strip()
-        for item in os.getenv(
-            "BROWSER_ALLOWED_ACTIONS", "read,fill,select,click,press,submit"
-        ).split(",")
-    }
-    if payload.action not in configured_actions or not authorize_url(payload.url, services, "read"):
-        raise HTTPException(403, "Website hoặc hành động không nằm trong whitelist")
-    if payload.action in {"fill", "select"}:
-        try:
-            from playwright.async_api import async_playwright
+    if not authorize_url(plan.url, services, "read"):
+        raise HTTPException(403, "Website không nằm trong whitelist")
+    configured_actions = _allowed_actions()
+    refused = sorted({step.action for step in plan.steps} - configured_actions)
+    if refused:
+        raise HTTPException(403, "Hành động không nằm trong chính sách trình duyệt")
+    return services
 
-            async with async_playwright() as playwright:
-                browser = await playwright.chromium.connect_over_cdp(
-                    os.getenv("CHROME_CDP_URL", "http://127.0.0.1:9222")
-                )
-                if not browser.contexts:
-                    raise RuntimeError("Chrome has no browser context")
-                page = await browser.contexts[0].new_page()
+
+def _plan_summary(plan: BrowserActionPlan) -> str:
+    host = urlparse(plan.url).hostname or "?"
+    parts = []
+    for step in plan.steps:
+        label = f"{step.action} {step.selector[:80]}"
+        if step.action in {"fill", "select"}:
+            label += f" = {len(step.value or '')} ký tự"
+        parts.append(label)
+    return f"Trên {host}: " + "; ".join(parts)
+
+
+@app.post("/browser/validate")
+async def browser_validate(
+    payload: BrowserActionPlan, x_internal_token: str | None = Header(default=None)
+) -> dict[str, object]:
+    """Check a plan against the whitelist without touching Chrome."""
+    _auth(x_internal_token)
+    _check_plan_policy(payload)
+    return {
+        "ok": True,
+        "summary": _plan_summary(payload),
+        "submits": any(step.action in SUBMITTING_ACTIONS for step in payload.steps),
+    }
+
+
+async def _run_step(page, step: BrowserStep) -> None:
+    target = page.locator(step.selector).first
+    if step.action in {"fill", "press"}:
+        # Never type into password fields: sign-in is done by a person in Chrome.
+        input_type = (await target.get_attribute("type", timeout=10000) or "").casefold()
+        if input_type == "password":
+            raise HTTPException(403, "Không điền ô mật khẩu; hãy tự đăng nhập trong Chrome")
+    if step.action == "fill":
+        await target.fill(step.value or "", timeout=10000)
+    elif step.action == "select":
+        await target.select_option(step.value or "", timeout=10000)
+    elif step.action == "press":
+        await target.press(step.value or "Enter", timeout=10000)
+    else:
+        await target.click(timeout=10000)
+
+
+@app.post("/browser/execute")
+async def browser_execute(
+    payload: BrowserActionPlan, x_internal_token: str | None = Header(default=None)
+) -> dict[str, object]:
+    """Run a plan that Core has already confirmed; the whitelist is checked again here."""
+    _auth(x_internal_token)
+    services = _check_plan_policy(payload)
+    submits = any(step.action in SUBMITTING_ACTIONS for step in payload.steps)
+    endpoint = os.getenv("CHROME_CDP_URL", "http://127.0.0.1:9222")
+    completed = 0
+    try:
+        from playwright.async_api import async_playwright
+
+        async with async_playwright() as playwright:
+            browser = await playwright.chromium.connect_over_cdp(endpoint)
+            if not browser.contexts:
+                raise RuntimeError("Chrome has no browser context")
+            page = await browser.contexts[0].new_page()
+            keep_open = False
+            try:
 
                 async def route_guard(route):
-                    if authorize_url(route.request.url, services, "read"):
+                    request_url = route.request.url
+                    if request_url.startswith(("data:", "blob:")) or authorize_url(
+                        request_url, services, "read"
+                    ):
                         await route.continue_()
                     else:
                         await route.abort()
@@ -143,118 +391,40 @@ async def browser_plan(
                 await page.route("**/*", route_guard)
                 await page.goto(payload.url, wait_until="domcontentloaded", timeout=30000)
                 if not authorize_url(page.url, services, "read"):
-                    await page.close()
                     raise HTTPException(403, "Trang đã chuyển hướng ra ngoài whitelist")
-                target = page.locator(payload.selector).first
-                if payload.action == "fill":
-                    await target.fill(payload.value or "", timeout=10000)
-                else:
-                    await target.select_option(payload.value or "", timeout=10000)
-                title = (await page.title())[:300]
-                text = (await page.locator("body").inner_text())[:6000]
-                return {
-                    "ok": True,
-                    "draft_only": True,
-                    "url": page.url,
-                    "title": title,
-                    "text": text,
-                }
-        except HTTPException:
-            raise
-        except Exception as exc:
-            raise HTTPException(503, "Chrome không thể chuẩn bị bản nháp") from exc
-    now = datetime.now(UTC)
-    for expired in [key for key, (_, expiry) in _pending.items() if expiry <= now]:
-        _pending.pop(expired, None)
-    code = "".join(secrets.choice("ABCDEFGHJKLMNPQRSTUVWXYZ23456789") for _ in range(8))
-    _pending[code] = (payload, datetime.now(UTC) + timedelta(minutes=10))
-    summary = (
-        f"{payload.action} trên {urlparse(payload.url).hostname}, selector {payload.selector[:120]}"
-    )
-    return {"code": code, "summary": summary, "expires_in_seconds": 600}
-
-
-@app.post("/browser/confirm")
-async def browser_confirm(
-    payload: BrowserConfirmRequest, x_internal_token: str | None = Header(default=None)
-) -> dict[str, object]:
-    _auth(x_internal_token)
-    planned = _pending.pop(payload.code, None)
-    if planned is None:
-        raise HTTPException(404, "Mã xác nhận không hợp lệ hoặc đã dùng")
-    plan, expires = planned
-    if datetime.now(UTC) >= expires:
-        raise HTTPException(410, "Mã xác nhận đã hết hạn")
-    if (plan.platform, plan.platform_user_id) != (payload.platform, payload.platform_user_id):
-        raise HTTPException(403, "Mã xác nhận thuộc về người dùng khác")
-    services = _allowed_services()
-    if not authorize_url(plan.url, services, "read"):
-        raise HTTPException(403, "Website không còn nằm trong whitelist")
-    endpoint = os.getenv("CHROME_CDP_URL", "http://127.0.0.1:9222")
-    try:
-        from playwright.async_api import async_playwright
-
-        async with async_playwright() as playwright:
-            browser = await playwright.chromium.connect_over_cdp(endpoint)
-            context = browser.contexts[0]
-            page = await context.new_page()
-            try:
-
-                async def route_guard(route):
-                    if authorize_url(route.request.url, services, "read"):
-                        await route.continue_()
-                    else:
-                        await route.abort()
-
-                await page.route("**/*", route_guard)
-                await page.goto(plan.url, wait_until="domcontentloaded", timeout=30000)
-                if not authorize_url(page.url, services, "read"):
-                    raise HTTPException(403, "Trang đã chuyển hướng ra ngoài whitelist")
-                target = page.locator(plan.selector).first
-                if plan.action == "fill":
-                    await target.fill(plan.value or "", timeout=10000)
-                elif plan.action == "click":
-                    await target.click(timeout=10000)
-                elif plan.action == "press":
-                    await target.press(plan.value or "Enter", timeout=10000)
-                elif plan.action == "select":
-                    await target.select_option(plan.value or "", timeout=10000)
-                elif plan.action == "submit":
-                    await target.click(timeout=10000)
-                return {
+                for step in payload.steps:
+                    await _run_step(page, step)
+                    completed += 1
+                if submits:
+                    try:
+                        await page.wait_for_load_state("domcontentloaded", timeout=10000)
+                    except Exception:
+                        pass
+                    if not authorize_url(page.url, services, "read"):
+                        raise HTTPException(403, "Trang đã chuyển hướng ra ngoài whitelist")
+                result = {
                     "ok": True,
                     "url": page.url,
                     "title": (await page.title())[:300],
-                    "text": (await page.locator("body").inner_text())[:6000],
+                    "text": (await page.locator("body").inner_text(timeout=10000))[:6000],
+                    "steps_completed": completed,
+                    "submitted": submits,
+                    # A plan without a submitting step is a draft: the tab stays open in
+                    # Chrome so a person can review and submit it.
+                    "draft_left_open": not submits,
                 }
+                keep_open = not submits
+                return result
             finally:
-                await page.close()
-    except HTTPException:
-        raise
+                if not keep_open:
+                    await page.close()
+    except HTTPException as exc:
+        raise HTTPException(
+            exc.status_code, exc.detail, headers={"X-Steps-Completed": str(completed)}
+        ) from exc
     except Exception as exc:
-        raise HTTPException(503, "Chrome không thể thực hiện hành động đã xác nhận") from exc
-
-
-@app.post("/browser/confirm-latest")
-async def browser_confirm_latest(
-    payload: BrowserConfirmLatestRequest,
-    x_internal_token: str | None = Header(default=None),
-) -> dict[str, object]:
-    _auth(x_internal_token)
-    candidates = [
-        (code, plan, expiry)
-        for code, (plan, expiry) in _pending.items()
-        if (plan.platform, plan.platform_user_id) == (payload.platform, payload.platform_user_id)
-        and expiry > datetime.now(UTC)
-    ]
-    if not candidates:
-        raise HTTPException(404, "Không có thao tác nào đang chờ xác nhận")
-    code, _, _ = max(candidates, key=lambda item: item[2])
-    return await browser_confirm(
-        BrowserConfirmRequest(
-            platform=payload.platform,
-            platform_user_id=payload.platform_user_id,
-            code=code,
-        ),
-        x_internal_token,
-    )
+        raise HTTPException(
+            503,
+            "Chrome không thể thực hiện thao tác đã xác nhận",
+            headers={"X-Steps-Completed": str(completed)},
+        ) from exc

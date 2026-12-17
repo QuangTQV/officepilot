@@ -1,4 +1,5 @@
 import logging
+import os
 import re
 from typing import Any
 
@@ -23,7 +24,16 @@ def redact(value: Any, key: str = "") -> Any:
     if isinstance(value, str):
         value = re.sub(r"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]+", r"\1[REDACTED]", value)
         value = re.sub(r"(?i)(api[_-]?key\s*[=:]\s*)\S+", r"\1[REDACTED]", value)
+        # Telegram puts the bot token in the URL path (https://api.telegram.org/bot<id>:<secret>/...).
+        value = re.sub(r"(?i)\bbot\d+:[A-Za-z0-9_-]+", "bot[REDACTED]", value)
     return value
+
+
+class RedactingFormatter(logging.Formatter):
+    """Redact the final line, so URLs passed as objects and tracebacks are covered too."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        return redact(super().format(record))
 
 
 class RedactingFilter(logging.Filter):
@@ -35,7 +45,10 @@ class RedactingFilter(logging.Filter):
         return True
 
 
-def configure_logging() -> None:
+def configure_logging(level: str | int | None = None) -> None:
     handler = logging.StreamHandler()
     handler.addFilter(RedactingFilter())
-    logging.basicConfig(level=logging.INFO, handlers=[handler], force=True)
+    handler.setFormatter(RedactingFormatter(logging.BASIC_FORMAT))
+    logging.basicConfig(
+        level=level or os.getenv("LOG_LEVEL", "INFO"), handlers=[handler], force=True
+    )

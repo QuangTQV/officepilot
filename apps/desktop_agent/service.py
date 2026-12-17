@@ -15,16 +15,23 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, File, Header, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
+from apps.desktop_agent.config import DEFAULT_DESKTOP_AGENT_ROOT as DEFAULT_DESKTOP_AGENT_ROOT
 from apps.desktop_agent.config import (
-    DEFAULT_DESKTOP_AGENT_ROOT as DEFAULT_DESKTOP_AGENT_ROOT,
-)
-from apps.desktop_agent.config import (
+    load_desktop_enabled,
     load_sandbox_root_str,
+    save_desktop_enabled,
     save_sandbox_root,
     validate_sandbox_root,
+)
+from apps.desktop_agent.ocr_settings import (
+    OcrSettingsUpdate,
+    describe,
+    load_ocr_settings,
+    save_ocr_settings,
+    tesseract_options,
 )
 
 TOKEN = os.getenv("DESKTOP_AGENT_TOKEN", "")
@@ -86,7 +93,7 @@ DENIED_SUFFIXES = {
 }
 ALLOWED_SUFFIXES = {".md", ".txt", ".csv", ".json", ".xml", ".yaml", ".yml", ".log"}
 app = FastAPI(title="OfficePilot Desktop Agent", docs_url=None, redoc_url=None)
-paused = False
+paused = not load_desktop_enabled()
 heartbeat_task = None
 
 
@@ -156,10 +163,33 @@ class OfficeReadRequest(BaseModel):
     max_chars: int = Field(default=20000, ge=1, le=20000)
 
 
+class XLSXCellEdit(BaseModel):
+    sheet: str = Field(min_length=1, max_length=100)
+    cell: str = Field(pattern=r"^[A-Za-z]{1,3}[1-9][0-9]{0,6}$")
+    value: str | int | float | bool | None
+
+
+class XLSXEditRequest(BaseModel):
+    source_path: str = Field(min_length=1, max_length=1000)
+    output_name: str = Field(min_length=1, max_length=120)
+    edits: list[XLSXCellEdit] = Field(min_length=1, max_length=500)
+
+
+class ContractTemplateInspectRequest(BaseModel):
+    file_name: str = Field(pattern=r"^[A-Za-z0-9._-]{1,120}\.docx$")
+
+
 class DocxFillRequest(BaseModel):
     template_path: str = Field(min_length=1, max_length=1000)
     output_name: str = Field(min_length=1, max_length=120)
     replacements: dict[str, str] = Field(min_length=1, max_length=100)
+    expected_template_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+
+
+class DocxPreviewRequest(BaseModel):
+    template_path: str = Field(min_length=1, max_length=1000)
+    replacements: dict[str, str] = Field(min_length=1, max_length=100)
+    expected_template_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
 class PDFTransformRequest(BaseModel):
@@ -186,10 +216,55 @@ class SandboxRootRequest(BaseModel):
 
 
 def _auth(token: str | None) -> None:
-    if not TOKEN or not token or not hmac.compare_digest(TOKEN, token):
-        raise HTTPException(401, "Unauthorized")
+    _auth_internal(token)
     if paused:
         raise HTTPException(503, "Desktop Agent is paused")
+
+
+def _auth_internal(token: str | None) -> None:
+    if not TOKEN or not token or not hmac.compare_digest(TOKEN, token):
+        raise HTTPException(401, "Unauthorized")
+
+
+class DesktopEnabledUpdate(BaseModel):
+    enabled: bool
+
+
+@app.get("/config/enabled")
+async def get_enabled(x_internal_token: str | None = Header(default=None)) -> dict[str, bool]:
+    _auth_internal(x_internal_token)
+    return {"enabled": not paused}
+
+
+@app.put("/config/enabled")
+async def set_enabled(
+    payload: DesktopEnabledUpdate, x_internal_token: str | None = Header(default=None)
+) -> dict[str, bool]:
+    global paused
+    _auth_internal(x_internal_token)
+    save_desktop_enabled(payload.enabled)
+    paused = not payload.enabled
+    return {"enabled": not paused}
+
+
+@app.get("/config/ocr")
+async def get_ocr_settings(
+    x_internal_token: str | None = Header(default=None),
+) -> dict[str, object]:
+    _auth_internal(x_internal_token)
+    return describe(load_ocr_settings())
+
+
+@app.put("/config/ocr")
+async def set_ocr_settings(
+    payload: OcrSettingsUpdate, x_internal_token: str | None = Header(default=None)
+) -> dict[str, object]:
+    _auth_internal(x_internal_token)
+    try:
+        saved = save_ocr_settings(payload)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return describe(saved)
 
 
 def _path(raw: str, *, writing: bool = False) -> Path:
@@ -383,39 +458,51 @@ async def read_office(
             pages = reader.pages[:200]
             extracted_pages = []
             ocr_pages = 0
+            ocr_skipped = 0
+            ocr = load_ocr_settings()
             for index, page in enumerate(pages):
                 page_text = page.extract_text() or ""
-                if not page_text.strip() and ocr_pages < 20:
-                    import pytesseract
-                    from pdf2image import convert_from_path
+                if not page_text.strip():
+                    if not ocr.enabled or ocr_pages >= ocr.max_pages:
+                        ocr_skipped += 1
+                    else:
+                        import pytesseract
+                        from pdf2image import convert_from_path
 
-                    _configure_tesseract(pytesseract)
-                    rendered = convert_from_path(
-                        str(path),
-                        first_page=index + 1,
-                        last_page=index + 1,
-                        dpi=150,
-                        poppler_path=os.getenv("POPPLER_PATH") or None,
-                    )
-                    if rendered:
-                        page_text = pytesseract.image_to_string(
-                            rendered[0], lang=os.getenv("OCR_LANGUAGES", "vie+eng")
+                        _configure_tesseract(pytesseract)
+                        rendered = convert_from_path(
+                            str(path),
+                            first_page=index + 1,
+                            last_page=index + 1,
+                            dpi=ocr.dpi,
+                            poppler_path=os.getenv("POPPLER_PATH") or None,
                         )
-                        ocr_pages += 1
+                        if rendered:
+                            page_text = pytesseract.image_to_string(
+                                rendered[0], **tesseract_options(ocr)
+                            )
+                            ocr_pages += 1
                 extracted_pages.append(f"[Trang {index + 1}]\n{page_text}")
             content = "\n".join(extracted_pages)
             metadata = {"pages": len(reader.pages), "pages_read": len(pages)}
             metadata["ocr_pages"] = ocr_pages
+            if ocr_skipped:
+                # Tell the reader that scanned pages were not read, rather than return silence.
+                metadata["ocr_skipped_pages"] = ocr_skipped
+                metadata["ocr_skipped_reason"] = "disabled" if not ocr.enabled else "page_limit"
         elif extension in {".png", ".jpg", ".jpeg"}:
             from io import BytesIO
 
             import pytesseract
             from PIL import Image
 
+            ocr = load_ocr_settings()
+            if not ocr.enabled:
+                raise HTTPException(422, "OCR đang tắt trên Desktop Agent")
             _configure_tesseract(pytesseract)
             Image.MAX_IMAGE_PIXELS = 40_000_000
             image = Image.open(BytesIO(path.read_bytes()))
-            content = pytesseract.image_to_string(image, lang=os.getenv("OCR_LANGUAGES", "vie+eng"))
+            content = pytesseract.image_to_string(image, **tesseract_options(ocr))
             metadata = {"image_ocr": True}
         else:
             raise HTTPException(415, "Chỉ hỗ trợ DOCX, XLSX, PDF, PNG, JPG và JPEG")
@@ -430,6 +517,73 @@ async def read_office(
         "content": content[: payload.max_chars],
         "truncated": len(content) > payload.max_chars,
         "metadata": metadata,
+    }
+
+
+@app.post("/office/xlsx/edit")
+async def edit_xlsx(
+    payload: XLSXEditRequest, x_internal_token: str | None = Header(default=None)
+) -> dict[str, object]:
+    _auth(x_internal_token)
+    source = _path(payload.source_path)
+    workspace = get_root() / "HR_AI" / "workspace"
+    if source.suffix.casefold() != ".xlsx" or workspace.resolve() not in source.parents:
+        raise HTTPException(403, "Tệp XLSX nguồn phải nằm trong HR_AI/workspace")
+    if not source.is_file() or source.stat().st_size > 20_000_000:
+        raise HTTPException(404, "Không tìm thấy XLSX hoặc tệp vượt quá 20 MB")
+    output_name = Path(payload.output_name).name
+    if output_name != payload.output_name or not output_name.casefold().endswith(".xlsx"):
+        raise HTTPException(422, "Tên tệp kết quả phải là tên XLSX, không chứa đường dẫn")
+    if any(char in output_name for char in '<>:"/\\|?*') or output_name.startswith("."):
+        raise HTTPException(422, "Tên tệp kết quả không hợp lệ")
+    workspace.mkdir(parents=True, exist_ok=True)
+    destination = workspace / output_name
+    if destination.exists():
+        raise HTTPException(409, "Tệp kết quả đã tồn tại; hãy chọn tên khác")
+    targets = [(edit.sheet, edit.cell.upper()) for edit in payload.edits]
+    if len(set(targets)) != len(targets):
+        raise HTTPException(422, "Một ô không được xuất hiện nhiều lần trong cùng thao tác")
+    if any(
+        isinstance(edit.value, str) and edit.value.lstrip().startswith("=")
+        for edit in payload.edits
+    ):
+        raise HTTPException(422, "Không cho phép nhập công thức mới vào bảng tính")
+    started = time.monotonic()
+    workbook = None
+    created_destination = False
+    try:
+        from openpyxl import load_workbook
+        from openpyxl.utils.cell import coordinate_to_tuple
+
+        workbook = load_workbook(source, data_only=False, keep_links=False, read_only=False)
+        for edit in payload.edits:
+            if edit.sheet not in workbook.sheetnames:
+                raise HTTPException(422, f"Không tìm thấy sheet '{edit.sheet}'")
+            row, column = coordinate_to_tuple(edit.cell.upper())
+            if row > 1_048_576 or column > 16_384:
+                raise HTTPException(422, "Địa chỉ ô nằm ngoài giới hạn XLSX")
+            workbook[edit.sheet][edit.cell.upper()] = edit.value
+        with destination.open("xb") as output:
+            created_destination = True
+            workbook.save(output)
+    except HTTPException:
+        if created_destination:
+            destination.unlink(missing_ok=True)
+        raise
+    except Exception as exc:
+        if created_destination:
+            destination.unlink(missing_ok=True)
+        raise HTTPException(422, "Không thể cập nhật bảng tính XLSX") from exc
+    finally:
+        if workbook is not None:
+            workbook.close()
+    return {
+        "ok": True,
+        "source_path": str(source),
+        "path": str(destination),
+        "sha256": _sha256(destination),
+        "edits_applied": len(payload.edits),
+        "duration_ms": round((time.monotonic() - started) * 1000),
     }
 
 
@@ -459,57 +613,18 @@ async def fill_docx_template(
     if destination.exists():
         raise HTTPException(409, "Tệp kết quả đã tồn tại; hãy dùng tên khác")
     try:
+        from io import BytesIO
+
         from docx import Document
 
-        document = Document(template)
-        unresolved: set[str] = set()
-
-        def replace_in_paragraph(paragraph) -> None:
-            runs = paragraph.runs
-            combined = "".join(run.text for run in runs)
-            owners = [index for index, run in enumerate(runs) for _ in run.text]
-            if not owners:
-                unresolved.update(re.findall(r"\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}", combined))
-                return
-            matches = list(re.finditer(r"\{\{([A-Za-z0-9_.-]+)\}\}", combined))
-            new_runs = [""] * len(runs)
-
-            def append_segment(segment: str, offset: int) -> None:
-                for position, character in enumerate(segment, start=offset):
-                    new_runs[owners[position]] += character
-
-            cursor = 0
-            for match in matches:
-                append_segment(combined[cursor : match.start()], cursor)
-                key = match.group(1)
-                if key in payload.replacements:
-                    new_runs[owners[match.start()]] += payload.replacements[key]
-                else:
-                    append_segment(match.group(0), match.start())
-                cursor = match.end()
-            append_segment(combined[cursor:], cursor)
-            for index, run in enumerate(runs):
-                run.text = new_runs[index]
-            unresolved.update(re.findall(r"\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}", paragraph.text))
-
-        def visit_paragraphs(paragraphs) -> None:
-            for paragraph in paragraphs:
-                replace_in_paragraph(paragraph)
-
-        def visit_tables(tables) -> None:
-            for table in tables:
-                for row in table.rows:
-                    for cell in row.cells:
-                        visit_paragraphs(cell.paragraphs)
-                        visit_tables(cell.tables)
-
-        visit_paragraphs(document.paragraphs)
-        visit_tables(document.tables)
-        for section in document.sections:
-            visit_paragraphs(section.header.paragraphs)
-            visit_tables(section.header.tables)
-            visit_paragraphs(section.footer.paragraphs)
-            visit_tables(section.footer.tables)
+        template_bytes = template.read_bytes()
+        actual_template_hash = hashlib.sha256(template_bytes).hexdigest()
+        if payload.expected_template_sha256 and not hmac.compare_digest(
+            actual_template_hash, payload.expected_template_sha256
+        ):
+            raise HTTPException(409, "Mẫu DOCX đã thay đổi sau khi được kiểm định")
+        document = Document(BytesIO(template_bytes))
+        unresolved = _replace_docx_placeholders(document, payload.replacements)
         if unresolved:
             raise HTTPException(
                 422,
@@ -529,37 +644,76 @@ async def fill_docx_template(
     if pdf_destination.exists():
         destination.unlink(missing_ok=True)
         raise HTTPException(409, "Tệp PDF cùng tên đã tồn tại; hãy dùng tên hợp đồng khác")
-    temporary = tempfile.TemporaryDirectory(prefix="contract-pdf-", dir=output_dir)
-    try:
-        converted = subprocess.run(
-            [
-                str(office),
-                "--headless",
-                "--convert-to",
-                "pdf",
-                "--outdir",
-                temporary,
-                str(destination),
-            ],
-            capture_output=True,
-            timeout=120,
-            check=False,
-        )
+    # TemporaryDirectory is not a path; use its name, and clean up the DOCX on any failure.
+    with tempfile.TemporaryDirectory(prefix="contract-pdf-", dir=output_dir) as temporary:
+        try:
+            converted = subprocess.run(
+                [
+                    str(office),
+                    "--headless",
+                    "--convert-to",
+                    "pdf",
+                    "--outdir",
+                    temporary,
+                    str(destination),
+                ],
+                capture_output=True,
+                timeout=120,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            destination.unlink(missing_ok=True)
+            raise HTTPException(504, "Hết thời gian chờ xuất PDF") from exc
+        except OSError as exc:
+            destination.unlink(missing_ok=True)
+            raise HTTPException(503, "Không chạy được LibreOffice để xuất PDF hợp đồng") from exc
         pdf_temporary = Path(temporary) / pdf_destination.name
         if converted.returncode != 0 or not pdf_temporary.is_file():
             destination.unlink(missing_ok=True)
             raise HTTPException(502, "Không xuất được bản PDF hợp đồng")
         shutil.move(str(pdf_temporary), str(pdf_destination))
-    except subprocess.TimeoutExpired as exc:
-        destination.unlink(missing_ok=True)
-        raise HTTPException(504, "Hết thời gian chờ xuất PDF") from exc
-    finally:
-        temporary.cleanup()
     return {
         "ok": True,
         "path": str(destination),
         "pdf_path": str(pdf_destination),
         "bytes": destination.stat().st_size,
+    }
+
+
+@app.post("/office/docx/preview")
+async def preview_docx_template(
+    payload: DocxPreviewRequest, x_internal_token: str | None = Header(default=None)
+) -> dict[str, object]:
+    _auth(x_internal_token)
+    template = _path(payload.template_path)
+    if template.suffix.casefold() != ".docx" or not template.is_file():
+        raise HTTPException(415, "Mẫu phải là tệp DOCX có thể đọc")
+    if template.stat().st_size > 20_000_000:
+        raise HTTPException(413, "Mẫu DOCX vượt quá 20 MB")
+    try:
+        from io import BytesIO
+
+        from docx import Document
+
+        raw = template.read_bytes()
+        actual_hash = hashlib.sha256(raw).hexdigest()
+        if not hmac.compare_digest(actual_hash, payload.expected_template_sha256):
+            raise HTTPException(409, "Mẫu DOCX đã thay đổi sau khi được kiểm định")
+        document = Document(BytesIO(raw))
+        unresolved = _replace_docx_placeholders(document, payload.replacements)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(422, "Không thể mở mẫu DOCX") from exc
+    if unresolved:
+        raise HTTPException(
+            422, "Mẫu còn placeholder chưa được điền: " + ", ".join(unresolved[:30])
+        )
+    preview = _docx_preview_text(document, max_chars=20_001)
+    return {
+        "preview_text": preview[:20_000],
+        "truncated": len(preview) > 20_000,
+        "sha256": actual_hash,
     }
 
 
@@ -664,6 +818,168 @@ def _sha256(path: Path) -> str:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _extract_docx_placeholders(raw: bytes) -> list[str]:
+    from io import BytesIO
+    from zipfile import BadZipFile, ZipFile
+
+    from docx import Document
+
+    try:
+        with ZipFile(BytesIO(raw)) as archive:
+            members = archive.infolist()
+            if len(members) > 2000 or sum(item.file_size for item in members) > 100_000_000:
+                raise HTTPException(413, "Mẫu DOCX giải nén vượt quá giới hạn")
+    except BadZipFile as exc:
+        raise HTTPException(422, "Tệp DOCX không hợp lệ") from exc
+    try:
+        document = Document(BytesIO(raw))
+    except Exception as exc:
+        raise HTTPException(422, "Không thể mở mẫu DOCX") from exc
+    paragraphs = list(document.paragraphs)
+    for table in document.tables:
+        for row in table.rows:
+            for cell in row.cells:
+                paragraphs.extend(cell.paragraphs)
+    for section in document.sections:
+        paragraphs.extend(section.header.paragraphs)
+        paragraphs.extend(section.footer.paragraphs)
+    placeholders = sorted(
+        {
+            match.group(1)
+            for paragraph in paragraphs
+            for match in re.finditer(r"\{\{([A-Za-z0-9_.-]+)\}\}", paragraph.text)
+        }
+    )
+    if not placeholders:
+        raise HTTPException(422, "Mẫu DOCX không có placeholder dạng {{ten_truong}}")
+    if len(placeholders) > 100:
+        raise HTTPException(422, "Mẫu DOCX có quá 100 placeholder khác nhau")
+    return placeholders
+
+
+def _replace_docx_placeholders(document, replacements: dict[str, str]) -> list[str]:
+    unresolved: set[str] = set()
+
+    def replace_in_paragraph(paragraph) -> None:
+        runs = paragraph.runs
+        combined = "".join(run.text for run in runs)
+        owners = [index for index, run in enumerate(runs) for _ in run.text]
+        if not owners:
+            unresolved.update(re.findall(r"\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}", combined))
+            return
+        matches = list(re.finditer(r"\{\{([A-Za-z0-9_.-]+)\}\}", combined))
+        new_runs = [""] * len(runs)
+
+        def append_segment(segment: str, offset: int) -> None:
+            for position, character in enumerate(segment, start=offset):
+                new_runs[owners[position]] += character
+
+        cursor = 0
+        for match in matches:
+            append_segment(combined[cursor : match.start()], cursor)
+            key = match.group(1)
+            if key in replacements:
+                new_runs[owners[match.start()]] += replacements[key]
+            else:
+                append_segment(match.group(0), match.start())
+            cursor = match.end()
+        append_segment(combined[cursor:], cursor)
+        for index, run in enumerate(runs):
+            run.text = new_runs[index]
+        unresolved.update(re.findall(r"\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}", paragraph.text))
+
+    def visit_tables(tables) -> None:
+        for table in tables:
+            for row in table.rows:
+                for cell in row.cells:
+                    for paragraph in cell.paragraphs:
+                        replace_in_paragraph(paragraph)
+                    visit_tables(cell.tables)
+
+    for paragraph in document.paragraphs:
+        replace_in_paragraph(paragraph)
+    visit_tables(document.tables)
+    for section in document.sections:
+        for paragraph in [*section.header.paragraphs, *section.footer.paragraphs]:
+            replace_in_paragraph(paragraph)
+        visit_tables(section.header.tables)
+        visit_tables(section.footer.tables)
+    return sorted(unresolved)
+
+
+def _docx_preview_text(document, max_chars: int = 20000) -> str:
+    sections = [paragraph.text for paragraph in document.paragraphs if paragraph.text]
+    for table_index, table in enumerate(document.tables, start=1):
+        sections.append(f"[Bảng {table_index}]")
+        sections.extend(" | ".join(cell.text for cell in row.cells) for row in table.rows)
+    for section in document.sections:
+        sections.extend(
+            paragraph.text
+            for paragraph in [*section.header.paragraphs, *section.footer.paragraphs]
+            if paragraph.text
+        )
+    return "\n".join(sections)[:max_chars]
+
+
+def _contract_template_path(file_name: str) -> Path:
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,120}\.docx", file_name) or file_name.startswith("."):
+        raise HTTPException(422, "Tên mẫu DOCX không hợp lệ")
+    root = get_root()
+    directory = root / "HR_AI" / "templates" / "contracts"
+    resolved_directory = directory.resolve(strict=False)
+    try:
+        resolved_directory.relative_to(root)
+    except ValueError as exc:
+        raise HTTPException(403, "Thư mục mẫu nằm ngoài vùng được phép") from exc
+    return resolved_directory / file_name
+
+
+@app.post("/contracts/templates/inspect")
+async def inspect_contract_template(
+    payload: ContractTemplateInspectRequest, x_internal_token: str | None = Header(default=None)
+) -> dict[str, object]:
+    _auth(x_internal_token)
+    file_name = payload.file_name
+    path = _contract_template_path(file_name)
+    if not path.is_file() or path.stat().st_size > 20_000_000:
+        raise HTTPException(404, "Không tìm thấy mẫu DOCX hoặc tệp vượt quá 20 MB")
+    raw = path.read_bytes()
+    return {
+        "file_name": file_name,
+        "path": str(path),
+        "sha256": _sha256(path),
+        "placeholders": _extract_docx_placeholders(raw),
+    }
+
+
+@app.post("/contracts/templates/upload")
+async def upload_contract_template(
+    file: UploadFile = File(...),
+    x_internal_token: str | None = Header(default=None),
+) -> dict[str, object]:
+    _auth(x_internal_token)
+    file_name = (file.filename or "").strip()
+    destination = _contract_template_path(file_name)
+    if destination.exists():
+        raise HTTPException(409, "Mẫu cùng tên đã tồn tại; hãy dùng tên khác")
+    raw = await file.read(20_000_001)
+    if len(raw) > 20_000_000:
+        raise HTTPException(413, "Mẫu DOCX vượt quá 20 MB")
+    placeholders = _extract_docx_placeholders(raw)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with destination.open("xb") as output:
+            output.write(raw)
+    except FileExistsError as exc:
+        raise HTTPException(409, "Mẫu cùng tên đã tồn tại; hãy dùng tên khác") from exc
+    return {
+        "file_name": file_name,
+        "path": str(destination),
+        "sha256": _sha256(destination),
+        "placeholders": placeholders,
+    }
 
 
 @app.post("/print/inspect")
@@ -806,8 +1122,15 @@ async def write_file(
 
 
 from apps.desktop_agent import browser as _browser  # noqa: E402,F401
+from apps.desktop_agent import gmail_browser as _gmail_browser  # noqa: E402,F401
 
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run(app, host="127.0.0.1", port=int(os.getenv("DESKTOP_AGENT_PORT", "8765")))
+    # Serve by import path: under ``python -m`` this module is ``__main__``, and the browser
+    # routes register on the ``apps.desktop_agent.service`` copy of ``app`` instead.
+    uvicorn.run(
+        "apps.desktop_agent.service:app",
+        host="127.0.0.1",
+        port=int(os.getenv("DESKTOP_AGENT_PORT", "8765")),
+    )

@@ -4,16 +4,22 @@ import os
 import re
 
 import httpx
-from aiogram import Bot, Dispatcher, Router
+from aiogram import Bot, Dispatcher, F, Router
 from aiogram.filters import Command
-from aiogram.types import Message
+from aiogram.types import CallbackQuery, Message
 from dotenv import load_dotenv
 
+from apps.core.app.logging import configure_logging
 from apps.telegram_gateway.job_api import (
-    confirm_browser_action,
-    confirm_latest_browser_action,
-    confirm_mcp_tool,
+    DEFAULT_FILE_REQUEST,
+    DEFAULT_IMAGE_REQUEST,
+    ack_text,
+    cancel_by_code,
+    chat_file_error,
+    confirm_by_code,
     format_job_status,
+    parse_button_data,
+    post_chat_file,
     post_document_upload,
     post_job_api,
 )
@@ -168,33 +174,31 @@ def build_bot(token: str, bot_name: str) -> tuple[Bot, Dispatcher]:
         ):
             await message.answer("Gửi /confirm để xác nhận thao tác đang chờ.")
             return
-        if len(parts) == 2:
-            mcp_response = await confirm_mcp_tool("telegram", message.from_user.id, parts[1])
-            if mcp_response is not None and mcp_response.status_code != 404:
-                if mcp_response.is_success:
-                    result = mcp_response.json()
-                    await message.answer(
-                        "Đã thực hiện thao tác MCP đã xác nhận.\n"
-                        + str(result.get("untrusted_result", "MCP server đã hoàn tất."))[:3500]
-                    )
-                else:
-                    await message.answer(
-                        "Không thể thực hiện: yêu cầu đã hết hạn, bị thu hồi hoặc dữ liệu "
-                        "không còn hợp lệ."
-                    )
-                return
-            response = await confirm_browser_action("telegram", message.from_user.id, parts[1])
-        else:
-            response = await confirm_latest_browser_action("telegram", message.from_user.id)
-        if response is None or not response.is_success:
-            await message.answer(
-                "Không có thao tác chờ xác nhận hoặc thao tác không thực hiện được."
-            )
+        code = parts[1] if len(parts) == 2 else None
+        await message.answer(await confirm_by_code("telegram", message.from_user.id, code))
+
+    @router.callback_query(F.data.startswith("op:"))
+    async def confirmation_button(callback: CallbackQuery) -> None:
+        parsed = parse_button_data(callback.data)
+        chat = callback.message.chat if callback.message is not None else None
+        if parsed is None or chat is None or chat.type != "private":
+            await callback.answer()
             return
-        result = response.json()
-        await message.answer(
-            f"Đã thực hiện thao tác đã xác nhận trên {result.get('title', 'website')}."
-        )
+        if not allow_message("telegram", callback.from_user.id):
+            await callback.answer("Bạn thao tác quá nhanh, vui lòng chờ.", show_alert=True)
+            return
+        action, code = parsed
+        await callback.answer("Đang xử lý…")
+        try:
+            # Remove the buttons first so a second tap cannot run the action twice.
+            await callback.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            logger.debug("Could not remove confirmation buttons")
+        if action == "confirm":
+            text = await confirm_by_code("telegram", callback.from_user.id, code)
+        else:
+            text = await cancel_by_code("telegram", callback.from_user.id, code)
+        await callback.message.answer(text)
 
     @router.message(Command("cancel"))
     async def cancel_message(message: Message) -> None:
@@ -219,51 +223,18 @@ def build_bot(token: str, bot_name: str) -> tuple[Bot, Dispatcher]:
         else:
             await message.answer("Đã hủy yêu cầu đang chờ.")
 
-    @router.message()
-    async def unsupported_message(message: Message) -> None:
-        if not await authorize_message(message, bot_name) or message.from_user is None:
-            return
-        if message.document is not None and message.from_user is not None:
-            if message.document.file_size and message.document.file_size > 20_000_000:
-                await message.answer("File vượt giới hạn 20 MB.")
-                return
-            try:
-                telegram_file = await message.bot.get_file(message.document.file_id)
-                file_stream = await message.bot.download_file(telegram_file.file_path)
-                content = file_stream.getvalue()
-            except Exception:
-                logger.warning("Telegram document download failed")
-                await message.answer("Không tải được file. Vui lòng thử lại.")
-                return
-            result = await post_document_upload(
-                "telegram",
-                message.from_user.id,
-                message.document.file_name or "document.txt",
-                content,
-            )
-            if result is not None and result.is_success:
-                await message.answer("Đã nhận tài liệu và đưa vào kho tri thức.")
-            elif result is not None and result.status_code == 403:
-                await message.answer("Bạn chưa được cấp quyền tải tài liệu lên hệ thống.")
-            else:
-                await message.answer(
-                    "Không thể tiếp nhận file này. Chỉ hỗ trợ PDF, DOCX, TXT, MD tối đa 20 MB."
-                )
-            return
-        if message.text is None:
-            await message.answer("Hiện chỉ nhận tin nhắn văn bản hoặc file tài liệu.")
-            return
-        response = await post_job_api(
-            "/jobs",
-            {
-                "platform": "telegram",
-                "telegram_user_id": message.from_user.id,
-                "bot": bot_name,
-                "chat_id": message.chat.id,
-                "message_id": message.message_id,
-                "request_text": message.text,
-            },
-        )
+    async def submit_text(message: Message, text: str, attachments: list[dict]) -> None:
+        payload = {
+            "platform": "telegram",
+            "telegram_user_id": message.from_user.id,
+            "bot": bot_name,
+            "chat_id": message.chat.id,
+            "message_id": message.message_id,
+            "request_text": text,
+        }
+        if attachments:
+            payload["attachments"] = attachments
+        response = await post_job_api("/jobs", payload)
         if response is None:
             await message.answer("Chưa gửi được yêu cầu vào hàng đợi. Vui lòng thử lại sau.")
         elif response.status_code == 429:
@@ -274,18 +245,72 @@ def build_bot(token: str, bot_name: str) -> tuple[Bot, Dispatcher]:
             await message.answer("Không thể tiếp nhận yêu cầu. Vui lòng thử lại sau.")
         else:
             result = response.json()
-            position = result.get("queue_position")
-            await message.answer(
-                f"Đã ghi nhận yêu cầu {str(result['id'])[:8]} ở vị trí {position}. "
-                "Worker xử lý chưa được bật; yêu cầu hiện đang chờ."
+            await message.answer(ack_text(result))
+
+    @router.message()
+    async def unsupported_message(message: Message) -> None:
+        if not await authorize_message(message, bot_name) or message.from_user is None:
+            return
+        if message.document is not None or message.photo:
+            if message.document is not None:
+                file_id, size = message.document.file_id, message.document.file_size
+                filename = message.document.file_name or "document.txt"
+            else:
+                largest = message.photo[-1]
+                file_id, size, filename = largest.file_id, largest.file_size, "anh.jpg"
+            if size and size > 20_000_000:
+                await message.answer("File vượt giới hạn 20 MB.")
+                return
+            try:
+                telegram_file = await message.bot.get_file(file_id)
+                file_stream = await message.bot.download_file(telegram_file.file_path)
+                content = file_stream.getvalue()
+            except Exception:
+                logger.warning("Telegram file download failed")
+                await message.answer("Không tải được file. Vui lòng thử lại.")
+                return
+            caption = (message.caption or "").strip()
+            if not caption and message.document is not None:
+                # A bare document keeps the knowledge-base intake (UC-11).
+                result = await post_document_upload(
+                    "telegram", message.from_user.id, filename, content
+                )
+                if result is not None and result.is_success:
+                    await message.answer(
+                        "Đã nhận tài liệu và đưa vào kho tri thức. Muốn trợ lý đọc hoặc phân "
+                        "tích file, hãy gửi lại file kèm chú thích yêu cầu."
+                    )
+                    return
+                if result is None:
+                    await message.answer("Chưa tiếp nhận được file. Vui lòng thử lại sau.")
+                    return
+                # No upload permission or a format the knowledge base does not take:
+                # let the assistant read it instead.
+            uploaded = await post_chat_file(
+                "telegram", message.from_user.id, bot_name, filename, content
             )
+            if uploaded is None or not uploaded.is_success:
+                await message.answer(chat_file_error(uploaded))
+                return
+            info = uploaded.json()
+            default = DEFAULT_IMAGE_REQUEST if message.photo else DEFAULT_FILE_REQUEST
+            await submit_text(
+                message,
+                caption or default,
+                [{"chat_file_id": info["id"], "filename": info["filename"], "kind": info["kind"]}],
+            )
+            return
+        if message.text is None:
+            await message.answer("Hiện chỉ nhận tin nhắn văn bản hoặc file tài liệu.")
+            return
+        await submit_text(message, message.text, [])
 
     dispatcher.include_router(router)
     return bot, dispatcher
 
 
 async def main() -> None:
-    logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
+    configure_logging()
     from apps.telegram_gateway.discord_gateway import (
         build_discord_client,
         resolve_discord_bot_token,

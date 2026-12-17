@@ -8,13 +8,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from apps.core.app.api.dependencies import get_current_user, require_permission
-from apps.core.app.config import get_settings
 from apps.core.app.db import get_db
 from apps.core.app.models.documents import Document, DocumentConflict, WikiPage, WikiPageVersion
 from apps.core.app.models.hr import User
 from apps.core.app.security.internal import internal_token_matches
 from apps.core.app.services.audit import append_audit
-from packages.llm_gateway import LLMGateway
+from apps.core.app.services.llm_runtime import create_llm_gateway
 
 router = APIRouter(prefix="/wiki", tags=["wiki"])
 PII_BLOCKLIST = (
@@ -187,10 +186,9 @@ async def upsert_wiki_page(
     embedding = None
     try:
         embedding = (
-            await LLMGateway(
-                get_settings().llm_config_file,
-                sensitive_data_local_only=get_settings().sensitive_data_local_only,
-            ).embed([f"{payload.title}\n{payload.content_md}"], sensitivity="normal")
+            await create_llm_gateway().embed(
+                [f"{payload.title}\n{payload.content_md}"], sensitivity="high"
+            )
         )[0]
     except Exception:
         # Lexical search remains available if the embedding provider is offline.
@@ -328,12 +326,7 @@ async def search_wiki(
     lexical_rank = {item[0].id: rank for rank, item in enumerate(lexical, start=1)}
     vector_rank: dict[uuid.UUID, int] = {}
     try:
-        query_vector = (
-            await LLMGateway(
-                get_settings().llm_config_file,
-                sensitive_data_local_only=get_settings().sensitive_data_local_only,
-            ).embed([payload.query], sensitivity="normal")
-        )[0]
+        query_vector = (await create_llm_gateway().embed([payload.query], sensitivity="high"))[0]
         vector_ids = list(
             (
                 await session.scalars(

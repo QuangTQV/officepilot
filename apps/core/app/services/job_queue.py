@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from apps.core.app.config import get_settings
 from apps.core.app.models.hr import User
 from apps.core.app.models.jobs import Job
+from apps.core.app.models.operations import SystemSetting
 from apps.core.app.schemas.jobs import (
     GatewayJobCancelResponse,
     GatewayJobCreate,
@@ -183,7 +184,13 @@ async def claim_next_job(session: AsyncSession) -> Job | None:
     running_count = int(
         await session.scalar(select(func.count(Job.id)).where(Job.status == "running")) or 0
     )
-    if running_count >= get_settings().max_concurrent_jobs:
+    configured = await session.get(SystemSetting, "max_concurrent_jobs")
+    limit = get_settings().max_concurrent_jobs
+    if configured and isinstance(configured.value, dict):
+        candidate = configured.value.get("value")
+        if isinstance(candidate, int) and not isinstance(candidate, bool) and 1 <= candidate <= 20:
+            limit = candidate
+    if running_count >= limit:
         await session.commit()
         return None
 
@@ -209,6 +216,7 @@ async def claim_next_job(session: AsyncSession) -> Job | None:
 
     job.status = "running"
     job.started_at = datetime.now(UTC)
+    job.heartbeat_at = job.started_at
     job.attempts += 1
     await session.commit()
     await session.refresh(job)

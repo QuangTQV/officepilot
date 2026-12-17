@@ -9,6 +9,9 @@ from dotenv import load_dotenv
 
 from packages.llm_gateway.base import LLMProvider
 from packages.llm_gateway.embeddings.azure_openai import AzureOpenAIEmbeddingProvider
+from packages.llm_gateway.embeddings.local_sentence_transformers import (
+    LocalSentenceTransformerEmbeddingProvider,
+)
 from packages.llm_gateway.providers.anthropic import AnthropicProvider
 from packages.llm_gateway.providers.fake import FakeProvider
 from packages.llm_gateway.providers.openai_compat import OpenAICompatProvider
@@ -39,20 +42,38 @@ def _azure_v1_base(endpoint: str) -> str | None:
 
 class LLMGateway:
     def __init__(
-        self, config_file: str = "config/llm.yaml", *, sensitive_data_local_only: bool = True
+        self,
+        config_file: str = "config/llm.yaml",
+        *,
+        sensitive_data_local_only: bool = True,
+        profile_overrides_loader: Callable[[], Awaitable[dict[str, dict[str, Any]]]] | None = None,
     ) -> None:
         load_dotenv(override=False)
         self.config_file = Path(config_file)
         self.sensitive_data_local_only = sensitive_data_local_only
+        self.profile_overrides_loader = profile_overrides_loader
         self._mtime: int | None = None
         self._profiles: dict[str, dict[str, Any]] = {}
 
-    def _embedding_provider(self, config: dict[str, Any]) -> AzureOpenAIEmbeddingProvider:
+    def _embedding_provider(
+        self, config: dict[str, Any]
+    ) -> AzureOpenAIEmbeddingProvider | LocalSentenceTransformerEmbeddingProvider:
         provider = config.get("provider")
+        if provider == "sentence_transformers":
+            return LocalSentenceTransformerEmbeddingProvider(
+                model=str(config.get("model", "BAAI/bge-m3")),
+                dimensions=int(config.get("dimensions", 1024)),
+                batch_size=int(config.get("batch_size", 32)),
+                cache_folder=config.get("cache_folder"),
+            )
         if provider != "azure_openai":
             raise ProviderUnavailable(f"Unsupported embedding provider: {provider}")
-        endpoint = os.getenv(config.get("endpoint_env", "AZURE_OPENAI_ENDPOINT"), "")
-        api_key = os.getenv(config.get("api_key_env", "AZURE_OPENAI_API_KEY"), "")
+        endpoint = config.get("endpoint") or os.getenv(
+            config.get("endpoint_env", "AZURE_OPENAI_ENDPOINT"), ""
+        )
+        api_key = config.get("api_key") or os.getenv(
+            config.get("api_key_env", "AZURE_OPENAI_API_KEY"), ""
+        )
         deployment = os.getenv(
             config.get("deployment_env", "AZURE_EMBEDDING_DEPLOYMENT"), ""
         ) or config.get("deployment", "")
@@ -82,6 +103,17 @@ class LLMGateway:
             self._profiles = profiles
             self._mtime = mtime
         return self._profiles
+
+    async def _load_runtime_profiles(self) -> dict[str, dict[str, Any]]:
+        profiles = {name: dict(config) for name, config in self._load().items()}
+        if self.profile_overrides_loader is not None:
+            for name, override in (await self.profile_overrides_loader()).items():
+                if name in profiles:
+                    profiles[name].update(override)
+        return profiles
+
+    async def profile_names(self) -> set[str]:
+        return set(await self._load_runtime_profiles())
 
     @staticmethod
     def _is_local(config: dict[str, Any]) -> bool:
@@ -119,14 +151,14 @@ class LLMGateway:
                     }
             else:
                 base_url_env = config.get("base_url_env")
-                base_url = (
-                    (os.getenv(base_url_env, "") if base_url_env else "") or config["base_url"]
-                )
+                base_url = (os.getenv(base_url_env, "") if base_url_env else "") or config[
+                    "base_url"
+                ]
                 query_params = config.get("query_params", {})
             return OpenAICompatProvider(
                 base_url=base_url,
                 model=model,
-                api_key=os.getenv(key_env) if key_env else config.get("api_key"),
+                api_key=(config.get("api_key") or (os.getenv(key_env) if key_env else None)),
                 context_tokens=int(config.get("context_tokens", 32768)),
                 api_key_header=config.get("api_key_header", "Authorization"),
                 api_key_prefix=config.get("api_key_prefix", "Bearer "),
@@ -135,7 +167,8 @@ class LLMGateway:
                 temperature_param=config.get("temperature_param", "temperature"),
             )
         if provider == "anthropic":
-            key = os.getenv(config.get("api_key_env", "ANTHROPIC_API_KEY"), "")
+            key_env = config.get("api_key_env") or "ANTHROPIC_API_KEY"
+            key = config.get("api_key") or os.getenv(key_env, "")
             if not key:
                 raise ProviderUnavailable("Anthropic API key is not configured")
             return AnthropicProvider(
@@ -151,15 +184,14 @@ class LLMGateway:
         request: ChatRequest,
         invoke: Callable[[LLMProvider], Awaitable[ChatResponse]],
     ) -> ChatResponse:
-        profiles = self._load()
+        profiles = await self._load_runtime_profiles()
         if profile not in profiles:
             raise ProviderUnavailable(f"LLM profile is not configured: {profile}")
         config = profiles[profile]
-        if (
-            request.sensitivity == "high"
-            and self.sensitive_data_local_only
-            and not self._is_local(config)
-        ):
+        local_required = request.require_local or (
+            request.sensitivity == "high" and self.sensitive_data_local_only
+        )
+        if local_required and not self._is_local(config):
             candidates = [item for item in profiles.values() if self._is_local(item)]
             if not candidates:
                 raise ProviderUnavailable(
@@ -172,13 +204,7 @@ class LLMGateway:
         except (ProviderUnavailable, TimeoutError):
             for fallback_name in config.get("fallback", []):
                 fallback = profiles.get(fallback_name)
-                if not fallback or (self._is_local(config) and not self._is_local(fallback)):
-                    continue
-                if (
-                    request.sensitivity == "high"
-                    and self.sensitive_data_local_only
-                    and not self._is_local(fallback)
-                ):
+                if not fallback or (local_required and not self._is_local(fallback)):
                     continue
                 return await invoke(self._provider(fallback))
             raise
@@ -208,12 +234,12 @@ class LLMGateway:
         return await self._call_with_fallback(profile, request, _invoke)
 
     async def embed(self, texts: list[str], *, sensitivity: str = "normal") -> list[list[float]]:
-        profiles = self._load()
+        profiles = await self._load_runtime_profiles()
         config = profiles.get("embedding")
         if config is None:
             raise ProviderUnavailable("LLM embedding profile is not configured")
         if sensitivity == "high" and self.sensitive_data_local_only and not self._is_local(config):
             raise ProviderUnavailable(
-                "Dữ liệu nhạy cảm bị chặn: embedding hiện chỉ được cấu hình qua Azure OpenAI."
+                "Dữ liệu nhạy cảm bị chặn: embedding cục bộ chưa được cấu hình."
             )
         return await self._embedding_provider(config).embed(texts)

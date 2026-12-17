@@ -1,5 +1,6 @@
 import base64
 import json
+import socket
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 from urllib.parse import urlencode
@@ -17,6 +18,7 @@ from packages.llm_gateway.types import (
     ProviderUnavailable,
     RateLimitError,
     Usage,
+    image_mime,
 )
 
 
@@ -44,6 +46,20 @@ def _raise_for_error_status(status_code: int, body_text: str) -> None:
         raise ContextTooLongError("LLM request exceeds context window")
     if status_code >= 400:
         raise ProviderUnavailable(f"LLM provider returned HTTP {status_code}")
+
+
+def _connection_error(exc: httpx.HTTPError) -> ProviderUnavailable:
+    current: BaseException | None = exc
+    seen: set[int] = set()
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, socket.gaierror):
+            return ProviderUnavailable(
+                "OpenAI-compatible provider hostname could not be resolved; "
+                "check the endpoint setting and DNS."
+            )
+        current = current.__cause__ or current.__context__
+    return ProviderUnavailable("OpenAI-compatible provider is unavailable")
 
 
 async def _iter_sse_events(response: httpx.Response) -> AsyncIterator[dict[str, Any]]:
@@ -120,7 +136,7 @@ class OpenAICompatProvider:
                     parts.append(
                         {
                             "type": "image_url",
-                            "image_url": {"url": f"data:image/png;base64,{encoded}"},
+                            "image_url": {"url": f"data:{image_mime(block.data)};base64,{encoded}"},
                         }
                     )
                 elif block.type == "tool_use":
@@ -151,6 +167,8 @@ class OpenAICompatProvider:
                 result.append({"role": "system", "content": "\n".join(text_chunks)})
             elif tool_results:
                 result.extend(tool_results)
+                if has_image:
+                    result.append({"role": "user", "content": parts})
             else:
                 item: dict[str, Any] = {"role": message.role}
                 joined_text = "\n".join(text_chunks)
@@ -202,7 +220,7 @@ class OpenAICompatProvider:
                     self._url("chat/completions"), headers=headers, json=payload
                 )
         except httpx.HTTPError as exc:
-            raise ProviderUnavailable("OpenAI-compatible provider is unavailable") from exc
+            raise _connection_error(exc) from exc
         if response.is_error:
             _raise_for_error_status(response.status_code, response.text)
         data = response.json()
@@ -282,7 +300,7 @@ class OpenAICompatProvider:
                             if isinstance(arg_part, str):
                                 entry["arguments"].append(arg_part)
         except httpx.HTTPError as exc:
-            raise ProviderUnavailable("OpenAI-compatible provider is unavailable") from exc
+            raise _connection_error(exc) from exc
         blocks: list[Block] = []
         if text_chunks:
             blocks.append(Block(type="text", text="".join(text_chunks)))

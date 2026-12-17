@@ -3,7 +3,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -16,8 +16,14 @@ from apps.core.app.rbac.authorize import authorize
 from apps.core.app.security.crypto import decrypt_field
 from apps.core.app.services.audit import append_audit
 from apps.core.app.services.leave_calendar import count_workdays, day_slots
+from apps.core.app.services.leave_submissions import submission_reason, submission_summary
+from apps.core.app.services.tool_configuration import get_leave_calendar_config
 
 router = APIRouter(prefix="/verification-items", tags=["verification"])
+
+
+class BatchApproveRequest(BaseModel):
+    item_ids: list[uuid.UUID] = Field(min_length=1, max_length=50)
 
 
 class VerificationDecision(BaseModel):
@@ -36,27 +42,64 @@ class VerificationDecision(BaseModel):
     previous_start_session: Literal["full", "am", "pm"] = "full"
     previous_end_session: Literal["full", "am", "pm"] = "full"
 
+    @field_validator(
+        "start_date", "end_date", "previous_start_date", "previous_end_date", mode="before"
+    )
+    @classmethod
+    def _blank_date_is_missing(cls, value: object) -> object:
+        # Dashboard forms send "" for date fields the chosen action does not use.
+        return None if value == "" else value
 
-def _day_slots(start: date, end: date, start_session: str, end_session: str, day: date) -> set[str]:
-    return day_slots(start, end, start_session, end_session, day)
+
+def _day_slots(
+    start: date,
+    end: date,
+    start_session: str,
+    end_session: str,
+    day: date,
+    calendar: dict | None = None,
+) -> set[str]:
+    weekdays = set(calendar["working_days"]) if calendar else None
+    holiday_dates = (
+        {date.fromisoformat(value) for value in calendar["holidays"]} if calendar else None
+    )
+    return day_slots(start, end, start_session, end_session, day, weekdays, holiday_dates)
 
 
 def _workdays(
-    start: date, end: date, start_session: str = "full", end_session: str = "full"
+    start: date,
+    end: date,
+    start_session: str = "full",
+    end_session: str = "full",
+    calendar: dict | None = None,
 ) -> float:
-    return count_workdays(start, end, start_session, end_session)
+    weekdays = set(calendar["working_days"]) if calendar else None
+    holiday_dates = (
+        {date.fromisoformat(value) for value in calendar["holidays"]} if calendar else None
+    )
+    return count_workdays(start, end, start_session, end_session, weekdays, holiday_dates)
 
 
 def _periods_overlap(
-    first: LeaveRequest, start: date, end: date, start_session: str, end_session: str
+    first: LeaveRequest,
+    start: date,
+    end: date,
+    start_session: str,
+    end_session: str,
+    calendar: dict | None = None,
 ) -> bool:
     current = max(first.start_date, start)
     last = min(first.end_date, end)
     while current <= last:
         first_slots = _day_slots(
-            first.start_date, first.end_date, first.start_session, first.end_session, current
+            first.start_date,
+            first.end_date,
+            first.start_session,
+            first.end_session,
+            current,
+            calendar,
         )
-        second_slots = _day_slots(start, end, start_session, end_session, current)
+        second_slots = _day_slots(start, end, start_session, end_session, current, calendar)
         if first_slots & second_slots:
             return True
         current += timedelta(days=1)
@@ -79,24 +122,39 @@ async def list_verification_items(
     rows = (
         await session.execute(
             select(VerificationItem, EmailMessage)
-            .join(EmailMessage, EmailMessage.id == VerificationItem.ref_id)
+            .outerjoin(EmailMessage, EmailMessage.id == VerificationItem.ref_id)
             .where(VerificationItem.status == "open")
             .order_by(VerificationItem.created_at)
             .limit(200)
         )
     ).all()
     await session.commit()
-    return [
-        {
+    return [_list_entry(item, email) for item, email in rows]
+
+
+def _list_entry(item: VerificationItem, email: EmailMessage | None) -> dict[str, object]:
+    if item.source == "chat" or email is None:
+        summary = submission_summary(item)
+        return {
             "id": str(item.id),
+            "source": "chat",
             "reason_code": item.reason_code,
-            "subject": email.subject,
-            "from_address": email.from_address,
-            "received_at": email.received_at.isoformat(),
+            "subject": f"Đơn nghỉ qua chat: {summary['period']}",
+            "from_address": f"{summary['employee_name']} ({summary['employee_code']})",
+            "received_at": item.created_at.isoformat(),
             "created_at": item.created_at.isoformat(),
+            "days": summary["days"],
+            "remaining_days_at_submission": item.payload.get("remaining_days_at_submission"),
         }
-        for item, email in rows
-    ]
+    return {
+        "id": str(item.id),
+        "source": "email",
+        "reason_code": item.reason_code,
+        "subject": email.subject,
+        "from_address": email.from_address,
+        "received_at": email.received_at.isoformat(),
+        "created_at": item.created_at.isoformat(),
+    }
 
 
 @router.get("/{item_id}")
@@ -112,13 +170,15 @@ async def get_verification_item(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Không tìm thấy mục xác minh") from exc
     row = await session.execute(
         select(VerificationItem, EmailMessage)
-        .join(EmailMessage, EmailMessage.id == VerificationItem.ref_id)
-        .where(VerificationItem.id == item_uuid)
+        .outerjoin(EmailMessage, EmailMessage.id == VerificationItem.ref_id)
+        .where(VerificationItem.id == item_uuid, VerificationItem.status != "awaiting_confirmation")
     )
     result = row.first()
     if result is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Không tìm thấy mục xác minh")
     item, email = result
+    if item.source == "chat" or email is None:
+        return await _chat_detail(session, user, item)
     key = get_settings().field_encryption_key.get_secret_value()
     body = decrypt_field(email.body_text, key)
     await append_audit(
@@ -139,6 +199,68 @@ async def get_verification_item(
         "from_address": email.from_address,
         "received_at": email.received_at.isoformat(),
         "body_text": body,
+        "source": "email",
+        "proposed": _email_proposal(item),
+    }
+
+
+def _email_proposal(item: VerificationItem) -> dict[str, str] | None:
+    """The watcher's strict parse of the email, shown to HR as a prefill to check."""
+    proposed = item.payload.get("proposed") if isinstance(item.payload, dict) else None
+    keys = ("employee_code", "start_date", "end_date", "start_session", "end_session")
+    if not isinstance(proposed, dict) or not all(isinstance(proposed.get(k), str) for k in keys):
+        return None
+    try:
+        date.fromisoformat(proposed["start_date"])
+        date.fromisoformat(proposed["end_date"])
+    except ValueError:
+        return None
+    if proposed["start_session"] not in {"full", "am", "pm"} or proposed["end_session"] not in {
+        "full",
+        "am",
+        "pm",
+    }:
+        return None
+    return {key: proposed[key][:40] for key in keys}
+
+
+async def _chat_detail(
+    session: AsyncSession, user: User, item: VerificationItem
+) -> dict[str, object]:
+    summary = submission_summary(item)
+    reason = submission_reason(item)
+    remaining = item.payload.get("remaining_days_at_submission")
+    lines = [
+        f"Nhân viên: {summary['employee_name']} ({summary['employee_code']})",
+        f"Khoảng nghỉ: {summary['period']}",
+        f"Số ngày làm việc: {summary['days']}",
+        "Số dư khi gửi: " + (f"{remaining} ngày" if remaining is not None else "chưa có dữ liệu"),
+        f"Lý do: {reason or '(không nêu)'}",
+        "Nguồn: nhân viên tự gửi qua chat và đã xác nhận bằng mã một lần.",
+    ]
+    await append_audit(
+        session,
+        actor_user_id=user.id,
+        action="verification_chat_read",
+        object_type="verification_item",
+        object_id=str(item.id),
+        metadata={},
+        ip_or_channel="dashboard",
+    )
+    await session.commit()
+    return {
+        "id": str(item.id),
+        "source": "chat",
+        "status": item.status,
+        "reason_code": item.reason_code,
+        "subject": f"Đơn nghỉ qua chat: {summary['period']}",
+        "from_address": f"{summary['employee_name']} ({summary['employee_code']})",
+        "received_at": item.created_at.isoformat(),
+        "body_text": "\n".join(lines),
+        "proposed": {
+            key: summary[key]
+            for key in ("employee_code", "start_date", "end_date", "start_session", "end_session")
+        },
     }
 
 
@@ -150,6 +272,7 @@ async def resolve_verification_item(
     session: AsyncSession = Depends(get_db),
 ) -> dict[str, str]:
     await _require_verification_permission(session, user)
+    calendar = await get_leave_calendar_config(session)
     try:
         item_uuid = uuid.UUID(item_id)
     except ValueError as exc:
@@ -310,7 +433,11 @@ async def resolve_verification_item(
             )
         replaced_request = old_candidates[0]
         new_days = _workdays(
-            payload.start_date, payload.end_date, payload.start_session, payload.end_session
+            payload.start_date,
+            payload.end_date,
+            payload.start_session,
+            payload.end_session,
+            calendar,
         )
         if new_days < 1:
             raise HTTPException(
@@ -336,6 +463,7 @@ async def resolve_verification_item(
                 payload.end_date,
                 payload.start_session,
                 payload.end_session,
+                calendar,
             )
             for existing in overlaps
         ):
@@ -424,7 +552,7 @@ async def resolve_verification_item(
                 status.HTTP_422_UNPROCESSABLE_ENTITY,
                 "Nghỉ nửa ngày cần chọn cùng buổi bắt đầu và kết thúc",
             )
-        days = _workdays(start, end, payload.start_session, payload.end_session)
+        days = _workdays(start, end, payload.start_session, payload.end_session, calendar)
         if days < 1:
             raise HTTPException(
                 status.HTTP_422_UNPROCESSABLE_ENTITY, "Khoảng ngày không có ngày làm việc"
@@ -461,15 +589,29 @@ async def resolve_verification_item(
             ).all()
         )
         if any(
-            _periods_overlap(existing, start, end, payload.start_session, payload.end_session)
+            _periods_overlap(
+                existing, start, end, payload.start_session, payload.end_session, calendar
+            )
             for existing in overlaps
         ):
             raise HTTPException(
                 status.HTTP_409_CONFLICT, "Nhân viên đã có đơn nghỉ được duyệt trùng ngày"
             )
-        email = await session.scalar(select(EmailMessage).where(EmailMessage.id == item.ref_id))
-        if email is None:
-            raise HTTPException(status.HTTP_409_CONFLICT, "Không tìm thấy email nguồn")
+        if item.source == "chat":
+            if str(employee.id) != item.payload.get("employee_id"):
+                raise HTTPException(
+                    status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    "Đơn qua chat chỉ được tạo cho chính nhân viên đã gửi",
+                )
+            source_email_id = None
+            # The employee's free-text reason stays encrypted on the verification item.
+            leave_reason = "Xác minh từ yêu cầu qua chat"
+        else:
+            email = await session.scalar(select(EmailMessage).where(EmailMessage.id == item.ref_id))
+            if email is None:
+                raise HTTPException(status.HTTP_409_CONFLICT, "Không tìm thấy email nguồn")
+            source_email_id = email.id
+            leave_reason = f"Xác minh từ email: {email.subject}"[:500]
         leave_request = LeaveRequest(
             employee_id=employee.id,
             start_date=start,
@@ -477,9 +619,9 @@ async def resolve_verification_item(
             start_session=payload.start_session,
             end_session=payload.end_session,
             days=days,
-            reason=f"Xác minh từ email: {email.subject}"[:500],
+            reason=leave_reason,
             status="approved",
-            source_email_id=email.id,
+            source_email_id=source_email_id,
             created_by=str(user.id),
         )
         balance.used_days += days
@@ -489,6 +631,14 @@ async def resolve_verification_item(
     item.status = payload.status
     item.resolved_by = user.id
     item.resolved_at = datetime.now(UTC)
+    if item.source == "chat" and payload.status == "rejected":
+        # The employee asked through chat, so they are told the outcome; see gmail_watcher.
+        item.payload = {
+            **item.payload,
+            "decision_note": (payload.note or "").strip()[:300],
+            "decision_notification": "pending",
+            "decision_notification_attempts": 0,
+        }
     await append_audit(
         session,
         actor_user_id=user.id,
@@ -514,3 +664,69 @@ async def resolve_verification_item(
         "cancelled_leave_request_id": str(cancelled_request.id) if cancelled_request else "",
         "superseded_leave_request_id": str(replaced_request.id) if replaced_request else "",
     }
+
+
+@router.post("/batch-approve")
+async def batch_approve_chat_requests(
+    payload: BatchApproveRequest,
+    user: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db),
+) -> dict[str, object]:
+    """Approve several chat leave requests exactly as submitted, one transaction each.
+
+    Every item goes through the same checks as a single approval (active employee,
+    balance, overlapping leave, submitter matches); a failing item does not stop the rest.
+    Email items are excluded: their dates come from free text that HR must read.
+    """
+    await _require_verification_permission(session, user)
+    user_id = user.id
+    results: list[dict[str, str]] = []
+    for item_id in dict.fromkeys(payload.item_ids):
+        item = await session.scalar(select(VerificationItem).where(VerificationItem.id == item_id))
+        if item is None or item.source != "chat" or item.status != "open":
+            await session.rollback()
+            user = await session.get(User, user_id)
+            results.append(
+                {"id": str(item_id), "status": "skipped", "detail": "Không phải đơn chat đang chờ"}
+            )
+            continue
+        summary = submission_summary(item)
+        decision = VerificationDecision(
+            status="resolved",
+            note="Duyệt hàng loạt đơn nghỉ qua chat",
+            create_leave_request=True,
+            employee_code=summary["employee_code"],
+            start_date=date.fromisoformat(summary["start_date"]),
+            end_date=date.fromisoformat(summary["end_date"]),
+            start_session=summary["start_session"],
+            end_session=summary["end_session"],
+        )
+        await session.rollback()  # release the read before the locked, audited approval
+        # A rollback expires every object in the session, the signed-in user included;
+        # reload it so the checks below do not lazy-load outside the async context.
+        user = await session.get(User, user_id)
+        try:
+            outcome = await resolve_verification_item(str(item_id), decision, user, session)
+        except HTTPException as exc:
+            await session.rollback()
+            user = await session.get(User, user_id)
+            results.append({"id": str(item_id), "status": "failed", "detail": str(exc.detail)})
+            continue
+        results.append(
+            {
+                "id": str(item_id),
+                "status": "approved",
+                "leave_request_id": str(outcome.get("leave_request_id", "")),
+            }
+        )
+    approved = sum(1 for result in results if result["status"] == "approved")
+    await append_audit(
+        session,
+        actor_user_id=user_id,
+        action="verification_batch_approved",
+        object_type="verification_item",
+        metadata={"requested": len(results), "approved": approved},
+        ip_or_channel="dashboard",
+    )
+    await session.commit()
+    return {"approved": approved, "results": results}

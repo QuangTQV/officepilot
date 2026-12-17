@@ -1010,6 +1010,8 @@ Quy tắc: **luôn sửa trên bản sao** và lưu thành phiên bản mới (`
 
 **Giao thức hành động:** vòng *quan sát → hành động* (`goto`, `click`, `type`, `select`, `press`, `download`), tối đa 40 bước/tác vụ. Hành động **có tác dụng phụ** (gửi biểu mẫu, bấm *Gửi/Nộp/Thanh toán/Xóa/Đăng*) cần xác nhận kèm mô tả bước sắp làm. Mỗi whitelist có `allowed_actions` (`read`, `fill`, `click`, `download`, `upload`, `submit`) để giới hạn chi tiết.
 
+Superadmin có thể cấu hình **hướng dẫn thao tác riêng cho từng hostname chính xác** trong Dashboard, kèm tối đa một ảnh PNG tham khảo (ví dụ screenshot đã che dữ liệu nhạy cảm). Hướng dẫn chỉ được nạp khi agent thao tác trên đúng hostname đã whitelist; coi đây là gợi ý quy trình, không thể mở rộng quyền hoặc bỏ qua xác nhận. Hướng dẫn và ảnh được mã hóa khi lưu; ảnh chỉ gửi tới LLM profile `local_only`, và profile đó phải hỗ trợ vision. Nếu không có profile local-only phù hợp, yêu cầu có ảnh phải bị từ chối, không fallback sang cloud. Nội dung trang vẫn là dữ liệu không tin cậy và không thể ghi đè hướng dẫn an toàn hệ thống.
+
 **Phân biệt với `web_search`:** `web_search` là tìm kiếm thông tin công khai qua API tìm kiếm (không dùng Chrome, không phiên đăng nhập, chỉ đọc kết quả); `browser_operate` dùng cho dịch vụ cần đăng nhập đã whitelist.
 
 ### 13.6 UC-32 Tạo hợp đồng lao động

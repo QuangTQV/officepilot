@@ -4,8 +4,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision = "0017_hr_fields_and_pii_masking"
-down_revision = "0016_desktop_operation_confirmations"
+revision = "0031_hr_fields_and_pii_masking"
+down_revision = "0030_verification_status_length"
 branch_labels = None
 depends_on = None
 

@@ -38,6 +38,7 @@ class ChatRequest:
     max_tokens: int = 2048
     timeout_s: int = 60
     sensitivity: Literal["normal", "high"] = "normal"
+    require_local: bool = False
     job_id: str | None = None
 
 
@@ -96,3 +97,14 @@ class ContentRefusedError(GatewayError):
 
 class StructuredOutputFailed(GatewayError):
     pass
+
+
+def image_mime(data: bytes) -> str:
+    """The image type from its first bytes; providers need it in data URLs."""
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    return "image/png"

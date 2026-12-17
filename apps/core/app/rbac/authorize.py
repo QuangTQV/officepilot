@@ -106,6 +106,9 @@ async def _scope_matches(
         return True
     if scope == "document":
         return True
+    if scope == "whitelist":
+        # The domain allowlist is enforced by the Desktop Agent on every page and request.
+        return True
     if scope == "self":
         return user.employee_id is not None and (
             resource is None or resource.employee_id == user.employee_id
@@ -153,4 +156,54 @@ async def _audit_decision(
         object_id=permission_code,
         metadata={"reason": decision.reason, "scope": decision.effective_scope},
         ip_or_channel=channel,
+    )
+
+
+def resolve_effective_permissions(
+    role_grants: dict[str, str],
+    overrides: list[tuple[str, str, str]],
+) -> dict[str, str]:
+    """Combine role grants with user overrides (code, effect, scope); deny wins, as in authorize.
+
+    For interface decisions only: every request is still checked by authorize().
+    """
+    effective = dict(role_grants)
+    for code, effect, scope in overrides:
+        if effect == "deny":
+            effective.pop(code, None)
+        elif effect == "grant":
+            effective[code] = scope
+    return dict(sorted(effective.items()))
+
+
+async def effective_permissions(session: AsyncSession, user: User) -> dict[str, str]:
+    """Permission code -> scope the user holds right now, without auditing."""
+    if not user.is_active:
+        return {}
+    if user.employee_id is not None:
+        status = await session.scalar(
+            select(Employee.status).where(Employee.id == user.employee_id)
+        )
+        if status == "terminated":
+            return {}
+    role_grants: dict[str, str] = {}
+    if user.role_id is not None:
+        rows = await session.execute(
+            select(Permission.code, RolePermission.scope)
+            .join(RolePermission, RolePermission.permission_id == Permission.id)
+            .where(RolePermission.role_id == user.role_id)
+        )
+        role_grants = {code: scope for code, scope in rows.all()}
+    now = datetime.now(UTC)
+    override_rows = await session.execute(
+        select(Permission.code, UserPermissionOverride.effect, UserPermissionOverride.scope)
+        .join(UserPermissionOverride, UserPermissionOverride.permission_id == Permission.id)
+        .where(
+            UserPermissionOverride.user_id == user.id,
+            (UserPermissionOverride.expires_at.is_(None))
+            | (UserPermissionOverride.expires_at > now),
+        )
+    )
+    return resolve_effective_permissions(
+        role_grants, [(code, effect, scope) for code, effect, scope in override_rows.all()]
     )

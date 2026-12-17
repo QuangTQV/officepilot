@@ -30,6 +30,7 @@ class Document(Base):
     version: Mapped[str | None] = mapped_column(String(80), nullable=True)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="active")
     access_level: Mapped[str] = mapped_column(String(20), nullable=False, default="internal")
+    applies_to: Mapped[str | None] = mapped_column(Text, nullable=True)
     effective_from: Mapped[date | None] = mapped_column(Date, nullable=True)
     effective_to: Mapped[date | None] = mapped_column(Date, nullable=True)
     source_name: Mapped[str] = mapped_column(String(500), nullable=False)
@@ -53,7 +54,7 @@ class DocumentChunk(Base):
     )
     chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
-    embedding: Mapped[list[float] | None] = mapped_column(Vector(1536), nullable=True)
+    embedding: Mapped[list[float] | None] = mapped_column(Vector(1024), nullable=True)
     metadata_json: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
 
 
@@ -99,6 +100,27 @@ class DocumentConflictDecision(Base):
     )
 
 
+class DocumentConflictAlertDelivery(Base):
+    __tablename__ = "document_conflict_alert_deliveries"
+    __table_args__ = (
+        UniqueConstraint("conflict_id", "recipient_user_id", name="uq_conflict_alert_recipient"),
+        Index("ix_conflict_alert_delivery_due", "status", "next_attempt_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    conflict_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("document_conflicts.id", ondelete="CASCADE"), nullable=False
+    )
+    recipient_user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending")
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_error: Mapped[str | None] = mapped_column(String(100), nullable=True)
+
+
 class WikiPage(Base):
     __tablename__ = "wiki_pages"
     __table_args__ = (UniqueConstraint("slug", name="uq_wiki_pages_slug"),)
@@ -109,7 +131,7 @@ class WikiPage(Base):
     content_md: Mapped[str] = mapped_column(Text, nullable=False)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="active")
     source_document_ids: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
-    embedding: Mapped[list[float] | None] = mapped_column(Vector(1536), nullable=True)
+    embedding: Mapped[list[float] | None] = mapped_column(Vector(1024), nullable=True)
     last_updated_by: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
     )

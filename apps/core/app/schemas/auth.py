@@ -18,6 +18,8 @@ class CurrentUserResponse(BaseModel):
     username: str
     role: str | None
     csrf_token: str
+    # Permission code -> scope, so the Dashboard shows only what the user can use.
+    permissions: dict[str, str] = Field(default_factory=dict)
 
 
 class MessageResponse(BaseModel):

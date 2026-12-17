@@ -22,7 +22,8 @@ from sqlalchemy.engine import make_url
 
 from apps.core.app.config import get_settings
 from apps.core.app.db import SessionLocal
-from apps.core.app.models.operations import BackupRun
+from apps.core.app.logging import configure_logging
+from apps.core.app.models.operations import BackupRun, SystemSetting
 from apps.core.app.services.audit import append_audit
 from apps.workers.heartbeats import heartbeat_loop
 
@@ -189,6 +190,16 @@ async def _prune_old_backups(http: httpx.AsyncClient, token: str, folder_id: str
         retention = max(1, min(100, int(os.getenv("BACKUP_RETENTION", "8"))))
     except ValueError:
         retention = 8
+    async with SessionLocal() as session:
+        setting = await session.get(SystemSetting, "backup_retention")
+        if setting and isinstance(setting.value, dict):
+            configured = setting.value.get("value")
+            if (
+                isinstance(configured, int)
+                and not isinstance(configured, bool)
+                and 1 <= configured <= 100
+            ):
+                retention = configured
     query = f"'{folder_id}' in parents and trashed = false and name contains 'officepilot-backup-'"
     response = await http.get(
         DRIVE_API,
@@ -257,14 +268,28 @@ async def _run_one(run_id: uuid.UUID) -> None:
 
 
 async def _schedule_weekly_backup() -> None:
-    try:
-        parts = os.getenv("BACKUP_CRON", "0 2 * * 0").split()
-        if len(parts) != 5 or parts[2:4] != ["*", "*"]:
-            raise ValueError("invalid cron")
-        minute, hour, weekday = int(parts[0]), int(parts[1]), int(parts[4])
-    except (ValueError, IndexError):
-        minute, hour, weekday = 0, 2, 0
-    weekday = max(0, min(6, weekday))
+    schedule = None
+    async with SessionLocal() as session:
+        setting = await session.get(SystemSetting, "backup_schedule")
+        if setting and isinstance(setting.value, dict):
+            schedule = setting.value
+    if schedule and all(
+        isinstance(schedule.get(key), int) for key in ("weekday", "hour", "minute")
+    ):
+        weekday = max(0, min(6, schedule["weekday"]))
+        hour = max(0, min(23, schedule["hour"]))
+        minute = max(0, min(59, schedule["minute"]))
+    else:
+        try:
+            parts = os.getenv("BACKUP_CRON", "0 2 * * 0").split()
+            if len(parts) != 5 or parts[2:4] != ["*", "*"]:
+                raise ValueError("invalid cron")
+            minute, hour, cron_weekday = int(parts[0]), int(parts[1]), int(parts[4])
+            weekday = (cron_weekday - 1) % 7
+            if not 0 <= minute <= 59 or not 0 <= hour <= 23 or not 0 <= cron_weekday <= 6:
+                raise ValueError("invalid cron range")
+        except (ValueError, IndexError):
+            minute, hour, weekday = 0, 2, 6
     zone = ZoneInfo(os.getenv("TZ", "Asia/Ho_Chi_Minh"))
     local_now = datetime.now(zone)
     days_back = (local_now.weekday() - weekday) % 7
@@ -291,7 +316,7 @@ async def _schedule_weekly_backup() -> None:
 
 
 async def run() -> None:
-    logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
+    configure_logging()
     asyncio.create_task(heartbeat_loop("backup_worker"))
     while True:
         await _schedule_weekly_backup()

@@ -8,6 +8,7 @@ from sqlalchemy import select
 from apps.core.app.db import SessionLocal
 from apps.core.app.models.operations import ComponentHeartbeat, Incident
 from apps.core.app.services.audit import append_audit
+from apps.core.app.services.document_conflict_alerts import retry_document_conflict_alerts
 from apps.core.app.services.incident_alerts import notify_incident, retry_incident_alerts
 
 
@@ -76,5 +77,6 @@ async def monitor_stale_components() -> None:
                     incident.resolved_at = None
                     await notify_incident(session, incident)
             await retry_incident_alerts(session)
+            await retry_document_conflict_alerts(session)
             await session.commit()
         await asyncio.sleep(30)

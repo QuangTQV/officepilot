@@ -11,4 +11,9 @@ dist/
 build/
 *.egg-info/
 node_modules/
+hr_agent_sandbox/
 
+*.tsbuildinfo
+
+# Bộ model OCR tải về (file nhị phân lớn)
+config/ocr_models/

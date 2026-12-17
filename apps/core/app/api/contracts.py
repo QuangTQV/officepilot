@@ -6,8 +6,9 @@ import uuid
 from datetime import UTC, date, datetime, timedelta
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, Field
+import httpx
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -37,12 +38,24 @@ class TemplateCreate(BaseModel):
     file_name: str = Field(pattern=r"^[A-Za-z0-9._-]{1,120}\.docx$")
     placeholders: list[str] = Field(min_length=1, max_length=100)
 
+    @field_validator("name")
+    @classmethod
+    def trim_template_name(cls, value: str) -> str:
+        value = value.strip()
+        if len(value) < 2:
+            raise ValueError("Tên mẫu phải có ít nhất hai ký tự")
+        return value
+
 
 class ContractPrepare(BaseModel):
     employee_id: uuid.UUID
     template_id: uuid.UUID
     start_date: date
     end_date: date | None = None
+
+
+class TemplateActiveUpdate(BaseModel):
+    is_active: bool
 
 
 class ContractConfirm(BaseModel):
@@ -118,11 +131,29 @@ async def create_template(
     placeholders = list(dict.fromkeys(payload.placeholders))
     if any(not re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", value) for value in placeholders):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Tên placeholder không hợp lệ")
+    from apps.core.app.api.desktop import _call_desktop
+
+    inspected = await _call_desktop(
+        session,
+        user,
+        "/contracts/templates/inspect",
+        {"file_name": payload.file_name},
+        action="contract_template_inspected",
+        object_type="contract_template_file",
+        object_id=payload.file_name,
+    )
+    actual_placeholders = sorted(str(item) for item in inspected.get("placeholders", []))
+    if sorted(placeholders) != actual_placeholders:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            "Danh sách placeholder không khớp nội dung mẫu DOCX trên máy HR",
+        )
     template = ContractTemplate(
         name=payload.name.strip(),
         contract_type=payload.contract_type,
         version=payload.version,
-        file_path=f"HR_AI/templates/contracts/{payload.file_name}",
+        file_path=str(inspected["path"]),
+        file_sha256=str(inspected["sha256"]),
         placeholders=placeholders,
         created_by=user.id,
     )
@@ -146,6 +177,154 @@ async def create_template(
         await session.rollback()
         raise HTTPException(status.HTTP_409_CONFLICT, "Tên và phiên bản mẫu đã tồn tại") from exc
     return {"id": str(template.id), "status": "registered"}
+
+
+@router.post("/contract-templates/upload", status_code=status.HTTP_201_CREATED)
+async def upload_contract_template(
+    name: str = Form(min_length=2, max_length=200),
+    contract_type: Literal["probation", "fixed_term", "indefinite"] = Form(...),
+    version: int = Form(default=1, ge=1),
+    confirmed: bool = Form(default=False),
+    file: UploadFile = File(...),
+    session: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict[str, object]:
+    await require_permission(session, user, "contract.create")
+    if not confirmed:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, "Cần xác nhận tải lên và đăng ký mẫu"
+        )
+    name = name.strip()
+    if len(name) < 2:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, "Tên mẫu phải có ít nhất hai ký tự"
+        )
+    file_name = (file.filename or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,120}\.docx", file_name) or file_name.startswith("."):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Tên file DOCX không hợp lệ")
+    duplicate = await session.scalar(
+        select(ContractTemplate.id).where(
+            ContractTemplate.name == name, ContractTemplate.version == version
+        )
+    )
+    if duplicate:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Tên và phiên bản mẫu đã tồn tại")
+    raw = await file.read(20_000_001)
+    if len(raw) > 20_000_000:
+        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "Mẫu DOCX vượt quá 20 MB")
+    settings = get_settings()
+    token = settings.desktop_agent_token.get_secret_value()
+    if not token:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Desktop Agent chưa được cấu hình")
+    try:
+        async with httpx.AsyncClient(timeout=60) as client:
+            response = await client.post(
+                settings.desktop_agent_url.rstrip("/") + "/contracts/templates/upload",
+                headers={"X-Internal-Token": token},
+                files={
+                    "file": (
+                        file_name,
+                        raw,
+                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    )
+                },
+            )
+        response.raise_for_status()
+        result = response.json()
+    except httpx.HTTPStatusError as exc:
+        code = exc.response.status_code
+        await append_audit(
+            session,
+            actor_user_id=user.id,
+            action="contract_template_upload_denied",
+            object_type="contract_template",
+            metadata={"status_code": code, "file_name": file_name},
+            ip_or_channel="dashboard",
+        )
+        await session.commit()
+        mapped = (
+            code if code in {400, 403, 404, 409, 413, 415, 422} else status.HTTP_502_BAD_GATEWAY
+        )
+        raise HTTPException(mapped, "Desktop Agent từ chối tệp mẫu DOCX") from exc
+    except (httpx.HTTPError, ValueError) as exc:
+        await append_audit(
+            session,
+            actor_user_id=user.id,
+            action="contract_template_upload_failed",
+            object_type="contract_template",
+            metadata={"file_name": file_name, "reason": type(exc).__name__},
+            ip_or_channel="dashboard",
+        )
+        await session.commit()
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "Desktop Agent hiện không khả dụng"
+        ) from exc
+    placeholders = sorted(str(item) for item in result.get("placeholders", []))
+    template = ContractTemplate(
+        name=name,
+        contract_type=contract_type,
+        version=version,
+        file_path=str(result["path"]),
+        file_sha256=str(result["sha256"]),
+        placeholders=placeholders,
+        created_by=user.id,
+    )
+    session.add(template)
+    await append_audit(
+        session,
+        actor_user_id=user.id,
+        action="contract_template_uploaded",
+        object_type="contract_template",
+        metadata={
+            "name": template.name,
+            "version": template.version,
+            "file_name": file_name,
+            "sha256": result["sha256"],
+            "placeholder_count": len(placeholders),
+        },
+        ip_or_channel="dashboard",
+    )
+    try:
+        await session.commit()
+    except Exception as exc:
+        await session.rollback()
+        raise HTTPException(status.HTTP_409_CONFLICT, "Tên và phiên bản mẫu đã tồn tại") from exc
+    return {
+        "id": str(template.id),
+        "name": template.name,
+        "contract_type": template.contract_type,
+        "version": template.version,
+        "placeholders": placeholders,
+        "status": "registered",
+    }
+
+
+@router.patch("/contract-templates/{template_id}/active")
+async def set_contract_template_active(
+    template_id: uuid.UUID,
+    payload: TemplateActiveUpdate,
+    session: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict[str, object]:
+    await require_permission(session, user, "contract.create")
+    template = await session.scalar(
+        select(ContractTemplate).where(ContractTemplate.id == template_id).with_for_update()
+    )
+    if template is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Không tìm thấy mẫu hợp đồng")
+    old_value = template.is_active
+    template.is_active = payload.is_active
+    await append_audit(
+        session,
+        actor_user_id=user.id,
+        action="contract_template_status_changed",
+        object_type="contract_template",
+        object_id=str(template.id),
+        metadata={"old_status": old_value, "new_status": template.is_active},
+        ip_or_channel="dashboard",
+    )
+    await session.commit()
+    return {"id": str(template.id), "is_active": template.is_active}
 
 
 @router.post("/contracts/prepare", status_code=status.HTTP_202_ACCEPTED)
@@ -263,6 +442,43 @@ async def prepare_contract(
         raise HTTPException(
             status.HTTP_409_CONFLICT, f"Thiếu trường bắt buộc trong hồ sơ: {', '.join(missing)}"
         )
+    from apps.core.app.api.desktop import _call_desktop
+
+    if not template.file_sha256:
+        file_name = template.file_path.replace("\\", "/").rsplit("/", 1)[-1]
+        inspected = await _call_desktop(
+            session,
+            user,
+            "/contracts/templates/inspect",
+            {"file_name": file_name},
+            action="contract_template_revalidated",
+            object_type="contract_template",
+            object_id=str(template.id),
+        )
+        if sorted(str(item) for item in inspected.get("placeholders", [])) != sorted(
+            template.placeholders
+        ):
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "Mẫu cũ không khớp danh sách trường; hãy đăng ký lại mẫu",
+            )
+        template.file_path = str(inspected["path"])
+        template.file_sha256 = str(inspected["sha256"])
+        await session.commit()
+    preview_result = await _call_desktop(
+        session,
+        user,
+        "/office/docx/preview",
+        {
+            "template_path": template.file_path,
+            "replacements": values,
+            "expected_template_sha256": template.file_sha256,
+        },
+        action="contract_preview_generated",
+        object_type="contract_template",
+        object_id=str(template.id),
+        commit=False,
+    )
     overlap = await session.scalar(
         select(EmployeeContract.id)
         .where(
@@ -272,7 +488,12 @@ async def prepare_contract(
         )
         .limit(1)
     )
-    raw = json.dumps(values, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    raw = json.dumps(
+        {"replacements": values, "template_sha256": template.file_sha256},
+        sort_keys=True,
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
     encrypted = encrypt_field(raw, get_settings().field_encryption_key.get_secret_value())
     draft_id = uuid.uuid4()
     draft = ContractGenerationDraft(
@@ -315,6 +536,7 @@ async def prepare_contract(
         "expires_at": draft.expires_at,
         "overlap_warning": bool(overlap),
         "confirmation_required": True,
+        "preview_text": str(preview_result.get("preview_text", ""))[:20_000],
     }
 
 
@@ -341,7 +563,7 @@ async def confirm_contract(
         raise HTTPException(status.HTTP_409_CONFLICT, "Nội dung xác nhận không khớp")
     employee = await session.get(Employee, draft.employee_id)
     template = await session.get(ContractTemplate, draft.template_id)
-    if employee is None or template is None:
+    if employee is None or template is None or not template.is_active:
         raise HTTPException(status.HTTP_409_CONFLICT, "Hồ sơ hoặc mẫu hợp đồng không còn khả dụng")
     await _employee_access(session, user, employee)
     from apps.core.app.api.desktop import _call_desktop
@@ -349,7 +571,13 @@ async def confirm_contract(
     raw = decrypt_field(
         draft.replacements_enc, get_settings().field_encryption_key.get_secret_value()
     )
-    replacements = json.loads(raw)
+    stored_payload = json.loads(raw)
+    replacements = stored_payload.get("replacements", stored_payload)
+    template_sha256 = stored_payload.get("template_sha256", template.file_sha256)
+    if not template_sha256:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "Mẫu hợp đồng chưa được kiểm định; hãy đăng ký lại mẫu"
+        )
     safe_type = re.sub(r"[^A-Za-z0-9_-]", "_", template.contract_type)
     safe_code = re.sub(r"[^A-Za-z0-9_-]", "_", employee.employee_code)
     output_name = f"{safe_code}_{safe_type}_{draft.contract_no}.docx"
@@ -361,6 +589,7 @@ async def confirm_contract(
             "template_path": template.file_path,
             "output_name": output_name,
             "replacements": replacements,
+            "expected_template_sha256": template_sha256,
         },
         action="contract_document_generated",
         object_type="contract",

@@ -4,8 +4,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision = "0018_assets_templates_and_vehicle_owners"
-down_revision = "0017_hr_fields_and_pii_masking"
+revision = "0032_assets_templates_and_vehicle_owners"
+down_revision = "0031_hr_fields_and_pii_masking"
 branch_labels = None
 depends_on = None
 

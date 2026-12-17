@@ -103,7 +103,10 @@ def save_sandbox_root(raw: str, config_file: str | Path | None = None) -> str:
     normalized = validate_sandbox_root(raw)
     cfg_path = resolve_config_file(config_file)
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
-    content = yaml.safe_dump({"sandbox_root": normalized}, sort_keys=False, allow_unicode=True)
+    current = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) if cfg_path.is_file() else {}
+    config = current if isinstance(current, dict) else {}
+    config["sandbox_root"] = normalized
+    content = yaml.safe_dump(config, sort_keys=False, allow_unicode=True)
     with tempfile.NamedTemporaryFile(
         mode="w",
         encoding="utf-8",
@@ -116,3 +119,37 @@ def save_sandbox_root(raw: str, config_file: str | Path | None = None) -> str:
         tmp_path = Path(tmp.name)
     tmp_path.replace(cfg_path)
     return normalized
+
+
+def load_desktop_enabled(config_file: str | Path | None = None) -> bool:
+    cfg_path = resolve_config_file(config_file)
+    if not cfg_path.is_file():
+        return True
+    try:
+        raw = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError):
+        return True
+    if not isinstance(raw, dict):
+        return True
+    return raw.get("desktop_enabled") is not False
+
+
+def save_desktop_enabled(enabled: bool, config_file: str | Path | None = None) -> bool:
+    cfg_path = resolve_config_file(config_file)
+    cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    current = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) if cfg_path.is_file() else {}
+    config = current if isinstance(current, dict) else {}
+    config["desktop_enabled"] = enabled
+    content = yaml.safe_dump(config, sort_keys=False, allow_unicode=True)
+    with tempfile.NamedTemporaryFile(
+        mode="w",
+        encoding="utf-8",
+        dir=cfg_path.parent,
+        prefix=".desktop_agent.",
+        suffix=".tmp",
+        delete=False,
+    ) as tmp:
+        tmp.write(content)
+        tmp_path = Path(tmp.name)
+    tmp_path.replace(cfg_path)
+    return enabled
