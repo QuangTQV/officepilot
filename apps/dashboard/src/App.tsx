@@ -47,6 +47,7 @@ type UserRecord = {
   id: string;
   dashboard_username: string | null;
   employee_id: string | null;
+  discord_user_id: string | null;
   role_id: string | null;
   role_code: string | null;
   is_active: boolean;
@@ -118,6 +119,8 @@ export default function App() {
   const [newPassword, setNewPassword] = useState("");
   const [newRoleId, setNewRoleId] = useState("");
   const [newEmployeeId, setNewEmployeeId] = useState("");
+  const [newDiscordId, setNewDiscordId] = useState("");
+  const [discordDrafts, setDiscordDrafts] = useState<Record<string, string>>({});
   const [overrideUserId, setOverrideUserId] = useState("");
   const [overridePermission, setOverridePermission] = useState("");
   const [overrideEffect, setOverrideEffect] = useState("grant");
@@ -219,6 +222,9 @@ export default function App() {
       ]);
       setPermissions(permissionData);
       setUsers(userData);
+      setDiscordDrafts(
+        Object.fromEntries(userData.map((item) => [item.id, item.discord_user_id ?? ""]))
+      );
       setNewRoleId((old) => old || roleData.find((role) => role.code === "employee")?.id || "");
       setSelectedRole((old) => old || roleData[0]?.id || "");
     }
@@ -524,9 +530,31 @@ export default function App() {
       await api('/users', { method: "POST", body: JSON.stringify({
         dashboard_username: newUsername, password: newPassword, role_id: newRoleId,
         employee_id: newEmployeeId || null,
+        discord_user_id: newDiscordId.trim() || null,
       }) });
-      setNewUsername(""); setNewPassword(""); setNewEmployeeId("");
+      setNewUsername(""); setNewPassword(""); setNewEmployeeId(""); setNewDiscordId("");
       setNotice("Đã tạo tài khoản."); await loadDashboard();
+    } catch (cause) { setError(message(cause)); }
+  }
+
+  async function saveUserDiscord(target: UserRecord) {
+    const raw = (discordDrafts[target.id] ?? target.discord_user_id ?? "").trim();
+    if (raw && !/^\d+$/.test(raw)) {
+      setError("Discord User ID chỉ được chứa chữ số (Snowflake 64-bit).");
+      return;
+    }
+    try {
+      const updated = await api<UserRecord>(`/users/${target.id}/discord`, {
+        method: "PUT",
+        body: JSON.stringify({ discord_user_id: raw || null }),
+      });
+      setUsers((current) => current.map((item) => (item.id === updated.id ? updated : item)));
+      setDiscordDrafts((current) => ({ ...current, [updated.id]: updated.discord_user_id ?? "" }));
+      setNotice(
+        updated.discord_user_id
+          ? `Đã gán Discord ID ${updated.discord_user_id} cho ${updated.dashboard_username ?? "tài khoản"}.`
+          : `Đã gỡ Discord ID của ${updated.dashboard_username ?? "tài khoản"}.`
+      );
     } catch (cause) { setError(message(cause)); }
   }
 
@@ -1010,8 +1038,8 @@ export default function App() {
       </section>}
       {tab === "access" && user.role === "superadmin" && <section className="access-grid">
         <div className="panel"><div className="panel-head"><div><h2>Tài khoản</h2><p className="muted">Gán một vai trò chính cho mỗi tài khoản</p></div></div>
-          <form className="user-create" onSubmit={addUser}><input placeholder="Tên đăng nhập" value={newUsername} onChange={(e) => setNewUsername(e.target.value)} minLength={3} required /><input type="password" placeholder="Mật khẩu (tối thiểu 12 ký tự)" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} minLength={12} required /><select value={newRoleId} onChange={(e) => setNewRoleId(e.target.value)}>{roles.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}</select><select value={newEmployeeId} onChange={(e) => setNewEmployeeId(e.target.value)}><option value="">Tài khoản kỹ thuật</option>{employees.map((e) => <option key={e.id} value={e.id}>{e.employee_code} · {e.full_name}</option>)}</select><button className="primary">Tạo tài khoản</button></form>
-          <div className="table-wrap"><table><thead><tr><th>TÀI KHOẢN</th><th>VAI TRÒ</th><th>TRẠNG THÁI</th><th></th></tr></thead><tbody>{users.map((item) => <tr key={item.id}><td><strong>{item.dashboard_username ?? "Telegram user"}</strong></td><td><select value={item.role_id ?? ""} onChange={(e) => changeUserRole(item, e.target.value)}>{roles.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}</select></td><td><span className={`status ${item.is_active ? "active" : "terminated"}`}>{item.is_active ? "Hoạt động" : "Đã khóa"}</span></td><td><button className="danger-link" onClick={() => changeUserActive(item)}>{item.is_active ? "Khóa" : "Mở khóa"}</button></td></tr>)}</tbody></table></div>
+          <form className="user-create" onSubmit={addUser}><input placeholder="Tên đăng nhập" value={newUsername} onChange={(e) => setNewUsername(e.target.value)} minLength={3} required /><input type="password" placeholder="Mật khẩu (tối thiểu 12 ký tự)" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} minLength={12} required /><select value={newRoleId} onChange={(e) => setNewRoleId(e.target.value)}>{roles.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}</select><select value={newEmployeeId} onChange={(e) => setNewEmployeeId(e.target.value)}><option value="">Tài khoản kỹ thuật</option>{employees.map((e) => <option key={e.id} value={e.id}>{e.employee_code} · {e.full_name}</option>)}</select><input placeholder="Discord User ID (tuỳ chọn)" inputMode="numeric" pattern="[0-9]*" value={newDiscordId} onChange={(e) => setNewDiscordId(e.target.value)} /><button className="primary">Tạo tài khoản</button></form>
+          <div className="table-wrap"><table><thead><tr><th>TÀI KHOẢN</th><th>VAI TRÒ</th><th>DISCORD ID</th><th>TRẠNG THÁI</th><th></th></tr></thead><tbody>{users.map((item) => <tr key={item.id}><td><strong>{item.dashboard_username ?? "Telegram user"}</strong></td><td><select value={item.role_id ?? ""} onChange={(e) => changeUserRole(item, e.target.value)}>{roles.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}</select></td><td><div className="discord-cell"><input aria-label={`Discord ID cho ${item.dashboard_username ?? item.id}`} placeholder="Chưa gán" inputMode="numeric" value={discordDrafts[item.id] ?? item.discord_user_id ?? ""} onChange={(e) => setDiscordDrafts((current) => ({ ...current, [item.id]: e.target.value }))} /><button className="secondary" type="button" onClick={() => saveUserDiscord(item)}>Lưu</button></div></td><td><span className={`status ${item.is_active ? "active" : "terminated"}`}>{item.is_active ? "Hoạt động" : "Đã khóa"}</span></td><td><button className="danger-link" onClick={() => changeUserActive(item)}>{item.is_active ? "Khóa" : "Mở khóa"}</button></td></tr>)}</tbody></table></div>
         </div>
         <div className="panel"><div className="panel-head"><div><h2>Ma trận quyền</h2><p className="muted">Vai trò được cấu hình độc lập</p></div><div className="button-row"><button className="secondary" onClick={restoreRoleDefaults}>Mặc định</button><button className="primary" onClick={saveRolePermissions}>Lưu quyền</button></div></div>
           <select className="role-select" value={selectedRole} onChange={(e) => setSelectedRole(e.target.value)}>{roles.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}</select>

@@ -1,7 +1,31 @@
 import uuid
 from datetime import datetime
+from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+MAX_DISCORD_SNOWFLAKE = 9_223_372_036_854_775_807
+
+
+def _parse_discord_snowflake(value: Any) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise ValueError("Discord ID phải là chuỗi chữ số dương hợp lệ")
+    if isinstance(value, str):
+        cleaned = value.strip()
+        if not cleaned:
+            return None
+        if not cleaned.isdigit():
+            raise ValueError("Discord ID chỉ được chứa chữ số")
+        parsed = int(cleaned)
+    elif isinstance(value, int):
+        parsed = value
+    else:
+        raise ValueError("Discord ID phải là chuỗi chữ số dương hợp lệ")
+    if parsed <= 0 or parsed > MAX_DISCORD_SNOWFLAKE:
+        raise ValueError("Discord ID nằm ngoài phạm vi 64-bit Snowflake")
+    return parsed
 
 
 class RoleResponse(BaseModel):
@@ -37,6 +61,21 @@ class UserCreate(BaseModel):
     password: str = Field(min_length=12, max_length=1024)
     role_id: uuid.UUID
     employee_id: uuid.UUID | None = None
+    discord_user_id: int | None = None
+
+    @field_validator("discord_user_id", mode="before")
+    @classmethod
+    def validate_discord_user_id(cls, value: Any) -> int | None:
+        return _parse_discord_snowflake(value)
+
+
+class UserDiscordUpdate(BaseModel):
+    discord_user_id: int | None = None
+
+    @field_validator("discord_user_id", mode="before")
+    @classmethod
+    def validate_discord_user_id(cls, value: Any) -> int | None:
+        return _parse_discord_snowflake(value)
 
 
 class UserResponse(BaseModel):
