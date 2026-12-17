@@ -56,6 +56,15 @@ class GatewayJobCancelRequest(GatewayIdentityPayload):
     pass
 
 
+class GatewayJobFeedbackRequest(GatewayIdentityPayload):
+    job_id: uuid.UUID
+    rating: Literal["up", "down"]
+
+
+class GatewayJobFeedbackResponse(BaseModel):
+    recorded: bool
+
+
 class JobSummary(BaseModel):
     id: uuid.UUID
     status: JobStatus

@@ -1,4 +1,5 @@
 import os
+import uuid
 from typing import Any
 
 import httpx
@@ -245,6 +246,39 @@ def parse_button_data(data: str | None) -> tuple[str, str] | None:
 
     match = re.fullmatch(rf"{BUTTON_PREFIX}:(confirm|cancel):({CODE_PATTERN})", data or "")
     return (match.group(1), match.group(2)) if match else None
+
+
+def parse_feedback_data(data: str | None) -> tuple[str, str] | None:
+    """("up"|"down", job id hex) from a 👍/👎 button; anything else is ignored."""
+    import re
+
+    match = re.fullmatch(r"fb:(up|down):([0-9a-f]{32})", data or "")
+    return (match.group(1), match.group(2)) if match else None
+
+
+async def send_feedback(platform: str, platform_user_id: int, bot: str, data: str) -> str:
+    parsed = parse_feedback_data(data)
+    if parsed is None:
+        return "Không ghi nhận được phản hồi."
+    rating, job_hex = parsed
+    response = await post_job_api(
+        "/jobs/feedback",
+        {
+            "platform": platform,
+            f"{platform}_user_id": platform_user_id,
+            "bot": bot,
+            "job_id": str(uuid.UUID(hex=job_hex)),
+            "rating": rating,
+        },
+    )
+    if response is None or not response.is_success:
+        return "Chưa ghi nhận được phản hồi, bạn thử lại sau nhé."
+    if rating == "up":
+        return "Cảm ơn bạn! Phản hồi đã được ghi nhận."
+    return (
+        "Cảm ơn bạn đã báo. HR sẽ xem lại câu trả lời này. Nếu cần gấp, hãy nhắn "
+        '"chuyển HR" kèm nội dung để được hỗ trợ trực tiếp.'
+    )
 
 
 async def confirm_by_code(

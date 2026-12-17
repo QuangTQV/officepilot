@@ -22,6 +22,7 @@ from apps.telegram_gateway.job_api import (
     post_chat_file,
     post_document_upload,
     post_job_api,
+    send_feedback,
 )
 from apps.telegram_gateway.rate_limit import allow_message
 
@@ -176,6 +177,22 @@ def build_bot(token: str, bot_name: str) -> tuple[Bot, Dispatcher]:
             return
         code = parts[1] if len(parts) == 2 else None
         await message.answer(await confirm_by_code("telegram", message.from_user.id, code))
+
+    @router.callback_query(F.data.startswith("fb:"))
+    async def feedback_button(callback: CallbackQuery) -> None:
+        chat = callback.message.chat if callback.message is not None else None
+        if chat is None or chat.type != "private":
+            await callback.answer()
+            return
+        if not allow_message("telegram", callback.from_user.id):
+            await callback.answer("Bạn thao tác quá nhanh, vui lòng chờ.", show_alert=True)
+            return
+        text = await send_feedback("telegram", callback.from_user.id, bot_name, callback.data)
+        await callback.answer(text, show_alert=len(text) > 60)
+        try:
+            await callback.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            logger.debug("Could not remove feedback buttons")
 
     @router.callback_query(F.data.startswith("op:"))
     async def confirmation_button(callback: CallbackQuery) -> None:

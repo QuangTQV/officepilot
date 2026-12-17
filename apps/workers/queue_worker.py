@@ -209,6 +209,41 @@ def _buttons(platform: str, code: str) -> dict[str, Any]:
     }
 
 
+def _feedback_buttons(platform: str, job_id: Any) -> dict[str, Any]:
+    up, down = f"fb:up:{job_id.hex}", f"fb:down:{job_id.hex}"
+    if platform == "telegram":
+        return {
+            "reply_markup": {
+                "inline_keyboard": [
+                    [
+                        {"text": "👍 Hữu ích", "callback_data": up},
+                        {"text": "👎 Chưa đúng", "callback_data": down},
+                    ]
+                ]
+            }
+        }
+    return {
+        "components": [
+            {
+                "type": 1,
+                "components": [
+                    {"type": 2, "style": 2, "label": "👍 Hữu ích", "custom_id": up},
+                    {"type": 2, "style": 2, "label": "👎 Chưa đúng", "custom_id": down},
+                ],
+            }
+        ]
+    }
+
+
+def _markup(job: Job, confirm_code: str | None, feedback: bool) -> dict[str, Any]:
+    """Confirmation buttons win; otherwise a finished answer can be rated."""
+    if confirm_code:
+        return _buttons(job.platform, confirm_code)
+    if feedback and getattr(job, "id", None) is not None:
+        return _feedback_buttons(job.platform, job.id)
+    return {}
+
+
 def _resolve_notifier_token(platform: str, bot: str) -> str:
     if platform == "discord":
         unified = os.getenv("DISCORD_BOT_TOKEN", "").strip()
@@ -223,7 +258,9 @@ def _resolve_notifier_token(platform: str, bot: str) -> str:
     return os.getenv(token_name, "").strip()
 
 
-async def _notify(job: Job, text: str, confirm_code: str | None = None) -> None:
+async def _notify(
+    job: Job, text: str, confirm_code: str | None = None, *, feedback: bool = False
+) -> None:
     token = _resolve_notifier_token(job.platform, job.bot)
     if not token:
         logger.error("No notifier token configured for platform=%s bot=%s", job.platform, job.bot)
@@ -233,7 +270,7 @@ async def _notify(job: Job, text: str, confirm_code: str | None = None) -> None:
             message = {
                 "chat_id": job.chat_id,
                 "reply_to_message_id": job.message_id,
-                **(_buttons("telegram", confirm_code) if confirm_code else {}),
+                **_markup(job, confirm_code, feedback),
             }
             resp = await client.post(
                 f"https://api.telegram.org/bot{token}/sendMessage",
@@ -255,7 +292,7 @@ async def _notify(job: Job, text: str, confirm_code: str | None = None) -> None:
                         "message_id": str(job.message_id),
                         "fail_if_not_exists": False,
                     },
-                    **(_buttons("discord", confirm_code) if confirm_code else {}),
+                    **_markup(job, confirm_code, feedback),
                 },
             )
         if not resp.is_success:
@@ -497,7 +534,7 @@ async def _process(job_id: Any, llm: LLMGateway) -> None:
         None if failed or cancelled else button_code_for(response_text, confirmation_codes)
     )
     try:
-        await _notify(delivery_job, response_text, confirm_code)
+        await _notify(delivery_job, response_text, confirm_code, feedback=not (failed or cancelled))
     except Exception:
         logger.exception("Could not deliver result for job %s", job_uuid)
 
