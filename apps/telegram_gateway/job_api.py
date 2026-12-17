@@ -220,6 +220,28 @@ async def confirm_attendance(
     )
 
 
+async def confirm_agent_action(
+    platform: str, platform_user_id: int, code: str
+) -> httpx.Response | None:
+    return await post_job_api(
+        "/agent-actions/confirm",
+        {"platform": platform, f"{platform}_user_id": platform_user_id, "code": code.upper()},
+    )
+
+
+def format_agent_action_confirmation(response: httpx.Response) -> str:
+    try:
+        data = response.json()
+    except ValueError:
+        data = {}
+    if response.is_success:
+        return str(data.get("message") or "Đã thực hiện.")[:500]
+    detail = data.get("detail") if isinstance(data, dict) else None
+    if response.status_code == 409 and isinstance(detail, str):
+        return detail
+    return "Chưa thực hiện được. Vui lòng thử lại sau."
+
+
 def format_attendance_confirmation(response: httpx.Response) -> str:
     if response.is_success:
         summary = str(response.json().get("summary") or "")[:200]
@@ -326,7 +348,7 @@ async def send_feedback(platform: str, platform_user_id: int, bot: str, data: st
 async def confirm_by_code(
     platform: str, platform_user_id: int, code: str | None, *, max_chars: int = 3500
 ) -> str:
-    """Run the confirmation chain: MCP, leave, attendance, handoff, then browser."""
+    """Run the confirmation chain: MCP, leave, attendance, action, handoff, then browser."""
     if code is None:
         return format_browser_confirmation(
             await confirm_latest_browser_action(platform, platform_user_id)
@@ -346,6 +368,9 @@ async def confirm_by_code(
     attendance_response = await confirm_attendance(platform, platform_user_id, code)
     if attendance_response is not None and attendance_response.status_code != 404:
         return format_attendance_confirmation(attendance_response)
+    action_response = await confirm_agent_action(platform, platform_user_id, code)
+    if action_response is not None and action_response.status_code != 404:
+        return format_agent_action_confirmation(action_response)
     handoff_response = await confirm_hr_handoff(platform, platform_user_id, code)
     if handoff_response is not None and handoff_response.status_code != 404:
         return format_handoff_confirmation(handoff_response)

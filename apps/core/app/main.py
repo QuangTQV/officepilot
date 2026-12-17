@@ -4,6 +4,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from apps.core.app.api.agent_actions import router as agent_actions_router
 from apps.core.app.api.assets import router as assets_router
 from apps.core.app.api.assistant_quality import router as assistant_quality_router
 from apps.core.app.api.attendance import router as attendance_router
@@ -69,6 +70,7 @@ app.add_middleware(
 
 app.include_router(assets_router, prefix="/api/v1")
 app.include_router(assistant_quality_router, prefix="/api/v1")
+app.include_router(agent_actions_router, prefix="/api/v1")
 app.include_router(attendance_router, prefix="/api/v1")
 app.include_router(auth_router, prefix="/api/v1")
 app.include_router(chat_files_router, prefix="/api/v1")

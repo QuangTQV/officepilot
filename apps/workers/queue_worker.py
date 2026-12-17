@@ -32,6 +32,7 @@ from apps.core.app.models.hr import User
 from apps.core.app.models.jobs import ChatFile, Job
 from apps.core.app.security.crypto import decrypt_field
 from apps.core.app.services.audit import append_audit
+from apps.core.app.services.chat_outbox import deliver_due
 from apps.core.app.services.job_queue import claim_next_job
 from apps.core.app.services.llm_runtime import create_llm_gateway, load_agent_system_prompt
 from apps.core.app.services.tool_configuration import get_vision_policy
@@ -759,6 +760,12 @@ async def _handoff_notify_loop() -> None:
                 logger.info("Delivered %s HR handoff replies", sent)
         except Exception:
             logger.exception("HR handoff reply delivery failed")
+        try:
+            sent = await deliver_due()
+            if sent:
+                logger.info("Delivered %s reminders/announcements", sent)
+        except Exception:
+            logger.exception("Reminder and announcement delivery failed")
 
 
 async def run() -> None:

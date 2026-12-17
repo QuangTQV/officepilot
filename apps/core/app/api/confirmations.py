@@ -1,4 +1,4 @@
-"""Cancel a pending chat confirmation (MCP call, leave, attendance, HR handoff, browser plan).
+"""Cancel a pending chat confirmation (MCP, leave, attendance, handoff, action, browser).
 
 Used by the "Hủy" button under a confirmation message. Only the owner of the code can
 cancel it, and only while it is still waiting for confirmation.
@@ -15,12 +15,14 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from apps.core.app.db import get_db
+from apps.core.app.models.actions import AgentAction
 from apps.core.app.models.assistant import HrHandoff
 from apps.core.app.models.email import VerificationItem
 from apps.core.app.models.hr import AttendanceException, User
 from apps.core.app.models.operations import BrowserActionConfirmation, MCPToolConfirmation
 from apps.core.app.security.internal import internal_token_matches
 from apps.core.app.services import (
+    agent_actions,
     attendance,
     browser_confirmations,
     hr_handoffs,
@@ -116,6 +118,18 @@ async def _find(session: AsyncSession, user: User, payload: CancelRequest):
     )
     if row is not None:
         return "attendance", row, row.status == "awaiting_confirmation"
+    row = await session.scalar(
+        select(AgentAction)
+        .where(
+            AgentAction.code_hash == agent_actions.code_hash(code),
+            AgentAction.user_id == user.id,
+            AgentAction.platform == platform,
+            AgentAction.platform_user_id == platform_user_id,
+        )
+        .with_for_update()
+    )
+    if row is not None:
+        return "action", row, row.status == "awaiting_confirmation"
     return None, None, False
 
 
@@ -144,6 +158,8 @@ async def cancel_confirmation(
     if not pending:
         raise HTTPException(status.HTTP_409_CONFLICT, "Thao tác này đã được xử lý")
     row.status = "cancelled"
+    if kind == "action":
+        row.code_hash = None
     if kind == "browser":
         row.finished_at = datetime.now(UTC)
     await append_audit(
