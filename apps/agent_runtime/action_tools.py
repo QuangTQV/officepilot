@@ -38,6 +38,7 @@ from apps.core.app.services import (
     agent_actions,
     attendance,
     chat_outbox,
+    company_events,
     hr_documents,
     hr_handoffs,
 )
@@ -262,19 +263,61 @@ SEND_ANNOUNCEMENT = ToolSpec(
     name="send_announcement",
     description=(
         "HR soạn thông báo gửi qua chat cho nhân viên đã liên kết: cả công ty trong phạm vi "
-        "quyền hoặc một phòng ban (department_name). Gửi sau khi xác nhận mã."
+        "quyền, một phòng ban (department_name) hoặc một nhóm (employee_group, ví dụ "
+        "'thực tập', 'part-time'). Gửi sau khi xác nhận mã. Nghỉ lễ, sự kiện công ty thì dùng "
+        "announce_company_event để còn lưu lại tra cứu."
     ),
     input_schema={
         "type": "object",
         "properties": {
             "text": {"type": "string", "minLength": 5, "maxLength": 1500},
             "department_name": {"type": "string", "maxLength": 200},
+            "employee_group": {"type": "string", "maxLength": 60},
         },
         "required": ["text"],
         "additionalProperties": False,
     },
 )
 
+ANNOUNCE_COMPANY_EVENT = ToolSpec(
+    name="announce_company_event",
+    description=(
+        "HR đăng nghỉ lễ, sự kiện hoặc thông báo của công ty: lưu vào lịch sử để nhân viên "
+        "hỏi lại được và (mặc định) gửi tin cho nhân viên đã liên kết. Nghỉ lễ (kind=holiday "
+        "hoặc is_day_off) không tính ngày công khi đếm ngày nghỉ phép. Trả mã xác nhận."
+    ),
+    input_schema={
+        "type": "object",
+        "properties": {
+            "title": {"type": "string", "minLength": 3, "maxLength": 200},
+            "kind": {"type": "string", "enum": ["holiday", "event", "notice"]},
+            "start_date": {**_DATE, "description": "YYYY-MM-DD"},
+            "end_date": {**_DATE, "description": "YYYY-MM-DD; bỏ trống nếu một ngày."},
+            "details": {"type": "string", "maxLength": 2000},
+            "is_day_off": {"type": "boolean"},
+            "notify": {"type": "boolean", "description": "Gửi tin cho nhân viên; mặc định có."},
+            "department_name": {"type": "string", "maxLength": 200},
+        },
+        "required": ["title", "kind", "start_date"],
+        "additionalProperties": False,
+    },
+)
+LIST_COMPANY_EVENTS = ToolSpec(
+    name="list_company_events",
+    description=(
+        "Tra cứu lịch nghỉ lễ, sự kiện, thông báo HR đã đăng (ví dụ 'Tết nghỉ mấy ngày', "
+        "'tháng này có sự kiện gì'). Mặc định từ 30 ngày trước đến 6 tháng tới."
+    ),
+    input_schema={
+        "type": "object",
+        "properties": {
+            "from_date": {**_DATE, "description": "YYYY-MM-DD"},
+            "to_date": {**_DATE, "description": "YYYY-MM-DD"},
+            "keyword": {"type": "string", "maxLength": 100},
+        },
+        "additionalProperties": False,
+    },
+)
 LIST_DOCUMENT_TEMPLATES = ToolSpec(
     name="list_document_templates",
     description=(
@@ -327,6 +370,8 @@ ACTION_TOOLS = [
     SEND_ANNOUNCEMENT,
     LIST_DOCUMENT_TEMPLATES,
     DRAFT_DOCUMENT,
+    ANNOUNCE_COMPANY_EVENT,
+    LIST_COMPANY_EVENTS,
 ]
 ACTION_TOOL_PERMISSIONS = {
     "get_my_requests": "hr.handoff.request",
@@ -345,6 +390,8 @@ ACTION_TOOL_PERMISSIONS = {
     "send_announcement": agent_actions.ANNOUNCE_PERMISSION,
     "list_document_templates": hr_documents.PERMISSION,
     "draft_document": hr_documents.PERMISSION,
+    "announce_company_event": agent_actions.ANNOUNCE_PERMISSION,
+    "list_company_events": "hr.handoff.request",
 }
 ACTION_CONFIRMING_TOOLS = frozenset(
     {
@@ -355,6 +402,7 @@ ACTION_CONFIRMING_TOOLS = frozenset(
         "reply_hr_handoff",
         "send_announcement",
         "draft_document",
+        "announce_company_event",
     }
 )
 ACTION_TOOL_NAMES = frozenset(ACTION_TOOL_PERMISSIONS)
@@ -1047,13 +1095,18 @@ async def _send_announcement(
         department_id = str(department.id)
         label = f"phòng {department.name}"
     text = (args.get("text") or "").strip()[: agent_actions.MAX_ANNOUNCEMENT_CHARS]
+    group = " ".join((args.get("employee_group") or "").split())[:60] or None
+    if group:
+        label += f", nhóm '{group}'"
     try:
-        recipients = await agent_actions.announcement_recipients(session, user, department_id)
+        recipients = await agent_actions.announcement_recipients(
+            session, user, department_id, group
+        )
         prepared = await agent_actions.prepare_action(
             session,
             user,
             "announcement",
-            {"department_id": department_id, "text": text},
+            {"department_id": department_id, "group": group, "text": text},
             f"Gửi thông báo tới {label} ({len(recipients)} người đã liên kết chat): {text}",
             platform=platform,
             platform_user_id=platform_user_id,
@@ -1157,6 +1210,101 @@ async def _draft_document(
     return result
 
 
+async def _department_by_name(session: AsyncSession, name: str) -> Department | None:
+    return await session.scalar(
+        select(Department).where(func.lower(Department.name) == name.lower())
+    )
+
+
+async def _announce_company_event(
+    session: AsyncSession, user: User, args: dict[str, Any], platform, platform_user_id
+) -> dict[str, Any]:
+    name = " ".join((args.get("department_name") or "").split())
+    department = None
+    if name:
+        department = await _department_by_name(session, name)
+        if department is None:
+            return {"error": "Không tìm thấy phòng ban với tên này."}
+    try:
+        data = company_events.clean_event(
+            {**args, "department_id": str(department.id) if department else None}, _today()
+        )
+        if department is not None and data["is_day_off"]:
+            return {"error": "Ngày nghỉ của cả công ty không gắn với một phòng ban."}
+        count = 0
+        if data["notify"]:
+            count = len(
+                await agent_actions.announcement_recipients(
+                    session, user, data["department_id"]
+                )
+            )
+        start = date.fromisoformat(data["start_date"])
+        end = date.fromisoformat(data["end_date"])
+        summary = (
+            f"{company_events.KIND_LABELS[data['kind']]}: {data['title']}, "
+            f"{company_events.describe_dates(start, end)}"
+            + (" (nghỉ, không tính ngày công)" if data["is_day_off"] else "")
+            + (f"; gửi cho {count} người" if count else "; chỉ lưu, không gửi tin")
+            + (f" thuộc phòng {department.name}" if department and count else "")
+        )
+        prepared = await agent_actions.prepare_action(
+            session,
+            user,
+            "company_event",
+            data,
+            summary,
+            platform=platform,
+            platform_user_id=platform_user_id,
+        )
+    except (company_events.EventError, agent_actions.ActionError) as exc:
+        return {"error": str(exc)}
+    return _confirmation(
+        prepared,
+        "Chưa lưu, chưa gửi. Đọc lại tiêu đề, ngày (kèm thứ) và số người nhận cho HR kiểm tra "
+        "rồi đưa nguyên văn lệnh xác nhận.",
+    )
+
+
+async def _list_company_events(
+    session: AsyncSession, user: User, args: dict[str, Any]
+) -> dict[str, Any]:
+    today = _today()
+    try:
+        start = _parse_date(args.get("from_date"), today - timedelta(days=30))
+        end = _parse_date(args.get("to_date"), today + timedelta(days=183))
+    except ValueError as exc:
+        return {"error": str(exc)}
+    if end < start or (end - start).days > 800:
+        return {"error": "Khoảng ngày không hợp lệ (tối đa khoảng 2 năm)."}
+    events = await company_events.visible_events(
+        session, user, start, end, args.get("keyword")
+    )
+    names = await company_events.department_names(
+        session, {e.department_id for e in events if e.department_id}
+    )
+    return {
+        "from": f"{start:%d/%m/%Y}",
+        "to": f"{end:%d/%m/%Y}",
+        "events": [
+            {
+                "title": e.title,
+                "type": company_events.KIND_LABELS.get(e.kind, e.kind),
+                "dates": company_events.describe_dates(e.start_date, e.end_date),
+                "weekday_start": WEEKDAYS[e.start_date.weekday()],
+                "day_off": e.is_day_off,
+                "for": names.get(e.department_id, "Phòng ban")
+                if e.department_id
+                else "Toàn công ty",
+                "details": (e.details or "")[:600],
+                "past": e.end_date < today,
+            }
+            for e in events
+        ],
+        "note": "Chỉ gồm những gì HR đã đăng qua trợ lý hoặc Dashboard; chưa có thì nói chưa có "
+        "thông tin, không tự suy ra lịch nghỉ.",
+    }
+
+
 async def execute_action_tool(
     session: AsyncSession,
     user: User,
@@ -1203,6 +1351,10 @@ async def execute_action_tool(
         return await _list_document_templates(session, user)
     if name == DRAFT_DOCUMENT.name:
         return await _draft_document(session, user, args, platform, platform_user_id)
+    if name == ANNOUNCE_COMPANY_EVENT.name:
+        return await _announce_company_event(session, user, args, platform, platform_user_id)
+    if name == LIST_COMPANY_EVENTS.name:
+        return await _list_company_events(session, user, args)
     return {"error": "Không có công cụ này."}
 
 

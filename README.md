@@ -272,13 +272,16 @@ Ngoài tra cứu, trợ lý còn làm được các việc sau trong chat. Việ
 | Nhắc việc | "Nhắc em 9h sáng mai nộp hồ sơ" | `schedule_reminder` (gửi qua Telegram/Discord đúng giờ) |
 | Việc của HR | "Hôm nay HCNS cần làm gì?", "Đánh dấu đã nộp BHXH", "Còn gì chờ xử lý?", "Tổng hợp tháng 12" | `list_recurring_tasks`, `mark_recurring_task_done`, `list_pending_work`, `hr_monthly_summary` |
 | Trả lời và thông báo | "Trả lời yêu cầu … là …", "Gửi thông báo cho phòng Kế toán: …" | `reply_hr_handoff`, `send_announcement` (quyền mới `announcement.send`) |
+| Sự kiện & nghỉ lễ công ty | HR: "Thông báo nghỉ Tết từ 05/02 đến 11/02/2027"; nhân viên: "Tết nghỉ mấy ngày?" | `announce_company_event`, `list_company_events` (lưu lịch sử, ngày nghỉ không tính ngày công) |
+| Thông báo theo nhóm | "Gửi link đăng ký project cho các bạn thực tập" | `send_announcement` với `employee_group` (lọc theo loại quan hệ lao động, cấp, chức vụ) |
 | Soạn giấy tờ từ mẫu Word | "Em muốn làm đơn xin nghỉ việc từ 31/12", "Soạn biên bản bàn giao thiết bị cho NV012" | `list_document_templates`, `draft_document` (quyền mới `documents.generate`) |
 
 - Hủy đơn nghỉ **đã duyệt** không bao giờ do trợ lý tự làm: yêu cầu được đưa vào tab **Duyệt nghỉ phép** để HR quyết định (không duyệt hàng loạt được).
 - Lời nhắc và thông báo nằm trong hàng đợi `chat_outbox`, worker gửi mỗi 30 giây, thử lại tối đa 3 lần; không gửi được thì đánh dấu `manual`, không báo là đã gửi.
 - Danh sách đầy đủ, quyền và mức rủi ro của từng tool: Trung tâm quản trị → **Danh mục tool**.
 - **Soạn giấy tờ:** HR tải mẫu `.docx` trong tab **Mẫu giấy tờ** (quyền `documents.template.manage`). Trong file, trường cần điền viết `{{ ten_truong }}`; các trường hồ sơ (`full_name`, `employee_code`, `position`, `department`, `national_id`, `today`, `today_day/month/year`, `company_*`…) được điền tự động, trường khác trợ lý hỏi người yêu cầu theo nhãn HR đặt. Mẫu "cho chính mình" (đơn xin nghỉ việc, biên bản bàn giao công việc) mọi nhân viên dùng được; mẫu "HR" (quyết định, biên bản bàn giao thiết bị, thông báo dừng hợp tác TTS) chỉ người có phạm vi phòng ban/toàn công ty. Sau khi người gửi xác nhận, Core điền đúng mẫu đã kiểm tra SHA-256, lưu DOCX (và PDF nếu có LibreOffice) vào `HR_AI/documents/` và gửi file vào cuộc trò chuyện. Đây là bản nháp; HR kiểm tra, ký và đóng dấu.
-- Sau khi cập nhật: `alembic upgrade head` (migration `0038`) và `python scripts/seed_rbac.py`.
+- **Sự kiện & nghỉ lễ:** tab **Sự kiện & nghỉ lễ** (quyền `announcement.send`) để thêm, xem lịch sử và hủy. Ngày nghỉ của cả công ty tự được loại khỏi ngày công khi đếm phép (cộng với ngày lễ cấu hình ở Trung tâm quản trị). Bản nhắc buổi sáng của HR có thêm **sinh nhật nhân viên** trong `HR_REMINDER_BIRTHDAY_DAYS` ngày tới (mặc định 3; `-1` để tắt).
+- Sau khi cập nhật: `alembic upgrade head` (migration `0039`) và `python scripts/seed_rbac.py`.
 
 ## Import, hợp đồng, vận hành và MCP
 

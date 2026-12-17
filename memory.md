@@ -80,6 +80,11 @@ Cập nhật: 2026-12-15. Memory là tóm tắt trạng thái, không thay thế
 - 5 mẫu thật đã gắn `{{ trường }}` chỉ nằm trong sandbox máy HR (`hr_agent_sandbox/HR_AI/templates/documents/`), **không commit** vì có tên người thật; DB local đã đăng ký 5 mẫu. Bỏ mẫu đơn xin nghỉ phép; chưa có mẫu giấy xác nhận công tác.
 - Đã chạy: full pytest 429 pass, ruff, provider boundary, alembic sql, up/down/up 0038, build. Thử thật qua OpenRouter: đơn xin nghỉ việc ra mã ~3/4 lần; biên bản bàn giao bot hay hỏi lại chức vụ người nhận. Xác nhận chạy trong tiến trình (không gửi Telegram thật) ra PDF đúng mẫu. Chưa thử gửi file qua Telegram/Discord thật.
 
+### Sự kiện, nghỉ lễ, thông báo theo nhóm, sinh nhật (17/12/2026)
+
+- Bảng `company_events` (migration `0039`), service `company_events.py`, API `/company-events`, tab Dashboard **Sự kiện & nghỉ lễ**; tool `announce_company_event` (xác nhận mã, kind `company_event`), `list_company_events`; `send_announcement` thêm `employee_group`; ngày nghỉ công ty gộp vào `get_leave_calendar_config` (trang cấu hình lịch dùng `include_events=False`); nhắc sinh nhật `HR_REMINDER_BIRTHDAY_DAYS`.
+- Đã chạy: full pytest 435 pass, ruff, boundary, alembic sql, up/down/up 0039, build.
+
 ## Kiểm tra và việc tiếp theo
 
 - 2026-12-17 (cùng nhánh): thử luồng gửi form trên môi trường tách biệt (DB tạm, Core 8010, Desktop Agent 8766, Chrome headless profile tạm, LibreOffice). Sửa: (1) hai hợp đồng nháp cùng loại chồng thời gian đều đánh dấu "đã ký" được → `mark-signed` khóa dòng nhân viên và chặn trùng (test `test_contract_signing.py`); (2) bot đoán tên ô form nên thực thi lỗi, gateway hết thời gian chờ 10s báo "chưa kết nối" và đốt mã → `browser_read` trả `form_fields` (selector/nhãn/kiểu/option, không đọc giá trị đã nhập), `/browser/validate` mở trang chỉ để dò selector và trả 422 kèm `problems` trước khi cấp mã, `/browser/execute` báo "Bước i/n …" và có hay không bước gửi đã chạy, Core chuyển nguyên chi tiết 422 (`pass_detail`), gateway chờ xác nhận web 180s; (3) bot nói "đã thực hiện xong" trước xác nhận → tool trả `status: planned_not_executed`, prompt yêu cầu gọi browser_operate ngay, không hỏi lại. Kết quả: httpbin nhận đúng dữ liệu (họ tên có dấu, SĐT, size, topping, ghi chú); bot qua OpenRouter tạo mã và gửi được 2/3 lượt, lượt còn lại hỏi lại "có muốn tiếp tục" (model 9B). pytest 424 passed.

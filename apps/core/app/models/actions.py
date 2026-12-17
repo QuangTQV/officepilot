@@ -1,10 +1,12 @@
-"""Chat actions the sender confirms, queued chat messages and recurring-task completions."""
+"""Chat actions the sender confirms, queued chat messages, recurring-task completions and
+company events (holidays, internal events) that employees can look up."""
 
 import uuid
 from datetime import date, datetime
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     CheckConstraint,
     Date,
     DateTime,
@@ -21,7 +23,8 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from apps.core.app.models.base import Base
 
-ACTION_KINDS = ("cancel_request", "handoff_reply", "announcement", "document")
+ACTION_KINDS = ("cancel_request", "handoff_reply", "announcement", "document", "company_event")
+EVENT_KINDS = ("holiday", "event", "notice")
 ACTION_STATUSES = ("awaiting_confirmation", "done", "failed", "cancelled", "expired")
 OUTBOX_SOURCES = ("reminder", "announcement")
 OUTBOX_STATUSES = ("scheduled", "sent", "failed", "manual", "cancelled")
@@ -115,5 +118,42 @@ class RecurringTaskCompletion(Base):
     )
     note: Mapped[str | None] = mapped_column(String(500), nullable=True)
     done_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class CompanyEvent(Base):
+    """A company holiday, event or notice HR published; employees can ask about it later.
+
+    A day-off event removes its dates from the working-day calendar.
+    """
+
+    __tablename__ = "company_events"
+    __table_args__ = (
+        CheckConstraint(f"kind IN ({_in(EVENT_KINDS)})", name="valid_kind"),
+        CheckConstraint("end_date >= start_date", name="valid_range"),
+        Index("ix_company_events_start_date", "start_date"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    kind: Mapped[str] = mapped_column(String(20), nullable=False)
+    start_date: Mapped[date] = mapped_column(Date, nullable=False)
+    end_date: Mapped[date] = mapped_column(Date, nullable=False)
+    details: Mapped[str | None] = mapped_column(Text, nullable=True)
+    is_day_off: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    department_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("departments.id", ondelete="SET NULL"), nullable=True
+    )
+    announced_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

@@ -100,7 +100,21 @@ async def get_gmail_watcher_config(session: AsyncSession) -> dict[str, Any]:
     }
 
 
-async def get_leave_calendar_config(session: AsyncSession) -> dict[str, Any]:
+async def get_leave_calendar_config(
+    session: AsyncSession, *, include_events: bool = True
+) -> dict[str, Any]:
+    """Working days and holidays; company day-off events count as holidays unless excluded."""
+    config = await _stored_leave_calendar(session)
+    if include_events:
+        from apps.core.app.services.company_events import day_off_dates
+
+        extra = await day_off_dates(session)
+        if extra:
+            config = {**config, "holidays": sorted(set(config["holidays"]) | set(extra))}
+    return config
+
+
+async def _stored_leave_calendar(session: AsyncSession) -> dict[str, Any]:
     from datetime import date
 
     row = await session.get(SystemSetting, LEAVE_CALENDAR_KEY)

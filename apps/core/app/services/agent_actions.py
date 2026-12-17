@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from apps.core.app.config import get_settings
@@ -42,7 +42,7 @@ from apps.core.app.models.hr import (
 )
 from apps.core.app.rbac.authorize import authorize
 from apps.core.app.security.crypto import decrypt_field, encrypt_field
-from apps.core.app.services import direct_messages, hr_documents, hr_handoffs
+from apps.core.app.services import company_events, direct_messages, hr_documents, hr_handoffs
 from apps.core.app.services.audit import append_audit
 from apps.core.app.services.leave_submissions import describe_period
 
@@ -423,8 +423,10 @@ async def _execute_handoff_reply(
 
 
 async def announcement_recipients(
-    session: AsyncSession, user: User, department_id: str | None
+    session: AsyncSession, user: User, department_id: str | None, group: str | None = None
 ) -> list[User]:
+    """Linked active employees in the sender's scope; ``group`` narrows by employment type
+    or position text (e.g. "thực tập", "part-time")."""
     decision = await authorize(session, user, ANNOUNCE_PERMISSION, channel="agent_tool")
     if not decision.allowed:
         raise ActionError("Bạn không có quyền gửi thông báo qua trợ lý.")
@@ -460,9 +462,22 @@ async def announcement_recipients(
         )
     elif scope != "all":
         raise ActionError("Bạn không có phạm vi gửi thông báo.")
+    words = " ".join((group or "").split()).lower()
+    if words:
+        pattern = f"%{words}%"
+        query = query.where(
+            or_(
+                func.lower(func.coalesce(Employee.labor_relation_type, "")).like(pattern),
+                func.lower(func.coalesce(Employee.employment_tier, "")).like(pattern),
+                func.lower(func.coalesce(Employee.position, "")).like(pattern),
+            )
+        )
     recipients = list((await session.scalars(query.limit(MAX_ANNOUNCEMENT_RECIPIENTS + 1))).all())
     if not recipients:
-        raise ActionError("Không có nhân viên nào đã liên kết chat trong phạm vi này.")
+        raise ActionError(
+            "Không có nhân viên nào đã liên kết chat trong phạm vi này"
+            + (f" thuộc nhóm '{words}'." if words else ".")
+        )
     if len(recipients) > MAX_ANNOUNCEMENT_RECIPIENTS:
         raise ActionError("Quá nhiều người nhận; hãy chọn từng phòng ban.")
     return recipients
@@ -473,7 +488,9 @@ async def _execute_announcement(
 ) -> str:
     from apps.core.app.services.chat_outbox import announcement_text
 
-    recipients = await announcement_recipients(session, user, payload.get("department_id"))
+    recipients = await announcement_recipients(
+        session, user, payload.get("department_id"), payload.get("group")
+    )
     key = _field_key()
     text = announcement_text(payload["text"])
     now = datetime.now(UTC)
@@ -547,11 +564,27 @@ async def _execute_document(
     )
 
 
+async def _execute_company_event(
+    session: AsyncSession, user: User, item: AgentAction, payload: dict[str, Any]
+) -> str:
+    try:
+        event, count = await company_events.publish(
+            session, user, payload, channel=f"{item.platform}_gateway"
+        )
+    except company_events.EventError as exc:
+        raise ActionError(str(exc)) from exc
+    when = company_events.describe_dates(event.start_date, event.end_date)
+    sent = f" và xếp lịch gửi cho {count} người" if count else ""
+    off = " Những ngày này không tính là ngày công." if event.is_day_off else ""
+    return f"Đã lưu \"{event.title}\" ({when}){sent}.{off}"
+
+
 EXECUTORS = {
     "cancel_request": _execute_cancel,
     "handoff_reply": _execute_handoff_reply,
     "announcement": _execute_announcement,
     "document": _execute_document,
+    "company_event": _execute_company_event,
 }
 
 

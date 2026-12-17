@@ -10,6 +10,7 @@ from apps.core.app.api.assistant_quality import router as assistant_quality_rout
 from apps.core.app.api.attendance import router as attendance_router
 from apps.core.app.api.auth import router as auth_router
 from apps.core.app.api.chat_files import router as chat_files_router
+from apps.core.app.api.company_events import router as company_events_router
 from apps.core.app.api.confirmations import router as confirmations_router
 from apps.core.app.api.contracts import router as contracts_router
 from apps.core.app.api.departments import router as departments_router
@@ -92,6 +93,7 @@ app.include_router(mcp_router, prefix="/api/v1")
 app.include_router(operations_router, prefix="/api/v1")
 app.include_router(rbac_router, prefix="/api/v1")
 app.include_router(recurring_tasks_router, prefix="/api/v1")
+app.include_router(company_events_router, prefix="/api/v1")
 app.include_router(telegram_router, prefix="/api/v1")
 app.include_router(confirmations_router, prefix="/api/v1")
 app.include_router(email_replies_router, prefix="/api/v1")

@@ -66,6 +66,10 @@ SYSTEM_PROMPT = "\n".join(
         "gửi đã nói đủ các trường thì gọi draft_document ngay trong lượt này, không hỏi lại "
         "'có muốn soạn không' (mã xác nhận đã là bước hỏi). Không tự viết nội dung giấy tờ "
         "trong câu trả lời và không nêu giá trị kỹ thuật như 'other'.",
+        "Hỏi lịch nghỉ lễ, sự kiện, thông báo của công ty: gọi list_company_events; chưa có "
+        "thì nói HR chưa đăng, không tự suy ra lịch nghỉ. HR muốn thông báo nghỉ lễ hay sự "
+        "kiện: dùng announce_company_event (lưu lại để tra cứu), thông báo thường thì "
+        "send_announcement.",
         "Không bao giờ đưa cho người dùng mã nội bộ (id dạng UUID) hay tên công cụ; "
         "muốn hủy, người dùng chỉ cần nói kiểu 'hủy lời nhắc' hoặc 'hủy đơn nghỉ', "
         "khi đó gọi lại get_my_requests để lấy id.",
