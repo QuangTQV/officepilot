@@ -31,6 +31,7 @@
 | Nhóm | Trợ lý làm được |
 | --- | --- |
 | **Hỏi đáp nhân sự** | Tra cứu số phép, hợp đồng, hồ sơ của chính người hỏi; trả lời theo quy chế, chính sách trong kho tri thức có trích dẫn nguồn. |
+| **Đánh giá câu trả lời** | Mỗi câu trả lời có nút 👍/👎; trang Tổng quan hiển thị tỷ lệ tự giải quyết, mức hài lòng, thời gian trả lời và các câu bị chê để HR xem lại. |
 | **Nghỉ phép** | Nhân viên xin nghỉ qua chat, bấm **Xác nhận** để gửi; Gmail watcher đọc email xin nghỉ. HR duyệt từng đơn hoặc duyệt hàng loạt, hệ thống kiểm tra số dư và trùng ngày. |
 | **Chuyển cho HR** | Việc trợ lý không tự giải quyết được được chuyển cho HR kèm tóm tắt và nội dung trò chuyện; câu trả lời của HR gửi về đúng chat của người hỏi. |
 | **File và link** | Đọc PDF, Word, Excel, CSV, ảnh gửi trong chat; phân tích bảng (lọc, nhóm, tổng, trung bình…); mở link trong whitelist, đọc tiếp các trang và file được liên kết. |
@@ -208,7 +209,7 @@ Watcher đọc query/label được cấu hình trong `GMAIL_QUERY` (mặc đị
 
 ## Gửi đơn nghỉ qua chat
 
-Nhân viên có quyền `leave.request.submit` (mặc định cấp cho mọi vai trò ở phạm vi bản thân) có thể nhờ agent gửi đơn nghỉ. Agent chỉ gọi `submit_leave_request` khi ngày đã cụ thể. Tool soạn một mục xác minh ở trạng thái chờ xác nhận và trả về lệnh `/confirm MÃ` (Discord: `!confirm MÃ`), hiệu lực 15 phút, dùng một lần, gắn với đúng tài khoản chat. Sau khi người gửi xác nhận, mục xuất hiện trong tab **Xác minh nghỉ phép** với ngày điền sẵn. HR vẫn là người tạo đơn đã duyệt qua đúng luồng kiểm tra số dư/trùng ngày; nhân viên nhận thông báo Telegram khi đơn được duyệt hoặc bị từ chối (kèm lý do HR ghi).
+Nhân viên có quyền `leave.request.submit` (mặc định cấp cho mọi vai trò ở phạm vi bản thân) có thể nhờ agent gửi đơn nghỉ. Agent chỉ gọi `submit_leave_request` khi ngày đã cụ thể. Tool soạn một mục xác minh ở trạng thái chờ xác nhận và trả về lệnh `/confirm MÃ` (Discord: `!confirm MÃ`), hiệu lực 15 phút, dùng một lần, gắn với đúng tài khoản chat. Sau khi người gửi xác nhận, mục xuất hiện trong tab **Xác minh nghỉ phép** với ngày điền sẵn. HR vẫn là người tạo đơn đã duyệt qua đúng luồng kiểm tra số dư/trùng ngày; nhân viên nhận thông báo qua Telegram hoặc Discord (kênh họ đã liên kết) khi đơn được duyệt hoặc bị từ chối (kèm lý do HR ghi). Ngày tương đối như "thứ Sáu tuần sau" được hệ thống quy đổi bằng code; nếu người gửi đưa nhiều phương án ngày, trợ lý hỏi lại thay vì tự chọn.
 
 Sau khi cập nhật cần chạy `alembic upgrade head` (migration `0024_chat_leave_submissions`) và `python scripts/seed_rbac.py` để thêm quyền mới cho các vai trò hiện có. Thông báo kết quả được gửi bởi Gmail watcher, nên tiến trình này phải chạy.
 
