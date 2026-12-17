@@ -25,6 +25,7 @@ from apps.core.app.db import SessionLocal, engine
 from apps.core.app.models.documents import Document, DocumentChunk, WikiPage, WikiPageVersion
 from apps.core.app.models.hr import Role, User
 from apps.core.app.services.audit import append_audit
+from apps.core.app.services.markdown_text import retrieval_text
 from scripts.rebuild_embeddings import rebuild
 
 
@@ -353,6 +354,7 @@ def sanitize_policy_markdown(raw_text: str) -> tuple[dict[str, str], str]:
 
 
 def chunk_markdown(content: str, size: int = 1200) -> list[str]:
+    content = retrieval_text(content)
     headings: dict[int, str] = {}
     chunks: list[str] = []
     current = ""
@@ -417,6 +419,7 @@ async def sync_repo_to_db(
     session: AsyncSession,
     repo_path: Path,
     actor_user_id: uuid.UUID,
+    rechunk: bool = False,
 ) -> dict[str, int]:
     doc_ids: dict[str, uuid.UUID] = {}
     docs_synced = 0
@@ -453,7 +456,7 @@ async def sync_repo_to_db(
                 or existing.access_level != "internal"
                 or existing.source_name != source_name
             )
-            content_changed = existing.content_hash != digest or chunk_count == 0
+            content_changed = rechunk or existing.content_hash != digest or chunk_count == 0
             if metadata_changed or content_changed:
                 existing.title = spec.title
                 existing.document_no = spec.document_no
@@ -649,11 +652,13 @@ async def _resolve_actor(session: AsyncSession, username: str) -> User:
     return actor
 
 
-async def run_sync(repo_path: Path, actor_username: str, skip_embeddings: bool) -> dict[str, int]:
+async def run_sync(
+    repo_path: Path, actor_username: str, skip_embeddings: bool, rechunk: bool = False
+) -> dict[str, int]:
     try:
         async with SessionLocal() as session:
             actor = await _resolve_actor(session, actor_username)
-            summary = await sync_repo_to_db(session, repo_path, actor.id)
+            summary = await sync_repo_to_db(session, repo_path, actor.id, rechunk=rechunk)
     finally:
         await engine.dispose()
 
@@ -674,12 +679,19 @@ def main() -> None:
     parser.add_argument("--repo-path", required=True, type=Path, help="Local path to policy repo")
     parser.add_argument("--actor-username", default="admin", help="Audit actor dashboard username")
     parser.add_argument(
+        "--rechunk",
+        action="store_true",
+        help="Rebuild chunks even when the source text is unchanged (after chunker changes)",
+    )
+    parser.add_argument(
         "--skip-embeddings",
         action="store_true",
         help="Skip local BGE-M3 embedding generation after DB sync",
     )
     args = parser.parse_args()
-    summary = asyncio.run(run_sync(args.repo_path, args.actor_username, args.skip_embeddings))
+    summary = asyncio.run(
+        run_sync(args.repo_path, args.actor_username, args.skip_embeddings, args.rechunk)
+    )
     print(json.dumps(summary, ensure_ascii=False))
 
 

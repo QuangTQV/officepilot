@@ -51,3 +51,12 @@ def test_context_lists_the_next_weeks_so_the_model_need_not_count_days():
     text = format_sender_context(SenderContext(today=date(2026, 12, 17), timezone="UTC"))
     assert "tuần sau: Thứ Hai 21/12/2026" in text
     assert "Thứ Sáu 25/12/2026" in text and "Thứ Sáu 01/01/2027" in text
+
+
+def test_context_states_the_senders_hr_read_scope():
+    base = {"today": date(2026, 12, 17), "timezone": "UTC", "full_name": "Demo"}
+    self_only = format_sender_context(SenderContext(**base, hr_read_scope="self"))
+    assert "chỉ dữ liệu của chính người gửi" in self_only
+    everyone = format_sender_context(SenderContext(**base, hr_read_scope="all"))
+    assert "toàn công ty" in everyone
+    assert "Phạm vi xem" not in format_sender_context(SenderContext(**base))

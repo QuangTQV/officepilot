@@ -7,10 +7,11 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from apps.agent_runtime.relative_dates import relative_date_lines
-from apps.core.app.models.hr import Department, Employee, Role, User
+from apps.core.app.models.hr import Department, Employee, Permission, Role, RolePermission, User
 
 WEEKDAYS_VI = ("Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ Bảy", "Chủ Nhật")
 
@@ -24,6 +25,15 @@ class SenderContext:
     department: str | None = None
     position: str | None = None
     role: str | None = None
+    # Role-level scope for reading colleagues' HR data; the tools still enforce it.
+    hr_read_scope: str | None = None
+
+
+SCOPE_LINES = {
+    "self": "chỉ dữ liệu của chính người gửi; không mời xem hay tra cứu dữ liệu người khác",
+    "department": "dữ liệu của mình và các phòng ban được giao",
+    "all": "dữ liệu nhân sự toàn công ty",
+}
 
 
 def local_today(now: datetime | None = None) -> tuple[date, str]:
@@ -72,6 +82,8 @@ def format_sender_context(context: SenderContext, message: str | None = None) ->
         ]
         if any(details):
             lines.append("- " + "; ".join(item for item in details if item) + ".")
+        if context.hr_read_scope in SCOPE_LINES:
+            lines.append(f"- Phạm vi xem dữ liệu nhân sự: {SCOPE_LINES[context.hr_read_scope]}.")
         lines.append(
             "- Câu hỏi về 'em', 'tôi', 'mình' là về người gửi này; quyền truy cập vẫn do "
             "công cụ kiểm tra."
@@ -92,6 +104,13 @@ async def load_sender_context(
     department = (
         await session.get(Department, employee.department_id) if employee.department_id else None
     )
+    scope = None
+    if role is not None:
+        scope = await session.scalar(
+            select(RolePermission.scope)
+            .join(Permission, Permission.id == RolePermission.permission_id)
+            .where(RolePermission.role_id == role.id, Permission.code == "hr.profile.read")
+        )
     return SenderContext(
         today=today,
         timezone=zone,
@@ -100,4 +119,5 @@ async def load_sender_context(
         department=department.name if department else None,
         position=employee.position,
         role=role.name if role else None,
+        hr_read_scope=scope,
     )

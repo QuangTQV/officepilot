@@ -230,3 +230,26 @@ td>button:only-child:not(.primary):not(.danger-link):hover{background:#eef4ef;bo
 .recurring-form .checkbox-row{display:flex;align-items:center;gap:8px}
 .recurring-form .actions{display:flex;justify-content:flex-end;gap:8px}
 tr.row-muted td{opacity:.6}
+.catalog-filters{display:flex;gap:10px;flex-wrap:wrap;margin:6px 0 14px}
+.catalog-filters input{flex:1 1 260px}
+.catalog-filters select{flex:0 1 240px}
+.catalog-table tbody tr:not(.catalog-detail){cursor:pointer}
+.catalog-table tbody tr.row-open{background:#eef5f0}
+.catalog-table .code-hint{display:block;color:#6b7b72;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;margin-top:2px}
+.catalog-detail td{background:#f7faf8}
+.catalog-table{table-layout:fixed;width:100%}
+.catalog-table th:nth-child(1){width:22%}.catalog-table th:nth-child(2){width:12%}.catalog-table th:nth-child(3){width:18%}.catalog-table th:nth-child(4){width:10%}.catalog-table th:nth-child(5){width:11%}.catalog-table th:nth-child(7){width:8%}
+.catalog-table td{white-space:normal;overflow-wrap:anywhere;vertical-align:top}
+.catalog-detail-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px;padding:6px 4px}
+.catalog-detail-grid>div{min-width:0}
+.catalog-detail-grid h4{margin:10px 0 4px;font-size:13px;color:#2f4a3c}
+.catalog-detail-grid h4:first-child{margin-top:0}
+.catalog-detail-grid p{margin:0 0 6px;font-size:13px;line-height:1.5;overflow-wrap:anywhere}
+.param-list{margin:0;padding-left:18px;font-size:13px;line-height:1.5;list-style-position:outside}
+.param-list li{margin-bottom:6px}
+.param-list li p{margin:2px 0 0;color:#5b6b62}
+.risk-chip{display:inline-block;white-space:nowrap;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:600;background:#e7f3ec;color:#256b45}
+.risk-chip.risk-medium{background:#fff4dc;color:#8a5a00}
+.risk-chip.risk-high,.risk-chip.risk-critical{background:#fde8e6;color:#a1302a}
+@media (max-width:720px){.catalog-detail td{display:block}.catalog-detail-grid{grid-template-columns:1fr}.catalog-table{table-layout:auto}}
+.form-grid label.inline-check{display:flex;flex-direction:row;align-items:center;justify-content:flex-start;gap:8px}

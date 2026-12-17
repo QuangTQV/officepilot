@@ -650,6 +650,16 @@ TOOLS = [
     REPORT_ATTENDANCE_EXCEPTION,
     LIST_ATTENDANCE_EXCEPTIONS,
 ]
+# Tools whose result is a draft the sender must confirm before anything happens.
+CONFIRMING_TOOLS = frozenset(
+    {
+        "browser_operate",
+        "submit_leave_request",
+        "request_hr_handoff",
+        "report_attendance_exception",
+    }
+)
+
 TOOL_PERMISSIONS = {
     "read_chat_file": "chat.files.read",
     "analyze_table": "chat.files.read",
@@ -1255,7 +1265,8 @@ async def _report_attendance_exception(
         "expires_in_minutes": prepared["expires_in_minutes"],
         "note": (
             "Chưa ghi nhận. Đọc lại summary cho người gửi kiểm tra và đưa nguyên văn lệnh xác "
-            "nhận. Sau khi xác nhận, HR sẽ xem; trợ lý không quyết định phạt hay trừ công."
+            "nhận. Gọi đây là bản báo đi muộn/về sớm/vắng mặt, không gọi là vi phạm. Sau khi "
+            "xác nhận, HR sẽ xem; trợ lý không quyết định phạt hay trừ công."
         ),
     }
 
@@ -1274,6 +1285,14 @@ async def _list_attendance_exceptions(
     except PermissionError:
         return {"error": "Bạn không có quyền xem dữ liệu này."}
     code = (args.get("employee_code") or "").strip()
+    if code and user.employee_id is not None:
+        own_code = await session.scalar(
+            select(Employee.employee_code).where(Employee.id == user.employee_id)
+        )
+        if own_code and code.casefold() == own_code.casefold():
+            code = ""  # the sender named their own code: same as asking about themselves
+    if code and scope == "self":
+        return {"error": "Bạn chỉ xem được dữ liệu của chính mình."}
     if code:
         query = query.where(Employee.employee_code == code)
     else:
@@ -1289,8 +1308,6 @@ async def _list_attendance_exceptions(
             .limit(60)
         )
     ).all()
-    if code and not rows and scope == "self":
-        return {"error": "Bạn chỉ xem được dữ liệu của chính mình."}
     counts: dict[str, int] = {}
     late_minutes = 0
     items = []
@@ -1310,7 +1327,11 @@ async def _list_attendance_exceptions(
         "counts": {attendance.TYPE_LABELS[k]: v for k, v in counts.items()},
         "late_minutes_total": late_minutes,
         "items": items,
-        "note": "Chỉ là bản ghi đã báo và xác nhận; số công và mức phạt do HR chốt.",
+        "note": (
+            "Chỉ gồm các lần nhân viên tự báo và đã xác nhận qua trợ lý, chưa phải dữ liệu máy "
+            "chấm công. Đây không phải danh sách vi phạm; số công và việc xử lý do HR chốt. "
+            "Có thể báo thêm ngay qua trợ lý."
+        ),
     }
 
 

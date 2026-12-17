@@ -218,9 +218,21 @@ async def test_report_confirm_review_on_postgres():
         )
         assert "không cần báo lại" in duplicate["error"]
 
+        # Re-sending a request replaces the sender's own unconfirmed draft.
+        absent = {"exception_type": "absent", "date": day}
+        first = await tool(staff.id, "report_attendance_exception", absent, tg_id)
+        second = await tool(staff.id, "report_attendance_exception", absent, tg_id)
+        assert second["status"] == "awaiting_sender_confirmation", second
+        assert (await confirm(first["confirm_command"].split()[-1])).status_code in (404, 409)
+        replaced = await confirm(second["confirm_command"].split()[-1])
+        assert replaced.status_code == 200
+
         listed = (await client.get(f"/api/v1/attendance?month={month}")).json()
         mine = [i for i in listed["items"] if i["employee_code"] == f"A-{tag}"]
-        assert [(i["type"], i["minutes"], i["status"]) for i in mine] == [("late", 20, "logged")]
+        assert sorted((i["type"], i["minutes"], i["status"]) for i in mine) == [
+            ("absent", None, "logged"),
+            ("late", 20, "logged"),
+        ]
         assert mine[0]["employee_name"] == "Người báo" and listed["can_acknowledge"] is True
         summary = [s for s in listed["summary"] if s["employee_code"] == f"A-{tag}"]
         assert summary[0]["late"] == 1 and summary[0]["late_minutes"] == 20
@@ -248,7 +260,10 @@ async def test_report_confirm_review_on_postgres():
         app.dependency_overrides.clear()
 
     own = await tool(staff.id, "list_attendance_exceptions", {}, tg_id)
-    assert own["counts"] == {"Đi muộn": 1} and own["late_minutes_total"] == 20
+    assert own["counts"] == {"Đi muộn": 1, "Vắng mặt": 1} and own["late_minutes_total"] == 20
+    # Models often pass the sender's own code; that must not read as "not allowed".
+    named = await tool(staff.id, "list_attendance_exceptions", {"employee_code": f"A-{tag}"}, tg_id)
+    assert named["counts"] == own["counts"]
     peek = await tool(other.id, "list_attendance_exceptions", {"employee_code": f"A-{tag}"}, tg_id)
     assert "chính mình" in peek["error"]
 
@@ -260,7 +275,7 @@ async def test_report_confirm_review_on_postgres():
                 )
             )
         ).all()
-        assert sorted(statuses) == ["acknowledged", "cancelled"]
+        assert sorted(statuses) == ["acknowledged", "cancelled", "cancelled", "logged"]
         actions = (
             await session.scalars(
                 select(AuditLog.action).where(
