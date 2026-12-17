@@ -12,8 +12,9 @@ from fastapi import HTTPException
 from pydantic import SecretStr
 
 from apps.core.app.api import assets as assets_api
+from apps.core.app.api import hr_records
 from apps.core.app.config import Settings
-from apps.core.app.models.hr import AssetHandover, Employee, EmployeeAsset
+from apps.core.app.models.hr import AssetHandover, Employee, EmployeeAsset, EmployeeVehicle
 from apps.core.app.security.pii import protect_full_name
 from apps.core.app.services.parking_export import ParkingExportRow, build_monthly_parking_xlsx
 
@@ -148,3 +149,123 @@ async def test_asset_assign_and_return_lifecycle_enforces_state_machine(
     assert returned.status == "in_stock"
     assert returned.assigned_employee_id is None
     assert [h.action for h in db.handovers] == ["assign", "return"]
+
+
+class _FakeVehicleDB:
+    def __init__(self) -> None:
+        self.employees: dict[uuid.UUID, Employee] = {}
+        self.vehicles: dict[uuid.UUID, EmployeeVehicle] = {}
+
+    def add(self, obj: Any) -> None:
+        if getattr(obj, "id", None) is None:
+            obj.id = uuid.uuid4()
+        if isinstance(obj, Employee):
+            self.employees[obj.id] = obj
+        elif isinstance(obj, EmployeeVehicle):
+            self.vehicles[obj.id] = obj
+
+    async def get(self, model: Any, key: Any) -> Any:
+        if model is Employee:
+            return self.employees.get(key)
+        if model is EmployeeVehicle:
+            return self.vehicles.get(key)
+        return None
+
+    async def delete(self, obj: Any) -> None:
+        if isinstance(obj, EmployeeVehicle):
+            self.vehicles.pop(obj.id, None)
+
+    async def flush(self) -> None:
+        return None
+
+    async def commit(self) -> None:
+        return None
+
+    async def rollback(self) -> None:
+        return None
+
+
+@pytest.mark.asyncio
+async def test_delete_vehicle_removes_record_and_logs_masked_audit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    key = Fernet.generate_key().decode()
+    settings = Settings(_env_file=None, field_encryption_key=SecretStr(key))
+    db = _FakeVehicleDB()
+    user = _FakeUser()
+    audits: list[dict[str, Any]] = []
+
+    async def allow(*_a: Any, **_kw: Any) -> str:
+        return "all"
+
+    async def record_audit(_session: Any, **kwargs: Any) -> None:
+        audits.append(kwargs)
+
+    monkeypatch.setattr(hr_records, "get_settings", lambda: settings)
+    monkeypatch.setattr(hr_records, "require_permission", allow)
+    monkeypatch.setattr(hr_records, "append_audit", record_audit)
+
+    created = await hr_records.create_vehicle(
+        hr_records.EmployeeVehicleCreate(
+            owner_name="Nguyễn Văn A",
+            license_plate="29A-123.45",
+            color="Đen",
+            brand_model="Airblade",
+            vehicle_type="motorbike",
+        ),
+        session=db,  # type: ignore[arg-type]
+        user=user,  # type: ignore[arg-type]
+    )
+    assert created.id in db.vehicles
+
+    await hr_records.delete_vehicle(
+        created.id,
+        session=db,  # type: ignore[arg-type]
+        user=user,  # type: ignore[arg-type]
+    )
+    assert created.id not in db.vehicles
+
+    delete_audit = next(entry for entry in audits if entry["action"] == "employee_vehicle_deleted")
+    assert delete_audit["object_type"] == "employee_vehicle"
+    assert delete_audit["object_id"] == str(created.id)
+    assert delete_audit["metadata"]["license_plate_masked"] == "29*-***.45"
+    assert "29A-123.45" not in str(delete_audit)
+    assert "Nguyễn Văn A" not in str(delete_audit)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await hr_records.delete_vehicle(
+            created.id,
+            session=db,  # type: ignore[arg-type]
+            user=user,  # type: ignore[arg-type]
+        )
+    assert exc_info.value.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_delete_vehicle_enforces_write_permission(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db = _FakeVehicleDB()
+    user = _FakeUser()
+    veh = EmployeeVehicle(
+        id=uuid.uuid4(),
+        license_plate_masked="29*-***.45",
+        license_plate_enc="enc",
+        license_plate_hmac="hmac",
+        vehicle_type="motorbike",
+    )
+    db.vehicles[veh.id] = veh
+
+    async def deny(*_a: Any, **_kw: Any) -> str:
+        raise HTTPException(403, "Bạn không có quyền thực hiện thao tác này")
+
+    monkeypatch.setattr(hr_records, "require_permission", deny)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await hr_records.delete_vehicle(
+            veh.id,
+            session=db,  # type: ignore[arg-type]
+            user=user,  # type: ignore[arg-type]
+        )
+    assert exc_info.value.status_code == 403
+    assert veh.id in db.vehicles

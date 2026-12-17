@@ -7,6 +7,7 @@ import { EmailReplyPanel } from "./EmailReplyPanel";
 import { OcrSettingsPanel } from "./OcrSettingsPanel";
 import { Icon, type IconName } from "./Icons";
 import { OverviewPanel, type WorkCounts } from "./OverviewPanel";
+import { VehiclesPanel } from "./VehiclesPanel";
 
 type CurrentUser = { id: string; username: string; role: string | null; csrf_token: string; permissions?: Record<string, string> };
 type Employee = {
@@ -103,7 +104,6 @@ type MCPToolRecord = { id: string; local_name: string; remote_name: string; desc
 type ContractTemplateRecord = { id: string; name: string; contract_type: string; version: number; placeholders: string[]; is_active: boolean };
 type ContractRecord = { id: string; employee_id: string; employee_name: string; contract_no: string; contract_type: string; start_date: string; end_date: string | null; status: string; has_file: boolean };
 type ContractDraftInfo = { draft_id: string; confirmation_hash: string; employee: string; contract_no: string; contract_type: string; start_date: string; end_date: string | null; expires_at: string; confirmation_required: boolean; preview_text: string };
-type VehicleRecord = { id: string; employee_id: string | null; employee_code: string | null; employee_name: string | null; owner_name_masked: string | null; license_plate: string; license_plate_masked: string; color: string | null; brand_model: string | null; vehicle_type: string; monthly_parking_enrolled: boolean; is_active: boolean; notes: string | null };
 type AssetRecord = { id: string; asset_code: string; company_id: string | null; name: string; category: string; serial_number: string | null; status: string; assigned_employee_id: string | null; assigned_employee_code: string | null; assigned_employee_name: string | null; assigned_at: string | null; purchase_date: string | null; notes: string | null };
 type LeaveAutoApprovalConfig = { enabled: boolean; max_days: number; source: "database" | "environment" | "default" };
 type GmailWatcherConfig = { query: string; mailbox: string; poll_seconds: number; backend: "api" | "browser"; browser_account: string; send_enabled: boolean; source: string };
@@ -237,10 +237,6 @@ export default function App() {
   const [sandboxRootInput, setSandboxRootInput] = useState("D:/HR_Agent_Box");
   const [sandboxRootSource, setSandboxRootSource] = useState<"default" | "database">("default");
   const [savingSandboxRoot, setSavingSandboxRoot] = useState(false);
-  const [vehicles, setVehicles] = useState<VehicleRecord[]>([]);
-  const [vehicleQuery, setVehicleQuery] = useState("");
-  const [parkingMonth, setParkingMonth] = useState(() => new Date().toISOString().slice(0, 7));
-  const [vehicleForm, setVehicleForm] = useState({ employee_id: "", owner_name: "", license_plate: "", color: "", brand_model: "", vehicle_type: "motorbike", notes: "" });
   const [assets, setAssets] = useState<AssetRecord[]>([]);
   const [assetForm, setAssetForm] = useState({ asset_code: "", name: "", category: "laptop", serial_number: "", notes: "" });
   const [assetAssignEmployeeId, setAssetAssignEmployeeId] = useState<Record<string, string>>({});
@@ -474,14 +470,6 @@ export default function App() {
       })
       .catch(() => undefined);
   }, [api, can, tab, user]);
-
-  useEffect(() => {
-    if (!user || tab !== "vehicles") return;
-    const params = vehicleQuery.trim() ? `?q=${encodeURIComponent(vehicleQuery.trim())}` : "";
-    api<VehicleRecord[]>(`/vehicles${params}`)
-      .then(setVehicles)
-      .catch((cause: unknown) => setError(message(cause)));
-  }, [api, tab, user, vehicleQuery]);
 
   useEffect(() => {
     if (!user || tab !== "assets") return;
@@ -1627,28 +1615,6 @@ export default function App() {
     } catch (cause) { setError(message(cause)); }
   }
 
-  async function addVehicle(event: FormEvent) {
-    event.preventDefault();
-    setError("");
-    try {
-      await api<VehicleRecord>("/vehicles", {
-        method: "POST",
-        body: JSON.stringify({
-          employee_id: vehicleForm.employee_id || null,
-          owner_name: vehicleForm.owner_name.trim() || null,
-          license_plate: vehicleForm.license_plate.trim(),
-          color: vehicleForm.color.trim() || null,
-          brand_model: vehicleForm.brand_model.trim() || null,
-          vehicle_type: vehicleForm.vehicle_type,
-          notes: vehicleForm.notes.trim() || null,
-        }),
-      });
-      setVehicleForm({ employee_id: "", owner_name: "", license_plate: "", color: "", brand_model: "", vehicle_type: "motorbike", notes: "" });
-      setVehicles(await api<VehicleRecord[]>("/vehicles"));
-      setNotice("Đã thêm xe (biển số và tên chủ xe đã mã hóa + che PII trong PostgreSQL).");
-    } catch (cause) { setError(message(cause)); }
-  }
-
   async function addAsset(event: FormEvent) {
     event.preventDefault();
     setError("");
@@ -2201,12 +2167,7 @@ export default function App() {
         <div className="table-wrap"><table><thead><tr><th aria-label="Chọn"></th><th>TIÊU ĐỀ</th><th>NGƯỜI GỬI</th><th>LÝ DO</th><th>NHẬN LÚC</th><th></th></tr></thead><tbody>{verificationItems.map((item) => <tr key={item.id}><td>{item.source === "chat" && item.reason_code === "CHAT_LEAVE_SUBMISSION" ? <input type="checkbox" aria-label={`Chọn ${item.subject}`} checked={batchSelection.includes(item.id)} onChange={(e) => setBatchSelection(e.target.checked ? [...batchSelection, item.id] : batchSelection.filter((id) => id !== item.id))} /> : null}</td><td>{item.subject}{item.source === "chat" && item.days != null ? <span className="muted"> · {item.days} ngày{item.remaining_days_at_submission != null ? `, còn ${item.remaining_days_at_submission} ngày khi gửi` : ""}</span> : null}</td><td>{item.from_address}</td><td><span className="reason-chip">{reasonLabel(item.reason_code)}</span></td><td>{formatDate(item.received_at)}</td><td><button onClick={() => api<VerificationDetail>(`/verification-items/${item.id}`).then((detail) => { setVerificationLeave({ employee_code: detail.proposed?.employee_code ?? "", start_date: detail.proposed?.start_date ?? "", end_date: detail.proposed?.end_date ?? "", start_session: detail.proposed?.start_session ?? "full", end_session: detail.proposed?.end_session ?? "full", previous_start_date: "", previous_end_date: "" }); setVerificationDetail(detail); }).catch((cause: unknown) => setError(message(cause)))}>Mở</button></td></tr>)}{!verificationItems.length && <tr><td colSpan={6} className="empty">Không có yêu cầu chờ xác minh.</td></tr>}</tbody></table></div>
       </section>}
       {tab === "desktop" && <><section className="panel"><div className="panel-head"><div><h2>Điền mẫu DOCX</h2><p className="muted">Thay placeholder trên bản sao mới. Hệ thống không sửa mẫu nguồn và không tự soạn điều khoản hợp đồng.</p></div></div><form className="modal" onSubmit={fillDocxTemplate}><label>Đường dẫn mẫu DOCX trên máy HR<input value={docxTemplatePath} onChange={(e) => setDocxTemplatePath(e.target.value)} placeholder={`${sandboxRoot}/HR_AI/templates/contracts/mau.docx`} required /></label><label>Tên tệp kết quả<input value={docxOutputName} onChange={(e) => setDocxOutputName(e.target.value)} placeholder="HDLD_NV001_2027.docx" required /></label><label>Giá trị placeholder (JSON)<textarea value={docxReplacements} onChange={(e) => setDocxReplacements(e.target.value)} rows={10} required /></label><p className="muted">Dùng khóa như <code>full_name</code> cho placeholder <code>{"{{full_name}}"}</code>. Placeholder chưa được điền sẽ làm thao tác thất bại. Kết quả được lưu trong <code>{`${sandboxRoot}/HR_AI/contracts/`}</code>.</p><div className="button-row"><button className="primary" disabled={!docxTemplatePath || !docxOutputName}>Xác nhận và tạo bản DOCX</button></div></form>{createdDocxPath && <div className="link-code"><strong>Đã tạo</strong><span>{createdDocxPath}</span></div>}</section><section className="panel"><div className="panel-head"><div><h2>Chỉnh sửa XLSX</h2><p className="muted">Sửa ô trên bản sao mới. Công thức hiện có được giữ lại; không nhận công thức mới và không ghi đè tệp nguồn.</p></div></div><form className="modal" onSubmit={editXlsx}><label>Nguồn, tên bản mới và các ô cần sửa (JSON)<textarea value={xlsxEditJson} onChange={(e) => setXlsxEditJson(e.target.value)} rows={8} required /></label><p className="muted">Nguồn phải nằm trong <code>{`${sandboxRoot}/HR_AI/workspace`}</code>. Tối đa 500 ô mỗi lần. Mỗi ô gồm <code>sheet</code>, <code>cell</code> và <code>value</code>; xác nhận được lưu mã hóa và chỉ dùng một lần.</p><div className="button-row"><button className="primary">Chuẩn bị và xác nhận XLSX</button></div></form>{xlsxEditPath && <div className="link-code"><strong>Đã tạo bản mới</strong><span>{xlsxEditPath}</span></div>}</section><section className="panel"><div className="panel-head"><div><h2>Thao tác PDF</h2><p className="muted">Hỗ trợ merge, rotate và extract_pages. Tệp đầu vào phải nằm trong {sandboxRoot}/HR_AI/workspace; kết quả không ghi đè tệp cũ.</p></div></div><form className="modal" onSubmit={transformPdf}><label>Thao tác và tệp (JSON)<textarea value={pdfTransformJson} onChange={(e) => setPdfTransformJson(e.target.value)} rows={9} required /></label><p className="muted">Merge nhận nhiều tệp; rotate cần <code>rotation</code> 90/180/270; extract_pages cần mảng <code>pages</code> đánh số từ 1. Hệ thống lưu payload xác nhận đã mã hóa và chỉ thực thi đúng payload đó một lần.</p><div className="button-row"><button className="primary">Chuẩn bị và xác nhận PDF</button></div></form>{pdfTransformPath && <div className="link-code"><strong>Đã tạo</strong><span>{pdfTransformPath}</span></div>}</section></>}
-      {tab === "vehicles" && <section className="panel">
-        <div className="panel-head"><div><h2>Đăng ký vé xe tháng</h2><p className="muted">Biển số và chủ xe được che và mã hóa trong PostgreSQL, chỉ giải mã cho tài khoản có quyền. Ba Đình - ICT · Indovina 6317889-001.</p></div>{canWriteEmployees && <div className="button-row"><input type="month" value={parkingMonth} onChange={(e) => setParkingMonth(e.target.value)} /><a className="primary" href={`/api/v1/vehicles/export-monthly?month=${encodeURIComponent(parkingMonth)}`} style={{ textDecoration: "none", display: "inline-flex", alignItems: "center", padding: "8px 14px", borderRadius: "8px" }}>Xuất Phiếu gửi xe (.xlsx)</a></div>}</div>
-        <div className="inline-form"><input placeholder="Tìm theo tên chủ xe, biển số hoặc hiệu xe..." value={vehicleQuery} onChange={(e) => setVehicleQuery(e.target.value)} /></div>
-        {canWriteEmployees && <form className="form-grid" onSubmit={addVehicle}><label>Nhân viên (tùy chọn)<select value={vehicleForm.employee_id} onChange={(e) => setVehicleForm({ ...vehicleForm, employee_id: e.target.value })}><option value="">Chưa gắn hồ sơ</option>{employees.map((emp) => <option key={emp.id} value={emp.id}>{emp.employee_code} — {emp.full_name}</option>)}</select></label><label>Chủ xe (nếu chưa gắn)<input value={vehicleForm.owner_name} onChange={(e) => setVehicleForm({ ...vehicleForm, owner_name: e.target.value })} placeholder="Nguyễn Văn A" /></label><label>Biển kiểm soát<input value={vehicleForm.license_plate} onChange={(e) => setVehicleForm({ ...vehicleForm, license_plate: e.target.value })} placeholder="29A-123.45" required /></label><label>Loại xe<select value={vehicleForm.vehicle_type} onChange={(e) => setVehicleForm({ ...vehicleForm, vehicle_type: e.target.value })}><option value="motorbike">Xe máy (100k)</option><option value="car">Ô tô (1.5M)</option><option value="bicycle">Xe đạp</option><option value="other">Khác</option></select></label><label>Hiệu xe<input value={vehicleForm.brand_model} onChange={(e) => setVehicleForm({ ...vehicleForm, brand_model: e.target.value })} placeholder="Airblade / Vision / Ford" /></label><label>Màu xe<input value={vehicleForm.color} onChange={(e) => setVehicleForm({ ...vehicleForm, color: e.target.value })} placeholder="Đen / Trắng" /></label><button className="primary">Thêm xe</button></form>}
-        <div className="table-wrap"><table><thead><tr><th>CHỦ XE</th><th>BIỂN SỐ</th><th>LOẠI XE</th><th>HIỆU XE / MÀU</th><th>VÉ THÁNG</th></tr></thead><tbody>{vehicles.map((v) => <tr key={v.id}><td>{v.employee_name ?? v.employee_code ?? "—"}</td><td><code>{v.license_plate}</code> <small className="muted">({v.license_plate_masked})</small></td><td>{v.vehicle_type === "car" ? "Ô tô" : v.vehicle_type === "motorbike" ? "Xe máy" : v.vehicle_type}</td><td>{[v.brand_model, v.color].filter(Boolean).join(" · ") || "—"}</td><td>{v.monthly_parking_enrolled ? "Có" : "Không"}</td></tr>)}{!vehicles.length && <tr><td colSpan={5} className="empty">Chưa có xe đăng ký.</td></tr>}</tbody></table></div>
-      </section>}
+      {tab === "vehicles" && <VehiclesPanel api={api} canWrite={canWriteEmployees} employees={employees} onError={setError} onNotice={setNotice} />}
       {tab === "assets" && <section className="panel">
         <div className="panel-head"><div><h2>Quản lý tài sản & bàn giao (R35–R37)</h2><p className="muted">Theo dõi danh mục thiết bị, cấp phát và thu hồi kèm lịch sử bàn giao.</p></div></div>
         {canWriteEmployees && <form className="form-grid" onSubmit={addAsset}><label>Mã tài sản<input value={assetForm.asset_code} onChange={(e) => setAssetForm({ ...assetForm, asset_code: e.target.value })} placeholder="LAP-001" required /></label><label>Tên thiết bị<input value={assetForm.name} onChange={(e) => setAssetForm({ ...assetForm, name: e.target.value })} placeholder="MacBook Pro 14 M3" required /></label><label>Loại<select value={assetForm.category} onChange={(e) => setAssetForm({ ...assetForm, category: e.target.value })}><option value="laptop">Laptop</option><option value="monitor">Màn hình</option><option value="phone">Điện thoại</option><option value="accessory">Phụ kiện</option><option value="other">Khác</option></select></label><label>Serial<input value={assetForm.serial_number} onChange={(e) => setAssetForm({ ...assetForm, serial_number: e.target.value })} placeholder="C02..." /></label><button className="primary">Thêm tài sản</button></form>}
