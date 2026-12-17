@@ -20,7 +20,7 @@ PATH_VALUE="$APP_DIR/.venv/bin:${PG_BIN:+$PG_BIN:}/opt/homebrew/bin:/usr/local/b
 
 services() {
   if [[ -n "$OFFICEPILOT_SERVICES" ]]; then echo "$OFFICEPILOT_SERVICES"; return; fi
-  local list="core worker gateway reminders backup dashboard"
+  local list="core worker gateway reminders backup desktop dashboard"
   if grep -qs '^GOOGLE_OAUTH_TOKEN_FILE=.' "$APP_DIR/.env" "$APP_DIR/.env.local"; then
     list="$list gmail"
   fi
@@ -64,6 +64,11 @@ case "${1:-status}" in
     fi
     for name in ${=$(services)}; do
       launchctl bootout "$DOMAIN/$PREFIX.$name" 2>/dev/null || true
+      # bootout returns before the job is gone; bootstrap fails (error 5) until it is.
+      for _ in {1..20}; do
+        launchctl print "$DOMAIN/$PREFIX.$name" >/dev/null 2>&1 || break
+        sleep 0.5
+      done
       write_plist "$name"
       launchctl bootstrap "$DOMAIN" "$AGENTS/$PREFIX.$name.plist"
       echo "installed $PREFIX.$name"

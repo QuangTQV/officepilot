@@ -9,9 +9,11 @@ sender's own reminders and HR's own checklist, and every change is audited.
 from __future__ import annotations
 
 import os
+import re
 import uuid
 from collections import Counter
 from datetime import date, datetime, timedelta
+from pathlib import PureWindowsPath
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -39,6 +41,7 @@ from apps.core.app.services import (
     attendance,
     chat_outbox,
     company_events,
+    desktop_client,
     hr_documents,
     hr_handoffs,
 )
@@ -353,6 +356,92 @@ DRAFT_DOCUMENT = ToolSpec(
         "additionalProperties": False,
     },
 )
+_OUTPUT_NAME = {"type": "string", "minLength": 5, "maxLength": 120}
+EDIT_SPREADSHEET = ToolSpec(
+    name="edit_spreadsheet",
+    description=(
+        "Sửa giá trị một số ô trong file Excel (.xlsx) nằm trong thư mục HR_AI/workspace trên máy "
+        "HR, lưu thành file MỚI (output_name, đuôi .xlsx), file gốc giữ nguyên. Không nhận công "
+        "thức (giá trị bắt đầu bằng '='). Chỉ dùng ô và giá trị người gửi nói rõ. Trả mã xác nhận."
+    ),
+    input_schema={
+        "type": "object",
+        "properties": {
+            "source_path": {"type": "string", "minLength": 5, "maxLength": 1000},
+            "output_name": _OUTPUT_NAME,
+            "edits": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 50,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "sheet": {"type": "string", "minLength": 1, "maxLength": 100},
+                        "cell": {"type": "string", "pattern": "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$"},
+                        "value": {"type": ["string", "number", "boolean", "null"]},
+                    },
+                    "required": ["sheet", "cell", "value"],
+                    "additionalProperties": False,
+                },
+            },
+        },
+        "required": ["source_path", "output_name", "edits"],
+        "additionalProperties": False,
+    },
+)
+TRANSFORM_PDF = ToolSpec(
+    name="transform_pdf",
+    description=(
+        "Ghép nhiều PDF (merge), xoay (rotate, rotation 90/180/270) hoặc tách lấy một số trang "
+        "(extract_pages, pages đánh số từ 1) các file PDF trên máy HR; kết quả là file PDF MỚI "
+        "output_name trong HR_AI/workspace, file gốc giữ nguyên. Trả mã xác nhận."
+    ),
+    input_schema={
+        "type": "object",
+        "properties": {
+            "operation": {"type": "string", "enum": ["merge", "rotate", "extract_pages"]},
+            "input_paths": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 10,
+                "items": {"type": "string", "minLength": 5, "maxLength": 1000},
+            },
+            "output_name": _OUTPUT_NAME,
+            "pages": {
+                "type": "array",
+                "maxItems": 200,
+                "items": {"type": "integer", "minimum": 1, "maximum": 5000},
+            },
+            "rotation": {"type": "integer", "enum": [90, 180, 270]},
+        },
+        "required": ["operation", "input_paths", "output_name"],
+        "additionalProperties": False,
+    },
+)
+LIST_PRINTERS = ToolSpec(
+    name="list_printers",
+    description="Xem danh sách máy in đang kết nối với máy HR.",
+    input_schema={"type": "object", "properties": {}, "additionalProperties": False},
+)
+PRINT_DOCUMENT = ToolSpec(
+    name="print_document",
+    description=(
+        "In một file PDF/DOCX trên máy HR (thư mục HR_AI/contracts, HR_AI/documents hoặc "
+        "HR_AI/workspace). Bỏ printer_name khi người gửi không nói máy in: nếu máy HR chỉ có một "
+        "máy in thì dùng máy đó, nếu nhiều thì hỏi lại. copies từ 1 đến 5. Trả mã xác nhận; "
+        "chỉ gửi lệnh in sau khi người gửi xác nhận."
+    ),
+    input_schema={
+        "type": "object",
+        "properties": {
+            "path": {"type": "string", "minLength": 5, "maxLength": 1000},
+            "printer_name": {"type": "string", "minLength": 1, "maxLength": 250},
+            "copies": {"type": "integer", "minimum": 1, "maximum": 5},
+        },
+        "required": ["path"],
+        "additionalProperties": False,
+    },
+)
 ACTION_TOOLS = [
     GET_MY_REQUESTS,
     CANCEL_MY_REQUEST,
@@ -372,6 +461,10 @@ ACTION_TOOLS = [
     DRAFT_DOCUMENT,
     ANNOUNCE_COMPANY_EVENT,
     LIST_COMPANY_EVENTS,
+    EDIT_SPREADSHEET,
+    TRANSFORM_PDF,
+    LIST_PRINTERS,
+    PRINT_DOCUMENT,
 ]
 ACTION_TOOL_PERMISSIONS = {
     "get_my_requests": "hr.handoff.request",
@@ -392,6 +485,10 @@ ACTION_TOOL_PERMISSIONS = {
     "draft_document": hr_documents.PERMISSION,
     "announce_company_event": agent_actions.ANNOUNCE_PERMISSION,
     "list_company_events": "hr.handoff.request",
+    "edit_spreadsheet": "desktop.files.write",
+    "transform_pdf": "desktop.files.write",
+    "list_printers": "documents.print",
+    "print_document": "documents.print",
 }
 ACTION_CONFIRMING_TOOLS = frozenset(
     {
@@ -403,6 +500,9 @@ ACTION_CONFIRMING_TOOLS = frozenset(
         "send_announcement",
         "draft_document",
         "announce_company_event",
+        "edit_spreadsheet",
+        "transform_pdf",
+        "print_document",
     }
 )
 ACTION_TOOL_NAMES = frozenset(ACTION_TOOL_PERMISSIONS)
@@ -1305,6 +1405,194 @@ async def _list_company_events(
     }
 
 
+_CELL = re.compile(r"^[A-Za-z]{1,3}[1-9][0-9]{0,6}$")
+_BAD_NAME = re.compile(r'[<>:"/\\|?*]')
+
+
+def _file_name(raw: str) -> str:
+    return PureWindowsPath(str(raw)).name or str(raw)
+
+
+def _output_name(raw: str, suffix: str) -> str:
+    name = (raw or "").strip()
+    if (
+        not name.casefold().endswith(suffix)
+        or _BAD_NAME.search(name)
+        or name.startswith(".")
+        or len(name) > 120
+    ):
+        raise ValueError(f"Tên file kết quả phải là tên file đơn giản, đuôi {suffix}.")
+    return name
+
+
+async def _prepare_desktop(
+    session: AsyncSession,
+    user: User,
+    kind: str,
+    payload: dict[str, Any],
+    summary: str,
+    note: str,
+    platform: str | None,
+    platform_user_id: int | None,
+) -> dict[str, Any]:
+    if kind in {"xlsx_edit", "pdf_transform"}:
+        decision = await authorize(session, user, "desktop.office.process", channel="agent_tool")
+        if not decision.allowed:
+            return {"error": "Bạn không có quyền xử lý file Office/PDF."}
+    try:
+        prepared = await agent_actions.prepare_action(
+            session,
+            user,
+            kind,
+            payload,
+            summary,
+            platform=platform,
+            platform_user_id=platform_user_id,
+        )
+    except agent_actions.ActionError as exc:
+        return {"error": str(exc)}
+    return _confirmation(prepared, note)
+
+
+async def _edit_spreadsheet(
+    session: AsyncSession, user: User, args: dict[str, Any], platform, platform_user_id
+) -> dict[str, Any]:
+    try:
+        output = _output_name(args.get("output_name", ""), ".xlsx")
+    except ValueError as exc:
+        return {"error": str(exc)}
+    edits: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for edit in args.get("edits") or []:
+        cell = str(edit.get("cell", "")).upper()
+        sheet = str(edit.get("sheet", "")).strip()
+        value = edit.get("value")
+        if not _CELL.fullmatch(cell) or not sheet:
+            return {"error": f"Ô không hợp lệ: {sheet}!{cell}"}
+        if isinstance(value, str) and value.lstrip().startswith("="):
+            return {"error": "Không nhập công thức mới vào Excel; chỉ ghi giá trị."}
+        if (sheet, cell) in seen:
+            return {"error": f"Ô {sheet}!{cell} bị sửa hai lần."}
+        seen.add((sheet, cell))
+        edits.append({"sheet": sheet, "cell": cell, "value": value})
+    if not edits:
+        return {"error": "Chưa có ô nào cần sửa."}
+    payload = {"source_path": args["source_path"], "output_name": output, "edits": edits}
+    shown = "; ".join(f"{e['sheet']}!{e['cell']} = {e['value']}" for e in edits[:10])
+    more = f" (và {len(edits) - 10} ô khác)" if len(edits) > 10 else ""
+    return await _prepare_desktop(
+        session,
+        user,
+        "xlsx_edit",
+        payload,
+        f"Sửa {len(edits)} ô trong {_file_name(args['source_path'])} → file mới {output}: "
+        f"{shown}{more}",
+        "Chưa sửa gì. Liệt kê các ô và giá trị để người gửi kiểm tra, đưa nguyên văn lệnh xác "
+        "nhận; sau khi xác nhận hệ thống tạo file mới, file gốc giữ nguyên.",
+        platform,
+        platform_user_id,
+    )
+
+
+async def _transform_pdf(
+    session: AsyncSession, user: User, args: dict[str, Any], platform, platform_user_id
+) -> dict[str, Any]:
+    try:
+        output = _output_name(args.get("output_name", ""), ".pdf")
+    except ValueError as exc:
+        return {"error": str(exc)}
+    operation = args["operation"]
+    pages = [int(p) for p in args.get("pages") or []]
+    rotation = args.get("rotation")
+    if operation == "rotate" and rotation is None:
+        return {"error": "Cần biết xoay bao nhiêu độ (90, 180 hoặc 270)."}
+    if operation == "extract_pages" and not pages:
+        return {"error": "Cần biết lấy những trang nào."}
+    if operation == "merge" and len(args["input_paths"]) < 2:
+        return {"error": "Ghép PDF cần ít nhất hai file."}
+    payload = {
+        "operation": operation,
+        "input_paths": list(args["input_paths"]),
+        "output_name": output,
+        "pages": pages if operation == "extract_pages" else [],
+        "rotation": rotation if operation == "rotate" else None,
+    }
+    label = {
+        "merge": f"Ghép {len(payload['input_paths'])} file PDF",
+        "rotate": f"Xoay {rotation}° file PDF",
+        "extract_pages": f"Lấy trang {', '.join(map(str, pages[:20]))} của file PDF",
+    }[operation]
+    return await _prepare_desktop(
+        session,
+        user,
+        "pdf_transform",
+        payload,
+        f"{label} → file mới {output}",
+        "Chưa xử lý. Nêu thao tác và tên file kết quả, đưa nguyên văn lệnh xác nhận; file gốc "
+        "giữ nguyên.",
+        platform,
+        platform_user_id,
+    )
+
+
+async def _list_printers() -> dict[str, Any]:
+    try:
+        result = await desktop_client.desktop_call("/print/printers", timeout=20)
+    except desktop_client.DesktopError as exc:
+        return {"error": str(exc)}
+    printers = list(result.get("printers") or [])
+    return {"printers": printers, "count": len(printers)}
+
+
+async def _print_document(
+    session: AsyncSession, user: User, args: dict[str, Any], platform, platform_user_id
+) -> dict[str, Any]:
+    copies = int(args.get("copies") or 1)
+    try:
+        inspected = await desktop_client.desktop_call(
+            "/print/inspect", {"path": args["path"]}, timeout=30
+        )
+        printers = list(
+            (await desktop_client.desktop_call("/print/printers", timeout=20)).get("printers")
+            or []
+        )
+    except desktop_client.DesktopError as exc:
+        return {"error": str(exc)}
+    digest = str(inspected.get("sha256", ""))
+    if not re.fullmatch(r"[a-f0-9]{64}", digest):
+        return {"error": "Không kiểm tra được file cần in."}
+    printer = (args.get("printer_name") or "").strip()
+    if not printers:
+        return {"error": "Máy HR chưa kết nối máy in nào."}
+    if not printer:
+        if len(printers) > 1:
+            return {
+                "needs_printer": True,
+                "printers": printers,
+                "next_step": "Hỏi người gửi muốn in ở máy nào rồi gọi lại với printer_name.",
+            }
+        printer = printers[0]
+    if printer not in printers:
+        return {"error": f"Không có máy in '{printer}'.", "printers": printers}
+    payload = {
+        "path": args["path"],
+        "printer_name": printer,
+        "copies": copies,
+        "expected_sha256": digest,
+    }
+    return await _prepare_desktop(
+        session,
+        user,
+        "print_file",
+        payload,
+        f"In {copies} bản {inspected.get('name') or _file_name(args['path'])} tại máy in {printer}",
+        "Chưa in. Nêu tên file, máy in, số bản và đưa nguyên văn lệnh xác nhận. Nếu file bị sửa "
+        "sau bước này, lệnh in sẽ bị từ chối.",
+        platform,
+        platform_user_id,
+    )
+
+
 async def execute_action_tool(
     session: AsyncSession,
     user: User,
@@ -1355,6 +1643,14 @@ async def execute_action_tool(
         return await _announce_company_event(session, user, args, platform, platform_user_id)
     if name == LIST_COMPANY_EVENTS.name:
         return await _list_company_events(session, user, args)
+    if name == EDIT_SPREADSHEET.name:
+        return await _edit_spreadsheet(session, user, args, platform, platform_user_id)
+    if name == TRANSFORM_PDF.name:
+        return await _transform_pdf(session, user, args, platform, platform_user_id)
+    if name == LIST_PRINTERS.name:
+        return await _list_printers()
+    if name == PRINT_DOCUMENT.name:
+        return await _print_document(session, user, args, platform, platform_user_id)
     return {"error": "Không có công cụ này."}
 
 

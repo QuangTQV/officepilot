@@ -67,6 +67,7 @@ PERMISSION_DEFINITIONS = {
     "desktop.web.operate": ("Thao tác web được duyệt", "whitelist", "high"),
     "contract.create": ("Tạo hợp đồng", "all", "high"),
     "contract.print": ("In hợp đồng", "none", "high"),
+    "documents.print": ("In tài liệu trên máy HR", "none", "high"),
     "system.monitor": ("Theo dõi vận hành", "none", "medium"),
     "system.backup.manage": ("Quản lý sao lưu", "none", "high"),
     "audit.read": ("Đọc nhật ký audit", "none", "high"),
@@ -132,6 +133,7 @@ ROLE_PERMISSION_DEFAULTS: dict[str, tuple[tuple[str, str], ...]] = {
         ("desktop.web.operate", "whitelist"),
         ("contract.create", "all"),
         ("contract.print", "none"),
+        ("documents.print", "none"),
     ),
     "deputy_director": (
         ("documents.generate", "department"),
@@ -192,6 +194,7 @@ ROLE_PERMISSION_DEFAULTS: dict[str, tuple[tuple[str, str], ...]] = {
         ("desktop.office.process", "none"),
         ("contract.create", "all"),
         ("contract.print", "none"),
+        ("documents.print", "none"),
     ),
     "employee": (
         ("documents.generate", "self"),

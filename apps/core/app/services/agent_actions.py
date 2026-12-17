@@ -21,7 +21,7 @@ import json
 import secrets
 import uuid
 from datetime import UTC, date, datetime, timedelta
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 import httpx
@@ -42,7 +42,13 @@ from apps.core.app.models.hr import (
 )
 from apps.core.app.rbac.authorize import authorize
 from apps.core.app.security.crypto import decrypt_field, encrypt_field
-from apps.core.app.services import company_events, direct_messages, hr_documents, hr_handoffs
+from apps.core.app.services import (
+    company_events,
+    desktop_client,
+    direct_messages,
+    hr_documents,
+    hr_handoffs,
+)
 from apps.core.app.services.audit import append_audit
 from apps.core.app.services.leave_submissions import describe_period
 
@@ -579,12 +585,76 @@ async def _execute_company_event(
     return f"Đã lưu \"{event.title}\" ({when}){sent}.{off}"
 
 
+DESKTOP_PERMISSIONS = {
+    "xlsx_edit": ("desktop.office.process", "desktop.files.write"),
+    "pdf_transform": ("desktop.office.process", "desktop.files.write"),
+    "print_file": ("documents.print",),
+}
+
+
+async def _desktop_allowed(session: AsyncSession, user: User, kind: str) -> None:
+    for code in DESKTOP_PERMISSIONS[kind]:
+        decision = await authorize(session, user, code, channel="agent_action")
+        if not decision.allowed:
+            raise ActionError("Bạn không còn quyền thực hiện thao tác này.")
+
+
+async def _execute_desktop(
+    session: AsyncSession, user: User, item: AgentAction, payload: dict[str, Any]
+) -> str:
+    """Run a confirmed Desktop Agent operation with exactly the stored payload."""
+    await _desktop_allowed(session, user, item.kind)
+    endpoint = {
+        "xlsx_edit": "/office/xlsx/edit",
+        "pdf_transform": "/office/pdf/transform",
+        "print_file": "/print/send",
+    }[item.kind]
+    try:
+        result = await desktop_client.desktop_call(endpoint, payload, timeout=120)
+    except desktop_client.DesktopError as exc:
+        await append_audit(
+            session,
+            actor_user_id=user.id,
+            action=f"desktop_{item.kind}_failed",
+            object_type="agent_action",
+            object_id=str(item.id),
+            metadata={"reason": str(exc)[:200]},
+            ip_or_channel=f"{item.platform}_gateway",
+        )
+        raise ActionError(f"Chưa thực hiện được: {exc}") from exc
+    await append_audit(
+        session,
+        actor_user_id=user.id,
+        action=f"desktop_{item.kind}_done",
+        object_type="agent_action",
+        object_id=str(item.id),
+        metadata={
+            key: payload.get(key)
+            for key in ("output_name", "operation", "printer_name", "copies")
+            if payload.get(key) is not None
+        },
+        ip_or_channel=f"{item.platform}_gateway",
+    )
+    if item.kind == "print_file":
+        return (
+            f"Đã gửi lệnh in {payload.get('copies', 1)} bản tới máy in "
+            f"{payload.get('printer_name')}. Hệ thống không xác nhận được giấy đã in xong; "
+            "anh/chị kiểm tra tại máy in."
+        )
+    output = result.get("path") or result.get("output_path") or payload.get("output_name")
+    name = PureWindowsPath(str(output)).name if output else payload.get("output_name")
+    return f"Đã tạo file mới {name} trong thư mục workspace trên máy HR. File gốc giữ nguyên."
+
+
 EXECUTORS = {
     "cancel_request": _execute_cancel,
     "handoff_reply": _execute_handoff_reply,
     "announcement": _execute_announcement,
     "document": _execute_document,
     "company_event": _execute_company_event,
+    "xlsx_edit": _execute_desktop,
+    "pdf_transform": _execute_desktop,
+    "print_file": _execute_desktop,
 }
 
 

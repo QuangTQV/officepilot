@@ -16,6 +16,7 @@ case "$1" in
   reminders) exec "$PY" -m apps.workers.hr_reminders ;;
   backup)    exec "$PY" -m apps.workers.backup_worker ;;
   gmail)     exec "$PY" -m apps.workers.gmail_watcher ;;
+  desktop)   exec "$PY" scripts/run_desktop_agent.py ;;
   dashboard)
     cd apps/dashboard
     exec npx vite preview --host 127.0.0.1 --port "${DASHBOARD_PORT:-5174}" --strictPort ;;
