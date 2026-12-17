@@ -17,6 +17,7 @@ from apps.telegram_gateway.job_api import (
     chat_file_error,
     confirm_by_code,
     format_job_status,
+    needs_ack,
     parse_button_data,
     post_chat_file,
     post_document_upload,
@@ -456,7 +457,14 @@ def build_discord_client(bot_name: str = "unified") -> HRDiscordClient:
             await status_msg.edit(content="Không thể tiếp nhận yêu cầu. Vui lòng thử lại sau.")
         else:
             result = response.json()
-            await status_msg.edit(content=ack_text(result))
+            if needs_ack(result):
+                await status_msg.edit(content=ack_text(result))
+            else:
+                # The worker posts its own "đang xử lý" message and turns it into the answer.
+                try:
+                    await status_msg.delete()
+                except discord.HTTPException:
+                    await status_msg.edit(content=ack_text(result))
 
     @client.event
     async def on_message(message: discord.Message) -> None:
