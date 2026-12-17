@@ -12,15 +12,31 @@ from apps.core.app.db import get_db
 from apps.core.app.models.documents import Document, DocumentConflict, WikiPage, WikiPageVersion
 from apps.core.app.models.hr import User
 from apps.core.app.security.internal import internal_token_matches
+from apps.core.app.security.pii import normalize_search_text
 from apps.core.app.services.audit import append_audit
 from apps.core.app.services.llm_runtime import create_llm_gateway
 
 router = APIRouter(prefix="/wiki", tags=["wiki"])
-PII_BLOCKLIST = (
-    re.compile(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", re.IGNORECASE),
+ALLOWED_CORPORATE_EMAIL_DOMAINS = frozenset({"a-star.group"})
+EMAIL_PATTERN = re.compile(r"\b[A-Z0-9._%+-]+@([A-Z0-9.-]+\.[A-Z]{2,})\b", re.IGNORECASE)
+NON_EMAIL_PII_PATTERNS = (
     re.compile(r"\b\d{9,12}\b"),
     re.compile(r"(?:\+?84|0)(?:\s|[-.])?\d(?:[\s.-]?\d){8,9}\b"),
 )
+PII_BLOCKLIST = (
+    re.compile(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", re.IGNORECASE),
+    *NON_EMAIL_PII_PATTERNS,
+)
+
+
+def contains_personal_pii(text: str) -> bool:
+    if any(pattern.search(text) for pattern in NON_EMAIL_PII_PATTERNS):
+        return True
+    for match in EMAIL_PATTERN.finditer(text):
+        domain = match.group(1).casefold()
+        if domain not in ALLOWED_CORPORATE_EMAIL_DOMAINS:
+            return True
+    return False
 
 
 class WikiUpsert(BaseModel):
@@ -178,7 +194,7 @@ async def upsert_wiki_page(
     user: User = Depends(get_current_user),
 ) -> dict[str, object]:
     await require_permission(session, user, "docs.upload")
-    if any(pattern.search(payload.content_md) for pattern in PII_BLOCKLIST):
+    if contains_personal_pii(payload.content_md):
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_ENTITY, "Nội dung có vẻ chứa dữ liệu cá nhân"
         )
@@ -279,8 +295,18 @@ async def search_wiki(
     if not decision.allowed:
         await session.commit()
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Bạn chưa được cấp quyền đọc Wiki")
-    terms = [value.strip() for value in payload.query.split() if len(value.strip()) > 1][:12]
-    if not terms:
+    norm_terms = [
+        token
+        for token in re.findall(r"[a-z0-9]+", normalize_search_text(payload.query))
+        if len(token) > 1
+    ][:12]
+    if not norm_terms:
+        norm_terms = [
+            normalize_search_text(value.strip())
+            for value in payload.query.split()
+            if len(value.strip()) > 1
+        ][:12]
+    if not norm_terms:
         return []
     pages = list(
         (
@@ -292,7 +318,7 @@ async def search_wiki(
             )
         ).all()
     )
-    eligible: dict[uuid.UUID, tuple[WikiPage, list[Document], int]] = {}
+    active_eligible: dict[uuid.UUID, tuple[WikiPage, list[Document], int]] = {}
     for page in pages:
         source_ids = [uuid.UUID(value) for value in page.source_document_ids]
         active_sources = (
@@ -318,35 +344,41 @@ async def search_wiki(
         ]
         if len(active_sources) != len(source_ids):
             continue
-        searchable = f"{page.title}\n{page.content_md}".casefold()
-        matched = sum(term.casefold() in searchable for term in terms)
-        if matched:
-            eligible[page.id] = (page, active_sources, matched)
-    lexical = sorted(eligible.values(), key=lambda item: item[2], reverse=True)
+        searchable = normalize_search_text(f"{page.title}\n{page.content_md}")
+        matched = sum(term in searchable for term in norm_terms)
+        active_eligible[page.id] = (page, active_sources, matched)
+    lexical = sorted(
+        (item for item in active_eligible.values() if item[2] > 0),
+        key=lambda item: item[2],
+        reverse=True,
+    )
     lexical_rank = {item[0].id: rank for rank, item in enumerate(lexical, start=1)}
     vector_rank: dict[uuid.UUID, int] = {}
     try:
         query_vector = (await create_llm_gateway().embed([payload.query], sensitivity="high"))[0]
-        vector_ids = list(
-            (
-                await session.scalars(
-                    select(WikiPage.id)
-                    .where(WikiPage.status == "active", WikiPage.embedding.is_not(None))
-                    .order_by(WikiPage.embedding.cosine_distance(query_vector))
-                    .limit(100)
-                )
-            ).all()
-        )
-        vector_rank = {
-            page_id: rank for rank, page_id in enumerate(vector_ids, start=1) if page_id in eligible
-        }
+        vector_rows = (
+            await session.execute(
+                select(WikiPage.id, WikiPage.embedding.cosine_distance(query_vector))
+                .where(WikiPage.status == "active", WikiPage.embedding.is_not(None))
+                .order_by(WikiPage.embedding.cosine_distance(query_vector))
+                .limit(30)
+            )
+        ).all()
+        vector_rank = {}
+        for rank, row in enumerate(vector_rows, start=1):
+            page_id, distance = row[0], row[1]
+            if not isinstance(page_id, uuid.UUID) or page_id not in active_eligible:
+                continue
+            if distance is None or (isinstance(distance, int | float) and float(distance) <= 0.65):
+                vector_rank[page_id] = rank
     except Exception:
         vector_rank = {}
+    candidate_ids = set(lexical_rank) | set(vector_rank)
     ranked = sorted(
-        eligible.values(),
+        (active_eligible[page_id] for page_id in candidate_ids),
         key=lambda item: (
-            (1 / (60 + lexical_rank[item[0].id]) if item[0].id in lexical_rank else 0)
-            + (1 / (60 + vector_rank[item[0].id]) if item[0].id in vector_rank else 0)
+            (1 / (60 + lexical_rank[item[0].id]) if item[0].id in lexical_rank else 0.0)
+            + (1 / (60 + vector_rank[item[0].id]) if item[0].id in vector_rank else 0.0)
         ),
         reverse=True,
     )

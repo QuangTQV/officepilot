@@ -93,17 +93,20 @@ async def queue_position(session: AsyncSession, job: Job) -> int | None:
         return None
     ahead = await session.scalar(
         select(func.count(Job.id)).where(
-            Job.status == "queued",
             or_(
-                Job.priority > job.priority,
-                (
-                    (Job.priority == job.priority)
-                    & (
-                        (Job.enqueued_at < job.enqueued_at)
-                        | ((Job.enqueued_at == job.enqueued_at) & (Job.id < job.id))
-                    )
+                Job.status == "running",
+                (Job.status == "queued")
+                & or_(
+                    Job.priority > job.priority,
+                    (
+                        (Job.priority == job.priority)
+                        & (
+                            (Job.enqueued_at < job.enqueued_at)
+                            | ((Job.enqueued_at == job.enqueued_at) & (Job.id < job.id))
+                        )
+                    ),
                 ),
-            ),
+            )
         )
     )
     return int(ahead or 0) + 1

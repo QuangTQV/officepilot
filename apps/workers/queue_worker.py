@@ -265,6 +265,98 @@ def _resolve_notifier_token(platform: str, bot: str) -> str:
     return os.getenv(token_name, "").strip()
 
 
+_FENCE_RE = re.compile(r"^```([^\n`]*)$", re.MULTILINE)
+_STRUCTURAL_MD_RE = re.compile(r"^[\|\s:\-]+$")
+
+
+def dedupe_repeated_lines(text: str) -> str:
+    """Collapse consecutive identical non-empty lines outside code blocks."""
+    out: list[str] = []
+    in_fence = False
+    last_non_empty: str | None = None
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("```"):
+            in_fence = not in_fence
+            last_non_empty = None
+            out.append(line)
+            continue
+        if in_fence or not stripped:
+            out.append(line)
+            continue
+        if _STRUCTURAL_MD_RE.fullmatch(stripped):
+            last_non_empty = None
+            out.append(line)
+            continue
+        normalized = " ".join(stripped.casefold().split())
+        if normalized == last_non_empty:
+            continue
+        last_non_empty = normalized
+        out.append(line)
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()
+
+
+def _open_code_fence(text: str) -> str | None:
+    """Return the active opening fence marker (e.g. '```python') if text leaves one unclosed."""
+    active: str | None = None
+    for match in _FENCE_RE.finditer(text):
+        if active is None:
+            lang = match.group(1).strip()
+            active = f"```{lang}" if lang else "```"
+        else:
+            active = None
+    return active
+
+
+def split_chat_message(text: str, max_chars: int, *, max_chunks: int = 8) -> list[str]:
+    cleaned = text.strip()
+    if not cleaned:
+        return [""]
+    if len(cleaned) <= max_chars:
+        return [cleaned]
+
+    chunks: list[str] = []
+    remaining = cleaned
+    while remaining:
+        if len(remaining) <= max_chars:
+            chunks.append(remaining)
+            break
+        if len(chunks) == max_chunks - 1:
+            cutoff = max(1, max_chars - 3)
+            window = remaining[:cutoff]
+            cut = window.rfind(" ")
+            piece = (window[:cut] if cut >= int(cutoff * 0.5) else window).rstrip()
+            if _open_code_fence(piece) is not None and len(piece) + 7 <= max_chars:
+                piece = f"{piece}\n```"
+            chunks.append(f"{piece}..."[:max_chars])
+            break
+
+        limit = max(20, max_chars - 4)
+        window = remaining[:limit]
+        split_at = window.rfind("\n\n")
+        if split_at < int(limit * 0.4):
+            split_at = window.rfind("\n")
+        if split_at < int(limit * 0.3):
+            split_at = window.rfind(" ")
+        if split_at < int(limit * 0.3):
+            split_at = limit
+
+        chunk = remaining[:split_at].rstrip()
+        remaining = remaining[split_at:].lstrip("\n ")
+        if not chunk:
+            chunk = remaining[:limit]
+            remaining = remaining[limit:].lstrip("\n ")
+
+        open_fence = _open_code_fence(chunk)
+        if open_fence is not None:
+            chunk = f"{chunk}\n```"
+            if remaining:
+                remaining = f"{open_fence}\n{remaining}"
+        chunks.append(chunk[:max_chars])
+
+    return chunks
+
+
 async def _notify(
     job: Job, text: str, confirm_code: str | None = None, *, feedback: bool = False
 ) -> None:
@@ -274,38 +366,67 @@ async def _notify(
         return
     async with httpx.AsyncClient(timeout=15) as client:
         if job.platform == "telegram":
-            message = {
-                "chat_id": job.chat_id,
-                "reply_to_message_id": job.message_id,
-                **_markup(job, confirm_code, feedback),
-            }
-            resp = await client.post(
-                f"https://api.telegram.org/bot{token}/sendMessage",
-                json={**message, "text": telegram_html(text[:3800]), "parse_mode": "HTML"},
-            )
-            if resp.status_code == 400:
-                # Formatting Telegram rejects must not cost the user the answer.
+            chunks = split_chat_message(text, 3600)
+            for idx, chunk in enumerate(chunks):
+                message: dict[str, Any] = {"chat_id": job.chat_id}
+                if idx == 0:
+                    message["reply_to_message_id"] = job.message_id
+                if idx == len(chunks) - 1:
+                    # Confirm and feedback buttons belong under the last part of the answer.
+                    message.update(_markup(job, confirm_code, feedback))
                 resp = await client.post(
                     f"https://api.telegram.org/bot{token}/sendMessage",
-                    json={**message, "text": text[:4000]},
+                    json={**message, "text": telegram_html(chunk), "parse_mode": "HTML"},
                 )
+                if resp.status_code == 400:
+                    # Formatting Telegram rejects must not cost the user the answer.
+                    resp = await client.post(
+                        f"https://api.telegram.org/bot{token}/sendMessage",
+                        json={**message, "text": chunk[:4000]},
+                    )
+                if not resp.is_success:
+                    logger.warning(
+                        "Notifier delivery failed platform=%s chunk=%s/%s status=%s",
+                        job.platform,
+                        idx + 1,
+                        len(chunks),
+                        resp.status_code,
+                    )
         else:
-            resp = await client.post(
-                f"https://discord.com/api/v10/channels/{job.chat_id}/messages",
-                headers={"Authorization": f"Bot {token}"},
-                json={
-                    "content": text[:1900],
-                    "message_reference": {
+            chunks = split_chat_message(text, 1900)
+            for idx, chunk in enumerate(chunks):
+                payload: dict[str, Any] = {"content": chunk}
+                if idx == 0:
+                    payload["message_reference"] = {
                         "message_id": str(job.message_id),
                         "fail_if_not_exists": False,
-                    },
-                    **_markup(job, confirm_code, feedback),
-                },
-            )
-        if not resp.is_success:
-            logger.warning(
-                "Notifier delivery failed platform=%s status=%s", job.platform, resp.status_code
-            )
+                    }
+                if idx == len(chunks) - 1:
+                    payload.update(_markup(job, confirm_code, feedback))
+                resp = await client.post(
+                    f"https://discord.com/api/v10/channels/{job.chat_id}/messages",
+                    headers={"Authorization": f"Bot {token}"},
+                    json=payload,
+                )
+                if resp.status_code == 429:
+                    try:
+                        retry_after = float(resp.json().get("retry_after", 1.0))
+                    except Exception:
+                        retry_after = 1.0
+                    await asyncio.sleep(min(max(retry_after, 0.2), 5.0))
+                    resp = await client.post(
+                        f"https://discord.com/api/v10/channels/{job.chat_id}/messages",
+                        headers={"Authorization": f"Bot {token}"},
+                        json=payload,
+                    )
+                if not resp.is_success:
+                    logger.warning(
+                        "Notifier delivery failed platform=%s chunk=%s/%s status=%s",
+                        job.platform,
+                        idx + 1,
+                        len(chunks),
+                        resp.status_code,
+                    )
 
 
 def _owns_claim(job: Job | None, claimed_at: datetime | None) -> bool:
@@ -557,7 +678,8 @@ async def _process(job_id: Any, llm: LLMGateway) -> None:
             response_text = "Yêu cầu đã được dừng."
         else:
             job.status = "failed" if failed else "succeeded"
-        job.result = {"text": response_text[:8000]}
+            response_text = dedupe_repeated_lines(response_text)
+        job.result = {"text": response_text[:16000]}
         job.error = "provider_error" if failed else None
         job.finished_at = datetime.now(UTC)
         await session.commit()

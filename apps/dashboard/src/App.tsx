@@ -77,6 +77,11 @@ type ConfiguredDataTool = { id: string; name: string; tool_name: string; descrip
 type DocumentConflictRecord = { id: string; status: string; created_at: string; differences: Record<string, unknown>; document_a: { id: string; title: string; document_no: string | null; version: string | null; status: string; applies_to: string | null }; document_b: { id: string; title: string; document_no: string | null; version: string | null; status: string; applies_to: string | null } };
 type ConflictPoint = { topic: string; claim_a: string; claim_b: string; relation: string; severity: string; evidence_a: string; evidence_b: string; citation_a: string; citation_b: string };
 type DocumentConflictDetail = { id: string; status: string; differences: Record<string, unknown>; document_a: { id: string; title: string; document_no: string | null; version: string | null; effective_from: string | null; content: string; applies_to: string | null }; document_b: { id: string; title: string; document_no: string | null; version: string | null; effective_from: string | null; content: string; applies_to: string | null } };
+type WikiPageSummary = { slug: string; title: string; updated_at: string; source_count: number };
+type WikiPageSource = { title: string; document_no: string | null; version: string | null; effective_from: string | null };
+type WikiPageDetail = { slug: string; title: string; content_md: string; updated_at: string; sources: WikiPageSource[] };
+type WikiPageVersionRecord = { version: number; content_md: string; source_document_ids: string[]; created_at: string };
+type WikiHealth = { active_pages: number; stale_pages: number };
 
 type ImportPreview = { row: string; message: string };
 type ImportMappingRecord = { id: string; name: string; mapping: Record<string, string> };
@@ -199,6 +204,11 @@ export default function App() {
   const [documentPreview, setDocumentPreview] = useState<{ title: string; content: string } | null>(null);
   const [documentConflicts, setDocumentConflicts] = useState<DocumentConflictRecord[]>([]);
   const [documentConflictDetail, setDocumentConflictDetail] = useState<DocumentConflictDetail | null>(null);
+  const [wikiPages, setWikiPages] = useState<WikiPageSummary[]>([]);
+  const [wikiHealth, setWikiHealth] = useState<WikiHealth | null>(null);
+  const [wikiSearch, setWikiSearch] = useState("");
+  const [selectedWikiPage, setSelectedWikiPage] = useState<WikiPageDetail | null>(null);
+  const [selectedWikiVersions, setSelectedWikiVersions] = useState<WikiPageVersionRecord[]>([]);
   const [verificationItems, setVerificationItems] = useState<VerificationRecord[]>([]);
   const [batchSelection, setBatchSelection] = useState<string[]>([]);
   const [batchBusy, setBatchBusy] = useState(false);
@@ -399,6 +409,16 @@ export default function App() {
   }, [api, can, tab, user]);
 
   useEffect(() => {
+    if (!user || tab !== "wiki" || !can("docs.read")) return;
+    Promise.all([
+      api<WikiPageSummary[]>("/wiki/pages"),
+      api<WikiHealth>("/wiki/health"),
+    ])
+      .then(([pages, health]) => { setWikiPages(pages); setWikiHealth(health); })
+      .catch((cause: unknown) => setError(message(cause)));
+  }, [api, can, tab, user]);
+
+  useEffect(() => {
     if (!user || tab !== "verification") return;
     api<VerificationRecord[]>("/verification-items")
       .then(setVerificationItems)
@@ -574,6 +594,20 @@ export default function App() {
       setVerificationDetail(null);
       setVerificationLeave({ employee_code: "", start_date: "", end_date: "", start_session: "full", end_session: "full", previous_start_date: "", previous_end_date: "", previous_start_session: "full", previous_end_session: "full" });
       setNotice(createLeaveRequest ? "Đã duyệt và tạo đơn nghỉ, đồng thời cập nhật số dư phép. Nhân viên sẽ nhận thông báo trong vài phút." : cancelLeaveRequest ? "Đã hủy đơn nghỉ khớp email và hoàn số dư phép." : replaceLeaveRequest ? "Đã thay thế đơn nghỉ cũ và cập nhật số dư phép." : status === "resolved" ? "Đã đánh dấu email đã được HR xác minh." : "Đã đánh dấu email không hợp lệ.");
+    } catch (cause) {
+      setError(message(cause));
+    }
+  }
+
+  async function openWikiPage(slug: string) {
+    setError("");
+    try {
+      const [detail, versions] = await Promise.all([
+        api<WikiPageDetail>(`/wiki/pages/${slug}`),
+        api<WikiPageVersionRecord[]>(`/wiki/pages/${slug}/versions`),
+      ]);
+      setSelectedWikiPage(detail);
+      setSelectedWikiVersions(versions);
     } catch (cause) {
       setError(message(cause));
     }
@@ -1800,6 +1834,7 @@ export default function App() {
       { tab: "recurring", label: "Việc định kỳ", icon: "check" as IconName, show: can("tasks.recurring.manage") },
       { tab: "attendance", label: "Đi muộn, vắng mặt", icon: "calendar" as IconName, show: can("attendance.exception.read"), badge: workCounts.attendance },
       { tab: "documents", label: "Tài liệu & dữ liệu", icon: "document" as IconName, show: can("docs.conflict.decide") || can("docs.upload") || can("structured_data.manage") },
+      { tab: "wiki", label: "Wiki HR", icon: "document" as IconName, show: can("docs.read") },
       { tab: "contracts", label: "Hợp đồng", icon: "contract" as IconName, show: can("hr.contract.read") || can("contract.create") },
     ] as NavItem[]) },
     { label: "NHÂN SỰ", items: ([
@@ -1828,7 +1863,7 @@ export default function App() {
       <div className="sidebar-foot"><span className="avatar">{user.username.slice(0, 1).toUpperCase()}</span><div className="user-meta"><strong>{user.username}</strong><small>{ROLE_LABELS[user.role ?? ""] ?? user.role ?? "Quản trị"}</small></div><button className="icon-button" title="Đăng xuất" aria-label="Đăng xuất" onClick={logout}><Icon name="logout" size={17} /></button></div>
     </aside>
     <main className="main">
-      <header className="topbar"><div><p className="eyebrow">{currentGroup}</p><h1>{tab === "overview" ? "Tổng quan" : tab === "admin" ? "Trung tâm quản trị" : tab === "employees" ? "Hồ sơ nhân viên" : tab === "access" ? "Vai trò & quyền" : tab === "documents" ? "Duyệt tài liệu" : tab === "verification" ? "Xác minh nghỉ phép" : tab === "handoffs" ? "Yêu cầu chuyển HR" : tab === "attendance" ? "Đi muộn, về sớm, vắng mặt" : tab === "recurring" ? "Việc định kỳ" : tab === "desktop" ? "Tài liệu máy HR" : tab === "imports" ? "Import hồ sơ" : tab === "operations" ? "Vận hành hệ thống" : tab === "llm_config" ? "AI & nhà cung cấp" : tab === "tool_config" ? "Tự động hóa & tài liệu tool" : tab === "workflow_config" ? "Quy trình nghiệp vụ" : tab === "mcp" ? "Tích hợp MCP" : tab === "contracts" ? "Hợp đồng" : tab === "vehicles" ? "Xe & Vé gửi tháng" : tab === "assets" ? "Quản lý tài sản" : "Phòng ban"}</h1></div><div className="topbar-right"><span className="local-pill"><i /> Chạy cục bộ</span><span className="today">{new Intl.DateTimeFormat("vi-VN", { dateStyle: "medium" }).format(new Date())}</span></div></header>
+      <header className="topbar"><div><p className="eyebrow">{currentGroup}</p><h1>{tab === "overview" ? "Tổng quan" : tab === "admin" ? "Trung tâm quản trị" : tab === "employees" ? "Hồ sơ nhân viên" : tab === "access" ? "Vai trò & quyền" : tab === "documents" ? "Duyệt tài liệu" : tab === "wiki" ? "Wiki chính sách HR" : tab === "verification" ? "Xác minh nghỉ phép" : tab === "handoffs" ? "Yêu cầu chuyển HR" : tab === "attendance" ? "Đi muộn, về sớm, vắng mặt" : tab === "recurring" ? "Việc định kỳ" : tab === "desktop" ? "Tài liệu máy HR" : tab === "imports" ? "Import hồ sơ" : tab === "operations" ? "Vận hành hệ thống" : tab === "llm_config" ? "AI & nhà cung cấp" : tab === "tool_config" ? "Tự động hóa & tài liệu tool" : tab === "workflow_config" ? "Quy trình nghiệp vụ" : tab === "mcp" ? "Tích hợp MCP" : tab === "contracts" ? "Hợp đồng" : tab === "vehicles" ? "Xe & Vé gửi tháng" : tab === "assets" ? "Quản lý tài sản" : "Phòng ban"}</h1></div><div className="topbar-right"><span className="local-pill"><i /> Chạy cục bộ</span><span className="today">{new Intl.DateTimeFormat("vi-VN", { dateStyle: "medium" }).format(new Date())}</span></div></header>
       {(error || notice) && <div role={error ? "alert" : "status"} className={error ? "flash error" : "flash success"}><span className="flash-icon">{error ? "!" : <Icon name="check" size={14} />}</span><span className="flash-text">{error || notice}</span><button aria-label="Đóng thông báo" onClick={() => { setError(""); setNotice(""); }}>×</button></div>}
       {tab === "overview" && <OverviewPanel api={api} username={user.username} can={can} counts={workCounts} onOpen={setTab} />}
       {tab === "admin" && <>
@@ -1952,6 +1987,43 @@ export default function App() {
           </tr>)}{!documents.length && <tr><td colSpan={5} className="empty">Không có tài liệu chờ duyệt.</td></tr>}</tbody>
         </table></div>
         </>}
+      </section>}
+      {tab === "wiki" && can("docs.read") && <section>
+        <div className="stats-row">
+          <article className="stat-card"><span>Trang Wiki hiệu lực</span><strong>{wikiHealth?.active_pages ?? wikiPages.length}</strong><small>Đang kích hoạt tìm kiếm RAG & Wiki</small></article>
+          <article className="stat-card"><span>Trang cần rà soát nguồn</span><strong>{wikiHealth?.stale_pages ?? 0}</strong><small>Kiểm tra liên kết tài liệu gốc</small></article>
+        </div>
+        <div className="panel">
+          <div className="panel-head">
+            <div><h2>Kho Wiki chính sách & Sổ tay nhân viên</h2><p className="muted">Nội dung đã lọc PII và gắn nguồn hiệu lực để AI Agent tra cứu khi nhân viên hỏi trên Discord.</p></div>
+            <button className="secondary" onClick={() => Promise.all([api<WikiPageSummary[]>("/wiki/pages"), api<WikiHealth>("/wiki/health")]).then(([pages, health]) => { setWikiPages(pages); setWikiHealth(health); }).catch((cause: unknown) => setError(message(cause)))}>Làm mới</button>
+          </div>
+          <div className="filters">
+            <input placeholder="Lọc trang Wiki theo tiêu đề hoặc slug…" value={wikiSearch} onChange={(e) => setWikiSearch(e.target.value)} />
+            <span>{wikiPages.filter((page) => !wikiSearch.trim() || page.title.toLowerCase().includes(wikiSearch.trim().toLowerCase()) || page.slug.toLowerCase().includes(wikiSearch.trim().toLowerCase())).length} trang</span>
+          </div>
+          {selectedWikiPage && <div className="history-panel">
+            <div className="panel-head">
+              <div><h3>{selectedWikiPage.title}</h3><p className="muted"><code>{selectedWikiPage.slug}</code> · Cập nhật {formatTimestamp(selectedWikiPage.updated_at)}</p></div>
+              <button className="secondary" onClick={() => { setSelectedWikiPage(null); setSelectedWikiVersions([]); }}>Đóng</button>
+            </div>
+            <p className="muted"><strong>Tài liệu nguồn hiệu lực:</strong> {selectedWikiPage.sources.map((src) => [src.title, src.document_no, src.version ? `v${src.version}` : null, src.effective_from ? `hiệu lực ${formatDate(src.effective_from)}` : null].filter(Boolean).join(" · ")).join(" | ") || "—"}</p>
+            <pre className="document-preview">{selectedWikiPage.content_md}</pre>
+            {selectedWikiVersions.length > 0 && <p className="muted">Lịch sử phiên bản: {selectedWikiVersions.map((ver) => `v${ver.version} (${formatTimestamp(ver.created_at)})`).join(", ")}</p>}
+          </div>}
+          <div className="table-wrap"><table><thead><tr><th>TIÊU ĐỀ</th><th>SLUG</th><th>NGUỒN HIỆU LỰC</th><th>CẬP NHẬT</th><th></th></tr></thead><tbody>
+            {wikiPages
+              .filter((page) => !wikiSearch.trim() || page.title.toLowerCase().includes(wikiSearch.trim().toLowerCase()) || page.slug.toLowerCase().includes(wikiSearch.trim().toLowerCase()))
+              .map((page) => <tr key={page.slug}>
+                <td><strong>{page.title}</strong></td>
+                <td><code>{page.slug}</code></td>
+                <td>{page.source_count} tài liệu</td>
+                <td>{formatTimestamp(page.updated_at)}</td>
+                <td className="actions"><button onClick={() => void openWikiPage(page.slug)}>Xem</button></td>
+              </tr>)}
+            {!wikiPages.length && <tr><td colSpan={5} className="empty">Chưa có trang Wiki nào được kích hoạt.</td></tr>}
+          </tbody></table></div>
+        </div>
       </section>}
       {tab === "contracts" && <section className="panel">
         {can("contract.create") ? <>

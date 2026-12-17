@@ -26,6 +26,7 @@ from apps.core.app.schemas.documents import (
     DocumentSearchRequest,
 )
 from apps.core.app.security.internal import internal_token_matches
+from apps.core.app.security.pii import normalize_search_text
 from apps.core.app.services.audit import append_audit
 from apps.core.app.services.document_conflict_alerts import enqueue_conflict_alerts
 from apps.core.app.services.document_conflicts import compare_documents
@@ -301,13 +302,17 @@ async def search_documents(
         .where((Document.effective_from.is_(None)) | (Document.effective_from <= date.today()))
         .where((Document.effective_to.is_(None)) | (Document.effective_to >= date.today()))
     )
-    query_words = {word.casefold() for word in payload.query.split() if len(word) > 1}
+    query_words = {
+        word
+        for word in re.findall(r"[a-z0-9]+", normalize_search_text(payload.query))
+        if len(word) > 1
+    } or {word.casefold() for word in payload.query.split() if len(word) > 1}
     query_vector = None
     try:
         query_vector = (await create_llm_gateway().embed([payload.query], sensitivity="high"))[0]
     except Exception:
         pass
-    if query_vector:
+    if query_vector is not None:
         vector_rows = (
             await session.execute(
                 base_query.where(DocumentChunk.embedding.is_not(None))
@@ -336,17 +341,21 @@ async def search_documents(
         rows = (await session.execute(base_query.limit(5000))).all()
     ranked = []
     for chunk, document in rows:
-        words = {word.casefold() for word in chunk.content.split()}
-        lexical = len(query_words & words) / max(1, len(query_words))
+        chunk_words = set(re.findall(r"[a-z0-9]+", normalize_search_text(chunk.content)))
+        lexical = len(query_words & chunk_words) / max(1, len(query_words))
         vector_score = 0.0
-        if query_vector and chunk.embedding and len(query_vector) == len(chunk.embedding):
+        if (
+            query_vector is not None
+            and chunk.embedding is not None
+            and len(query_vector) == len(chunk.embedding)
+        ):
             dot = sum(a * b for a, b in zip(query_vector, chunk.embedding, strict=False))
             norms = math.sqrt(sum(a * a for a in query_vector)) * math.sqrt(
                 sum(b * b for b in chunk.embedding)
             )
             vector_score = dot / norms if norms else 0.0
         score = 0.55 * lexical + 0.45 * max(0.0, vector_score)
-        if score > 0:
+        if lexical > 0 or vector_score >= 0.35:
             ranked.append((score, chunk, document))
     ranked.sort(key=lambda row: row[0], reverse=True)
     await append_audit(
