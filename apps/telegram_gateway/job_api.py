@@ -69,6 +69,14 @@ def chat_file_error(response: httpx.Response | None) -> str:
     return "Trợ lý chưa đọc được file này. Hỗ trợ PDF, DOCX, XLSX, CSV, TXT, MD, ảnh; tối đa 20 MB."
 
 
+def needs_ack(result: dict[str, Any]) -> bool:
+    """Whether to post a receipt: the worker's live reply already shows a job it starts now."""
+    position = result.get("queue_position")
+    if os.getenv("LIVE_REPLY_ENABLED", "true").strip().lower() in {"0", "false", "no"}:
+        return True
+    return not (isinstance(position, int) and position <= 1)
+
+
 def ack_text(result: dict[str, Any], *, via_dm: bool = False) -> str:
     """Short receipt for a queued request showing queue order; answer follows in chat."""
     position = result.get("queue_position")

@@ -18,6 +18,7 @@ from apps.telegram_gateway.job_api import (
     chat_file_error,
     confirm_by_code,
     format_job_status,
+    needs_ack,
     parse_button_data,
     post_chat_file,
     post_document_upload,
@@ -263,7 +264,8 @@ def build_bot(token: str, bot_name: str) -> tuple[Bot, Dispatcher]:
             await message.answer("Không thể tiếp nhận yêu cầu. Vui lòng thử lại sau.")
         else:
             result = response.json()
-            await message.answer(ack_text(result))
+            if needs_ack(result):
+                await message.answer(ack_text(result))
 
     @router.message()
     async def unsupported_message(message: Message) -> None:

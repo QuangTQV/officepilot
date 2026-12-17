@@ -22,7 +22,14 @@ from apps.agent_runtime.hr_tools import (
     execute_hr_tool,
     validate_tool_arguments,
 )
-from apps.agent_runtime.loop import AgentConfig, SessionStore, run_agent_turn
+from apps.agent_runtime.loop import (
+    AgentConfig,
+    SessionStore,
+    TextDeltaEvent,
+    ToolStartEvent,
+    TurnStartEvent,
+    run_agent_turn,
+)
 from apps.agent_runtime.relative_dates import withhold_leave_drafting
 from apps.agent_runtime.session_store import PersistentSessionStore, conversation_excerpt
 from apps.core.app.config import get_settings
@@ -38,6 +45,7 @@ from apps.core.app.services.llm_runtime import create_llm_gateway, load_agent_sy
 from apps.core.app.services.tool_configuration import get_vision_policy
 from apps.workers.handoff_notifier import notify_resolved_handoffs
 from apps.workers.heartbeats import heartbeat_loop
+from apps.workers.live_reply import LiveReply, live_replies_enabled
 from packages.llm_gateway import LLMGateway
 
 logger = logging.getLogger("officepilot.worker")
@@ -392,8 +400,40 @@ def split_chat_message(text: str, max_chars: int, *, max_chunks: int = 8) -> lis
     return chunks
 
 
+async def _start_live_reply(
+    client: httpx.AsyncClient, platform: str, bot: str, chat_id: Any, message_id: Any
+) -> LiveReply | None:
+    """Post the "đang xử lý" message that the answer will replace, when enabled."""
+    if not live_replies_enabled():
+        return None
+    token = _resolve_notifier_token(platform, bot)
+    if not token:
+        return None
+    live = LiveReply(
+        client, platform=platform, token=token, chat_id=chat_id, reply_to=message_id
+    )
+    await live.start()
+    return live if live.message_id is not None else None
+
+
+async def _finish_live(live: LiveReply | None, chunk: str, extra: dict[str, Any]) -> bool:
+    """Turn the placeholder into the first part of the answer; False to send it anew."""
+    if live is None or live.message_id is None:
+        return False
+    if live.platform == "telegram":
+        return await live.edit(
+            telegram_html(chunk), {**extra, "parse_mode": "HTML"}, plain_text=chunk[:4000]
+        )
+    return await live.edit(chunk, extra)
+
+
 async def _notify(
-    job: Job, text: str, confirm_code: str | None = None, *, feedback: bool = False
+    job: Job,
+    text: str,
+    confirm_code: str | None = None,
+    *,
+    feedback: bool = False,
+    live: LiveReply | None = None,
 ) -> None:
     token = _resolve_notifier_token(job.platform, job.bot)
     if not token:
@@ -403,6 +443,11 @@ async def _notify(
         if job.platform == "telegram":
             chunks = split_chat_message(text, 3600)
             for idx, chunk in enumerate(chunks):
+                last = idx == len(chunks) - 1
+                if idx == 0 and await _finish_live(
+                    live, chunk, _markup(job, confirm_code, feedback) if last else {}
+                ):
+                    continue
                 message: dict[str, Any] = {"chat_id": job.chat_id}
                 if idx == 0:
                     message["reply_to_message_id"] = job.message_id
@@ -430,6 +475,11 @@ async def _notify(
         else:
             chunks = split_chat_message(text, 1900)
             for idx, chunk in enumerate(chunks):
+                last = idx == len(chunks) - 1
+                if idx == 0 and await _finish_live(
+                    live, chunk, _markup(job, confirm_code, feedback) if last else {}
+                ):
+                    continue
                 payload: dict[str, Any] = {"content": chunk}
                 if idx == 0:
                     payload["message_reference"] = {
@@ -571,6 +621,9 @@ async def _process(job_id: Any, llm: LLMGateway) -> None:
         user_id = job.user_id
         job_platform = job.platform
         session_key = (job_platform, str(job.chat_id), str(job.user_id))
+        live_target = (job.platform, job.bot, job.chat_id, job.message_id)
+    live_client = httpx.AsyncClient(timeout=15)
+    live = await _start_live_reply(live_client, *live_target)
     response_text = ""
     failed = False
     cancelled = False
@@ -656,6 +709,16 @@ async def _process(job_id: Any, llm: LLMGateway) -> None:
                 force_local=force_local_attachments,
             )
 
+            async def _on_event(event: Any) -> None:
+                if live is None:
+                    return
+                if isinstance(event, TurnStartEvent):
+                    live.on_turn()
+                elif isinstance(event, ToolStartEvent):
+                    live.on_tool(event.name)
+                elif isinstance(event, TextDeltaEvent):
+                    live.on_text(event.delta)
+
             async def _run(extra_prompt: str = "", past: list[Any] | None = None):
                 return await run_agent_turn(
                     llm,
@@ -666,6 +729,7 @@ async def _process(job_id: Any, llm: LLMGateway) -> None:
                     history=history if past is None else past,
                     system_prompt=base_prompt + extra_prompt,
                     config=agent_config,
+                    on_event=_on_event,
                     is_cancelled=_is_cancelled,
                     job_id=str(job_uuid),
                 )
@@ -716,6 +780,9 @@ async def _process(job_id: Any, llm: LLMGateway) -> None:
             # Recovery re-queued this job after the lease lapsed; the new claim owns the result.
             await session.commit()
             logger.warning("Discarding result of job %s: claim was superseded", job_uuid)
+            if live is not None:
+                await live.close()
+            await live_client.aclose()
             return
         if cancelled or job.cancel_requested:
             job.status = "cancelled"
@@ -732,14 +799,19 @@ async def _process(job_id: Any, llm: LLMGateway) -> None:
         None if failed or cancelled else button_code_for(response_text, confirmation_codes)
     )
     try:
+        if live is not None:
+            await live.close()
         await _notify(
             delivery_job,
             response_text,
             confirm_code,
             feedback=not (failed or cancelled or reset_done),
+            live=live,
         )
     except Exception:
         logger.exception("Could not deliver result for job %s", job_uuid)
+    finally:
+        await live_client.aclose()
 
 
 async def _worker_loop(llm: LLMGateway) -> None:

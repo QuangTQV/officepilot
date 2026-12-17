@@ -145,3 +145,8 @@ Cập nhật: 2026-12-15. Memory là tóm tắt trạng thái, không thay thế
 - Lịch sử lưu: kết quả tool cũ rút gọn còn ~400 ký tự (`compact_history` trong `apps/agent_runtime/loop.py`); giữ 40 tin / 20.000 ký tự; TTL mặc định 480 phút (`AGENT_SESSION_TTL_MINUTES`).
 - Tin nối tiếp: worker thêm ghi chú "không chào lại, trả lời ngắn"; `/new`, `!new`, "bắt đầu lại" xóa ngữ cảnh (`is_reset_request`).
 - Đã thử với Qwen qua OpenRouter: nhớ đủ 5 câu (trước chỉ 3), `/new` xóa đúng; sửa lỗi bot gọi người dùng bằng tên của bot.
+
+## 2026-12-17 – Trả lời từng đoạn (live reply)
+- `apps/workers/live_reply.py`: worker gửi tin "⏳ Em đang xử lý…" khi nhận job, sửa theo bước tool (`tool_status`) và chữ đang stream (giới hạn 1,2s Telegram / 1,5s Discord), mã `/confirm` chưa kiểm tra bị che khi xem trước; `_notify(..., live=)` thay tin đó bằng câu trả lời cuối kèm nút, sửa lỗi thì gửi tin mới.
+- Gateway bỏ tin "Đã nhận yêu cầu" khi job chạy ngay (`needs_ack`), vẫn gửi khi phải xếp hàng. Tắt toàn bộ bằng `LIVE_REPLY_ENABLED=false`.
+- Đã thử với Qwen qua OpenRouter (chặn lệnh Telegram, không gửi tin thật): tin đầu sau 0,1s, bước tool hiện sau ~3s.
