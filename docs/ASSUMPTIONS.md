@@ -141,3 +141,8 @@
 - Hủy một sự kiện không thu hồi tin đã gửi; ngày nghỉ của sự kiện đó lại được tính là ngày công.
 - Lọc "nhóm" khi gửi thông báo so khớp chữ trong loại quan hệ lao động, cấp nhân sự hoặc chức vụ trên hồ sơ (ví dụ "thực tập", "part-time"); HR thấy số người nhận trước khi xác nhận. Hồ sơ thiếu các trường này sẽ không được chọn.
 - Nhắc sinh nhật chỉ hiện cho người có quyền việc định kỳ và quyền xem hồ sơ nhân viên đó; mặc định nhắc trước 3 ngày.
+
+## Sao lưu và tự khởi động lại
+- Sao lưu mặc định hằng ngày 02:00, giữ 14 bản mã hóa trên máy; Google Drive là tùy chọn. Bản trên máy không đủ khi máy hỏng: cần chép định kỳ ra nơi khác (Drive hoặc ổ ngoài) và cất khóa `BACKUP_ENCRYPTION_KEY` ở nơi an toàn ngoài máy.
+- Mỗi 7 ngày, worker tự khôi phục bản mới nhất vào một DB tạm cùng máy chủ PostgreSQL (cần quyền CREATEDB), so khớp phiên bản schema và danh sách bảng rồi xóa DB tạm. Thất bại thì tạo sự cố và báo Superadmin/CEO.
+- Trên macOS các tiến trình chạy bằng LaunchAgent của người dùng (chỉ chạy khi người dùng đó đăng nhập); máy chủ thật nên dùng dịch vụ hệ thống (Windows NSSM hoặc systemd).
