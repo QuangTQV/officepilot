@@ -17,6 +17,7 @@ from apps.telegram_gateway.job_api import (
     post_chat_file,
     post_document_upload,
     post_job_api,
+    send_feedback,
 )
 from apps.telegram_gateway.rate_limit import allow_message
 
@@ -66,7 +67,16 @@ def build_discord_client(bot_name: str) -> discord.Client:
     async def on_interaction(interaction: discord.Interaction) -> None:
         if interaction.type != discord.InteractionType.component:
             return
-        parsed = parse_button_data((interaction.data or {}).get("custom_id"))
+        custom_id = (interaction.data or {}).get("custom_id")
+        if interaction.guild is None and str(custom_id or "").startswith("fb:"):
+            if not allow_message("discord", interaction.user.id):
+                await interaction.response.send_message("Bạn thao tác quá nhanh, vui lòng chờ.")
+                return
+            await interaction.response.edit_message(view=None)
+            text = await send_feedback("discord", interaction.user.id, bot_name, custom_id)
+            await interaction.followup.send(text)
+            return
+        parsed = parse_button_data(custom_id)
         if parsed is None or interaction.guild is not None:
             return
         if not allow_message("discord", interaction.user.id):

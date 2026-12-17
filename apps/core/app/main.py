@@ -4,6 +4,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from apps.core.app.api.assistant_quality import router as assistant_quality_router
 from apps.core.app.api.auth import router as auth_router
 from apps.core.app.api.chat_files import router as chat_files_router
 from apps.core.app.api.confirmations import router as confirmations_router
@@ -59,6 +60,7 @@ app.add_middleware(
     allow_headers=["Content-Type", "X-CSRF-Token"],
 )
 
+app.include_router(assistant_quality_router, prefix="/api/v1")
 app.include_router(auth_router, prefix="/api/v1")
 app.include_router(chat_files_router, prefix="/api/v1")
 app.include_router(contracts_router, prefix="/api/v1")

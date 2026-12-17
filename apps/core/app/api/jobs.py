@@ -4,12 +4,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from apps.core.app.db import get_db
 from apps.core.app.models.hr import Employee, User
+from apps.core.app.models.jobs import Job
 from apps.core.app.rbac.authorize import authorize
 from apps.core.app.schemas.jobs import (
     GatewayJobCancelRequest,
     GatewayJobCancelResponse,
     GatewayJobCreate,
     GatewayJobCreateResponse,
+    GatewayJobFeedbackRequest,
+    GatewayJobFeedbackResponse,
     GatewayJobStatusRequest,
     GatewayJobStatusResponse,
 )
@@ -22,7 +25,10 @@ router = APIRouter(prefix="/jobs", tags=["jobs"])
 
 async def _authorized_gateway_user(
     session: AsyncSession,
-    payload: GatewayJobCreate | GatewayJobStatusRequest | GatewayJobCancelRequest,
+    payload: GatewayJobCreate
+    | GatewayJobStatusRequest
+    | GatewayJobCancelRequest
+    | GatewayJobFeedbackRequest,
     *,
     lock_user: bool = False,
 ) -> User:
@@ -163,3 +169,34 @@ async def cancel_job(
         )
     await session.commit()
     return result
+
+
+@router.post("/feedback", response_model=GatewayJobFeedbackResponse)
+async def record_feedback(
+    payload: GatewayJobFeedbackRequest,
+    internal_token: str | None = Header(default=None, alias="X-Internal-Token"),
+    session: AsyncSession = Depends(get_db),
+) -> GatewayJobFeedbackResponse:
+    """👍/👎 under an answer. Only the person who asked can rate it; the last tap counts."""
+    _require_internal_token(internal_token)
+    user = await _authorized_gateway_user(session, payload)
+    job = await session.get(Job, payload.job_id, with_for_update=True)
+    if (
+        job is None
+        or job.user_id != user.id
+        or job.platform != payload.platform
+        or job.status != "succeeded"
+    ):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Không tìm thấy câu trả lời")
+    job.result = {**(job.result or {}), "feedback": payload.rating}
+    await append_audit(
+        session,
+        actor_user_id=user.id,
+        action="answer_feedback",
+        object_type="job",
+        object_id=str(job.id),
+        metadata={"rating": payload.rating, "platform": payload.platform},
+        ip_or_channel=f"{payload.platform}_gateway",
+    )
+    await session.commit()
+    return GatewayJobFeedbackResponse(recorded=True)

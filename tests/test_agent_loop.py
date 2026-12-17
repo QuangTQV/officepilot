@@ -427,7 +427,9 @@ async def test_queue_worker_sessions_isolated_parallel_db_and_cancel(
     async def fake_audit(*_a: Any, **_kw: Any) -> None:
         return None
 
-    async def fake_notify(job: Any, text: str, confirm_code: str | None = None) -> None:
+    async def fake_notify(
+        job: Any, text: str, confirm_code: str | None = None, **_kwargs: Any
+    ) -> None:
         notified.append((job.id, text))
 
     async def fake_system_prompt() -> str:
@@ -552,7 +554,9 @@ def _patch_worker(monkeypatch: pytest.MonkeyPatch, jobs: dict, users: dict, noti
     async def fake_execute(sess: Any, _u: Any, name: str, args: dict[str, Any], **_kw: Any):
         return {"confirm_command": "/confirm NEWC2345", "days": 2}
 
-    async def fake_notify(job: Any, text: str, confirm_code: str | None = None) -> None:
+    async def fake_notify(
+        job: Any, text: str, confirm_code: str | None = None, **_kwargs: Any
+    ) -> None:
         notified.append((text, confirm_code))
 
     monkeypatch.setattr(queue_worker, "SessionLocal", lambda: _FakeSession(jobs, users))
