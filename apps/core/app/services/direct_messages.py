@@ -25,7 +25,22 @@ BOT_ENV = {
 }
 
 
+def _env_or_setting(name: str) -> str | None:
+    value = os.environ.get(name)
+    if value is None:
+        secret = getattr(get_settings(), name.casefold(), None)
+        if secret is None:
+            return None
+        value = secret.get_secret_value() if hasattr(secret, "get_secret_value") else str(secret)
+    return value
+
+
 def bot_token(platform: str, bot: Bot) -> str:
+    if platform == "discord":
+        # One Discord application may serve both roles (DISCORD_BOT_TOKEN), as the gateway allows.
+        unified = (_env_or_setting("DISCORD_BOT_TOKEN") or "").strip()
+        if unified:
+            return unified
     name = BOT_ENV[(platform, bot)]
     # Workers export the variables; Core reads them from .env through its settings.
     # A variable set to "" means "turned off" and is not overridden by .env.

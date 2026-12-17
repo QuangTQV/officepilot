@@ -21,6 +21,7 @@ class Settings(BaseSettings):
     telegram_emp_bot_token: SecretStr = SecretStr("")
     discord_exec_bot_token: SecretStr = SecretStr("")
     discord_emp_bot_token: SecretStr = SecretStr("")
+    discord_bot_token: SecretStr = SecretStr("")
     # Sending replies from the HR mailbox is off unless Superadmin turns it on.
     gmail_send_enabled: bool = False
     max_concurrent_jobs: int = Field(default=1, ge=1, le=20)

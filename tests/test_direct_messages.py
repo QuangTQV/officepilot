@@ -138,3 +138,11 @@ async def test_leave_outcome_reaches_an_employee_who_only_uses_discord(
         assert stored.notification_status == "sent"
     assert any("21/12/2026" in text and "22/12/2026" in text for text in sent)
     await engine.dispose()
+
+
+def test_unified_discord_token_serves_both_bots(monkeypatch) -> None:
+    monkeypatch.setenv("DISCORD_BOT_TOKEN", "unified")
+    monkeypatch.setenv("DISCORD_EMP_BOT_TOKEN", "")
+    monkeypatch.setenv("DISCORD_EXEC_BOT_TOKEN", "")
+    assert dm.bot_token("discord", "employee") == "unified"
+    assert dm.bot_token("discord", "executive") == "unified"
