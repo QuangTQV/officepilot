@@ -29,6 +29,7 @@ from apps.core.app.schemas.rbac import (
     RolePermissionUpdate,
     RoleResponse,
     UserCreate,
+    UserDiscordUpdate,
     UserResponse,
     UserRoleUpdate,
     UserScopeDepartmentUpdate,
@@ -38,6 +39,18 @@ from apps.core.app.services.audit import append_audit
 
 router = APIRouter(tags=["rbac"])
 hasher = PasswordHasher()
+
+
+def _serialize_user(item: User, role_code: str | None) -> UserResponse:
+    return UserResponse(
+        id=item.id,
+        dashboard_username=item.dashboard_username,
+        employee_id=item.employee_id,
+        discord_user_id=str(item.discord_user_id) if item.discord_user_id is not None else None,
+        role_id=item.role_id,
+        role_code=role_code,
+        is_active=item.is_active,
+    )
 
 
 @router.get("/roles", response_model=list[RoleResponse])
@@ -225,17 +238,7 @@ async def list_users(
         ).all()
     )
     await session.commit()
-    return [
-        UserResponse(
-            id=item.id,
-            dashboard_username=item.dashboard_username,
-            employee_id=item.employee_id,
-            role_id=item.role_id,
-            role_code=role_code,
-            is_active=item.is_active,
-        )
-        for item, role_code in rows
-    ]
+    return [_serialize_user(item, role_code) for item, role_code in rows]
 
 
 @router.post("/users", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
@@ -255,6 +258,8 @@ async def create_user(
         password_hash=hasher.hash(payload.password),
         role_id=role.id,
         employee_id=payload.employee_id,
+        discord_user_id=payload.discord_user_id,
+        is_active=True,
     )
     session.add(target)
     try:
@@ -262,7 +267,7 @@ async def create_user(
     except IntegrityError as exc:
         await session.rollback()
         raise HTTPException(
-            status.HTTP_409_CONFLICT, "Tên đăng nhập hoặc nhân viên đã được gán"
+            status.HTTP_409_CONFLICT, "Tên đăng nhập, nhân viên hoặc Discord ID đã được gán"
         ) from exc
     await append_audit(
         session,
@@ -273,18 +278,53 @@ async def create_user(
         metadata={
             "role": role.code,
             "employee_id": str(target.employee_id) if target.employee_id else None,
+            "discord_user_id": (
+                str(target.discord_user_id) if target.discord_user_id is not None else None
+            ),
         },
         ip_or_channel="dashboard",
     )
     await session.commit()
-    return UserResponse(
-        id=target.id,
-        dashboard_username=target.dashboard_username,
-        employee_id=target.employee_id,
-        role_id=target.role_id,
-        role_code=role.code,
-        is_active=target.is_active,
+    return _serialize_user(target, role.code)
+
+
+@router.put("/users/{user_id}/discord", response_model=UserResponse)
+async def set_user_discord(
+    user_id: UUID,
+    payload: UserDiscordUpdate,
+    session: AsyncSession = Depends(get_db),
+    actor: User = Depends(get_current_user),
+) -> UserResponse:
+    await require_permission(session, actor, "rbac.manage")
+    target = await session.get(User, user_id)
+    if target is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Không tìm thấy người dùng")
+    role = await session.get(Role, target.role_id) if target.role_id else None
+    previous = str(target.discord_user_id) if target.discord_user_id is not None else None
+    target.discord_user_id = payload.discord_user_id
+    try:
+        await session.flush()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "Discord ID đã được gán cho tài khoản khác"
+        ) from exc
+    await append_audit(
+        session,
+        actor_user_id=actor.id,
+        action="user_discord_updated",
+        object_type="user",
+        object_id=str(target.id),
+        metadata={
+            "before": previous,
+            "after": (
+                str(target.discord_user_id) if target.discord_user_id is not None else None
+            ),
+        },
+        ip_or_channel="dashboard",
     )
+    await session.commit()
+    return _serialize_user(target, role.code if role else None)
 
 
 @router.put("/users/{user_id}/role", response_model=UserResponse)
@@ -321,14 +361,7 @@ async def assign_user_role(
         ip_or_channel="dashboard",
     )
     await session.commit()
-    return UserResponse(
-        id=target.id,
-        dashboard_username=target.dashboard_username,
-        employee_id=target.employee_id,
-        role_id=target.role_id,
-        role_code=role.code,
-        is_active=target.is_active,
-    )
+    return _serialize_user(target, role.code)
 
 
 @router.put("/users/{user_id}/active", response_model=UserResponse)
@@ -369,14 +402,7 @@ async def set_user_active(
         ip_or_channel="dashboard",
     )
     await session.commit()
-    return UserResponse(
-        id=target.id,
-        dashboard_username=target.dashboard_username,
-        employee_id=target.employee_id,
-        role_id=target.role_id,
-        role_code=role.code if role else None,
-        is_active=target.is_active,
-    )
+    return _serialize_user(target, role.code if role else None)
 
 
 @router.get("/users/{user_id}/scope-departments", response_model=list[UUID])

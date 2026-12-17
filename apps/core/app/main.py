@@ -4,16 +4,20 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from apps.core.app.api.assets import router as assets_router
 from apps.core.app.api.auth import router as auth_router
 from apps.core.app.api.chat_files import router as chat_files_router
 from apps.core.app.api.confirmations import router as confirmations_router
 from apps.core.app.api.contracts import router as contracts_router
 from apps.core.app.api.departments import router as departments_router
 from apps.core.app.api.desktop import router as desktop_router
+from apps.core.app.api.discord_fast import router as discord_fast_router
 from apps.core.app.api.documents import router as documents_router
+from apps.core.app.api.documents_gen import router as documents_gen_router
 from apps.core.app.api.email_replies import router as email_replies_router
 from apps.core.app.api.employees import router as employees_router
 from apps.core.app.api.hr_handoffs import router as hr_handoffs_router
+from apps.core.app.api.hr_records import router as hr_records_router
 from apps.core.app.api.imports import router as imports_router
 from apps.core.app.api.jobs import router as jobs_router
 from apps.core.app.api.leave_submissions import router as leave_submissions_router
@@ -59,14 +63,18 @@ app.add_middleware(
     allow_headers=["Content-Type", "X-CSRF-Token"],
 )
 
+app.include_router(assets_router, prefix="/api/v1")
 app.include_router(auth_router, prefix="/api/v1")
 app.include_router(chat_files_router, prefix="/api/v1")
 app.include_router(contracts_router, prefix="/api/v1")
 app.include_router(departments_router, prefix="/api/v1")
 app.include_router(desktop_router, prefix="/api/v1")
+app.include_router(discord_fast_router, prefix="/api/v1")
 app.include_router(documents_router, prefix="/api/v1")
+app.include_router(documents_gen_router, prefix="/api/v1")
 app.include_router(employees_router, prefix="/api/v1")
 app.include_router(hr_handoffs_router, prefix="/api/v1")
+app.include_router(hr_records_router, prefix="/api/v1")
 app.include_router(imports_router, prefix="/api/v1")
 app.include_router(llm_config_router, prefix="/api/v1")
 app.include_router(jobs_router, prefix="/api/v1")

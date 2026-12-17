@@ -32,6 +32,11 @@ from apps.core.app.models.operations import MCPServer, MCPTool
 from apps.core.app.models.tool_config import BrowserDomainGuide, ToolReferenceDocument
 from apps.core.app.rbac.authorize import ResourceContext, authorize
 from apps.core.app.security.crypto import decrypt_field
+from apps.core.app.security.pii import (
+    normalize_search_text,
+    reveal_field,
+    reveal_json_dict,
+)
 from apps.core.app.services.audit import append_audit
 from apps.core.app.services.hr_handoffs import HandoffError, prepare_handoff
 from apps.core.app.services.leave_submissions import (
@@ -62,7 +67,9 @@ SELF_EMPLOYEE_CODE = {"type": "string", "maxLength": 40, "description": SELF_COD
 
 GET_LEAVE_BALANCE = ToolSpec(
     name="get_leave_balance",
-    description="Xem số dư phép năm của nhân viên trong phạm vi được cấp.",
+    description=(
+        "Xem số dư phép năm của nhân viên (bỏ trống employee_code để xem của chính người hỏi)."
+    ),
     input_schema={
         "type": "object",
         "properties": {
@@ -81,7 +88,10 @@ GET_LEAVE_BALANCE = ToolSpec(
 
 GET_EMPLOYEE_PROFILE = ToolSpec(
     name="get_employee_profile",
-    description="Xem thông tin hồ sơ cơ bản theo mã nhân viên, sau khi kiểm tra quyền.",
+    description=(
+        "Xem đầy đủ hồ sơ nhân viên trong phạm vi quyền "
+        "(bỏ trống employee_code để xem hồ sơ của chính người hỏi)."
+    ),
     input_schema={
         "type": "object",
         "properties": {"employee_code": SELF_EMPLOYEE_CODE},
@@ -91,7 +101,10 @@ GET_EMPLOYEE_PROFILE = ToolSpec(
 
 GET_CONTRACT_INFO = ToolSpec(
     name="get_contract_info",
-    description="Liệt kê thông tin hợp đồng của nhân viên theo mã, không trả đường dẫn tệp.",
+    description=(
+        "Liệt kê thông tin hợp đồng của nhân viên "
+        "(bỏ trống employee_code để xem của chính người hỏi), không trả đường dẫn tệp."
+    ),
     input_schema={
         "type": "object",
         "properties": {"employee_code": SELF_EMPLOYEE_CODE},
@@ -99,10 +112,12 @@ GET_CONTRACT_INFO = ToolSpec(
     },
 )
 
-
 GET_SALARY_INFO = ToolSpec(
     name="get_salary_info",
-    description="Tra cứu lương/phụ cấp khi người gửi có quyền hr.salary.read; dữ liệu nhạy cảm.",
+    description=(
+        "Xem lương, phụ cấp và tài khoản ngân hàng của nhân viên "
+        "(bỏ trống employee_code để xem của chính người hỏi)."
+    ),
     input_schema={
         "type": "object",
         "properties": {"employee_code": SELF_EMPLOYEE_CODE},
@@ -113,7 +128,10 @@ GET_SALARY_INFO = ToolSpec(
 
 LIST_LEAVE_REQUESTS = ToolSpec(
     name="list_leave_requests",
-    description="Liệt kê các kỳ nghỉ đã được HR ghi nhận; không phê duyệt hoặc tạo đơn nghỉ.",
+    description=(
+        "Liệt kê các kỳ nghỉ đã được HR ghi nhận "
+        "(bỏ trống employee_code để xem của chính người hỏi); không phê duyệt hoặc tạo đơn nghỉ."
+    ),
     input_schema={
         "type": "object",
         "properties": {
@@ -475,9 +493,9 @@ TOOLS = [
     SEARCH_EMPLOYEES,
     GET_EMPLOYEE_PROFILE,
     GET_CONTRACT_INFO,
+    GET_SALARY_INFO,
     GET_LEAVE_BALANCE,
     LIST_LEAVE_REQUESTS,
-    GET_SALARY_INFO,
     SUBMIT_LEAVE_REQUEST,
     REQUEST_HR_HANDOFF,
 ]
@@ -487,9 +505,9 @@ TOOL_PERMISSIONS = {
     "search_employees": "hr.profile.read",
     "get_employee_profile": "hr.profile.read",
     "get_contract_info": "hr.contract.read",
+    "get_salary_info": "hr.salary.read",
     "get_leave_balance": "hr.leave.read",
     "list_leave_requests": "hr.leave.read",
-    "get_salary_info": "hr.salary.read",
     "search_knowledge": "docs.read",
     "search_wiki": "docs.read",
     "fs_search": "desktop.files.read",
@@ -503,6 +521,13 @@ TOOL_PERMISSIONS = {
     "request_hr_handoff": "hr.handoff.request",
 }
 REFERENCE_TOOL_NAMES = {name for name in TOOL_PERMISSIONS if name != "search_tool_references"}
+
+
+def _employee_display_name(employee: Employee) -> str:
+    key = get_settings().field_encryption_key.get_secret_value()
+    if employee.full_name_enc and key:
+        return reveal_field(employee.full_name_enc, employee.full_name, key) or employee.full_name
+    return employee.full_name
 
 
 def _gateway_identity(user: User) -> dict[str, Any] | None:
@@ -1025,7 +1050,6 @@ async def execute_hr_tool(
             ip_or_channel="agent_tool",
         )
         return {"untrusted_references": excerpts}
-
     if name == "web_search":
         query = args["query"].strip()
         if re.search(
@@ -1136,22 +1160,18 @@ async def execute_hr_tool(
         query = args["query"].strip()
         if not query:
             return {"error": "Nhập tên hoặc mã nhân viên."}
+        needle = normalize_search_text(query)
         candidates = list(
-            (
-                await session.scalars(
-                    select(Employee)
-                    .where(
-                        Employee.status == "active",
-                        (Employee.full_name.ilike(f"%{query}%"))
-                        | (Employee.employee_code.ilike(f"%{query}%")),
-                    )
-                    .order_by(Employee.full_name)
-                    .limit(50)
-                )
-            ).all()
+            (await session.scalars(select(Employee).where(Employee.status == "active"))).all()
         )
         visible = []
         for employee in candidates:
+            full_name = _employee_display_name(employee)
+            if (
+                needle not in normalize_search_text(full_name)
+                and needle not in normalize_search_text(employee.employee_code)
+            ):
+                continue
             if await _allowed_employee(session, user, employee, "hr.profile.read"):
                 department = (
                     await session.scalar(
@@ -1163,15 +1183,14 @@ async def execute_hr_tool(
                 visible.append(
                     {
                         "employee_code": employee.employee_code,
-                        "full_name": employee.full_name,
+                        "full_name": full_name,
                         "department": department,
                         "position": employee.position,
                         "status": employee.status,
                     }
                 )
-                if len(visible) >= args.get("limit", 5):
-                    break
-        return {"employees": visible}
+        visible.sort(key=lambda item: normalize_search_text(str(item["full_name"])))
+        return {"employees": visible[: args.get("limit", 5)]}
 
     if name in {"get_employee_profile", "get_contract_info"}:
         employee = await _lookup_employee(session, user, args)
@@ -1186,20 +1205,36 @@ async def execute_hr_tool(
                 if employee.department_id
                 else None
             )
-            manager_name = (
-                await session.scalar(
-                    select(Employee.full_name).where(Employee.id == employee.manager_id)
-                )
-                if employee.manager_id
-                else None
+            manager = (
+                await session.get(Employee, employee.manager_id) if employee.manager_id else None
             )
+            manager_name = _employee_display_name(manager) if manager is not None else None
+            key = get_settings().field_encryption_key.get_secret_value()
             return {
                 "employee_code": employee.employee_code,
-                "full_name": employee.full_name,
+                "full_name": _employee_display_name(employee),
+                "dob": employee.dob.isoformat() if employee.dob else None,
+                "gender": employee.gender,
                 "department": department,
                 "position": employee.position,
                 "manager": manager_name,
                 "hire_date": employee.hire_date.isoformat() if employee.hire_date else None,
+                "work_email": employee.work_email,
+                "personal_email": reveal_field(
+                    employee.personal_email_enc, employee.personal_email, key
+                ),
+                "phone": reveal_field(employee.phone_enc, employee.phone, key),
+                "national_id": reveal_field(employee.national_id_enc, None, key),
+                "address": reveal_field(employee.address_enc, employee.address, key),
+                "permanent_address": reveal_field(employee.permanent_address_enc, None, key),
+                "temporary_address": reveal_field(employee.temporary_address_enc, None, key),
+                "emergency_contact_name": reveal_field(
+                    employee.emergency_contact_name_enc, None, key
+                ),
+                "emergency_contact_relation": employee.emergency_contact_relation,
+                "emergency_contact_phone": reveal_field(
+                    employee.emergency_contact_phone_enc, None, key
+                ),
                 "status": employee.status,
             }
         contracts = list(
@@ -1213,7 +1248,7 @@ async def execute_hr_tool(
             ).all()
         )
         return {
-            "employee": employee.full_name,
+            "employee": _employee_display_name(employee),
             "contracts": [
                 {
                     "contract_no": item.contract_no,
@@ -1233,21 +1268,33 @@ async def execute_hr_tool(
             session, user, employee, "hr.salary.read"
         ):
             return {"error": "Không tìm thấy nhân viên trong phạm vi được phép."}
-        row = await session.scalar(
-            select(EmployeeCompensation)
-            .where(EmployeeCompensation.employee_id == employee.id)
-            .order_by(EmployeeCompensation.effective_from.desc())
-            .limit(1)
+        comp_rows = list(
+            (
+                await session.scalars(
+                    select(EmployeeCompensation)
+                    .where(EmployeeCompensation.employee_id == employee.id)
+                    .order_by(
+                        EmployeeCompensation.is_current.desc(),
+                        EmployeeCompensation.effective_from.desc(),
+                    )
+                    .limit(5)
+                )
+            ).all()
         )
-        if row is None:
-            return {"employee": employee.full_name, "message": "Chưa có dữ liệu lương."}
+        if not comp_rows:
+            return {
+                "employee_code": employee.employee_code,
+                "employee": _employee_display_name(employee),
+                "message": "Chưa có dữ liệu lương.",
+            }
         key = get_settings().field_encryption_key.get_secret_value()
-        base_salary = Decimal(decrypt_field(row.base_salary_enc, key))
+        latest = comp_rows[0]
+        base_salary = Decimal(decrypt_field(latest.base_salary_enc, key))
         allowances = (
             {}
-            if row.allowances_enc == "{}"
+            if latest.allowances_enc == "{}"
             else json.loads(
-                decrypt_field(row.allowances_enc, key), parse_float=Decimal, parse_int=Decimal
+                decrypt_field(latest.allowances_enc, key), parse_float=Decimal, parse_int=Decimal
             )
         )
         await append_audit(
@@ -1255,19 +1302,42 @@ async def execute_hr_tool(
             actor_user_id=user.id,
             action="salary_read_via_agent",
             object_type="employee_compensation",
-            object_id=str(row.id),
+            object_id=str(latest.id),
             metadata={
                 "employee_id": str(employee.id),
-                "effective_from": row.effective_from.isoformat(),
+                "effective_from": latest.effective_from.isoformat(),
             },
             ip_or_channel="agent_tool",
         )
         return {
-            "employee": employee.full_name,
-            "effective_from": row.effective_from.isoformat(),
-            "currency": row.currency,
+            "employee_code": employee.employee_code,
+            "employee": _employee_display_name(employee),
+            "effective_from": latest.effective_from.isoformat(),
+            "currency": latest.currency,
             "base_salary": str(base_salary),
-            "allowances": {str(name): str(value) for name, value in allowances.items()},
+            "allowances": {str(k): str(v) for k, v in allowances.items()},
+            "salary_basis": latest.salary_basis,
+            "bank_account": reveal_field(
+                latest.bank_account_enc, latest.bank_account_masked, key
+            ),
+            "bank_name": latest.bank_name,
+            "bhxh_book_status": latest.bhxh_book_status,
+            "compensations": [
+                {
+                    "effective_from": item.effective_from.isoformat(),
+                    "base_salary": reveal_field(item.base_salary_enc, None, key),
+                    "allowances": reveal_json_dict(item.allowances_enc, key),
+                    "currency": item.currency,
+                    "salary_basis": item.salary_basis,
+                    "bank_account": reveal_field(
+                        item.bank_account_enc, item.bank_account_masked, key
+                    ),
+                    "bank_name": item.bank_name,
+                    "bhxh_book_status": item.bhxh_book_status,
+                    "is_current": item.is_current,
+                }
+                for item in comp_rows
+            ],
         }
 
     if name == "list_leave_requests":
@@ -1287,7 +1357,7 @@ async def execute_hr_tool(
             ).all()
         )
         return {
-            "employee": employee.full_name,
+            "employee": _employee_display_name(employee),
             "requests": [
                 {
                     "start_date": item.start_date.isoformat(),
@@ -1314,7 +1384,7 @@ async def execute_hr_tool(
         )
         if balance is None:
             return {
-                "employee": employee.full_name,
+                "employee": _employee_display_name(employee),
                 "year": year,
                 "message": "Chưa có dữ liệu phép.",
             }
@@ -1341,7 +1411,7 @@ async def execute_hr_tool(
             )
         ).all()
         return {
-            "employee": employee.full_name,
+            "employee": _employee_display_name(employee),
             "year": balance.year,
             "entitled_days": balance.entitled_days,
             "used_days": balance.used_days,

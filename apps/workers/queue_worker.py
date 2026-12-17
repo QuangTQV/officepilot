@@ -208,14 +208,22 @@ def _buttons(platform: str, code: str) -> dict[str, Any]:
     }
 
 
-async def _notify(job: Job, text: str, confirm_code: str | None = None) -> None:
+def _resolve_notifier_token(platform: str, bot: str) -> str:
+    if platform == "discord":
+        unified = os.getenv("DISCORD_BOT_TOKEN", "").strip()
+        if unified:
+            return unified
     token_name = {
         ("telegram", "employee"): "TELEGRAM_EMP_BOT_TOKEN",
         ("telegram", "executive"): "TELEGRAM_EXEC_BOT_TOKEN",
         ("discord", "employee"): "DISCORD_EMP_BOT_TOKEN",
         ("discord", "executive"): "DISCORD_EXEC_BOT_TOKEN",
-    }[(job.platform, job.bot)]
-    token = os.getenv(token_name, "")
+    }[(platform, bot)]
+    return os.getenv(token_name, "").strip()
+
+
+async def _notify(job: Job, text: str, confirm_code: str | None = None) -> None:
+    token = _resolve_notifier_token(job.platform, job.bot)
     if not token:
         logger.error("No notifier token configured for platform=%s bot=%s", job.platform, job.bot)
         return
@@ -226,25 +234,32 @@ async def _notify(job: Job, text: str, confirm_code: str | None = None) -> None:
                 "reply_to_message_id": job.message_id,
                 **(_buttons("telegram", confirm_code) if confirm_code else {}),
             }
-            response = await client.post(
+            resp = await client.post(
                 f"https://api.telegram.org/bot{token}/sendMessage",
                 json={**message, "text": telegram_html(text[:3800]), "parse_mode": "HTML"},
             )
-            if response.status_code == 400:
+            if resp.status_code == 400:
                 # Formatting Telegram rejects must not cost the user the answer.
-                await client.post(
+                resp = await client.post(
                     f"https://api.telegram.org/bot{token}/sendMessage",
                     json={**message, "text": text[:4000]},
                 )
         else:
-            await client.post(
+            resp = await client.post(
                 f"https://discord.com/api/v10/channels/{job.chat_id}/messages",
                 headers={"Authorization": f"Bot {token}"},
                 json={
                     "content": text[:1900],
-                    "message_reference": {"message_id": str(job.message_id)},
+                    "message_reference": {
+                        "message_id": str(job.message_id),
+                        "fail_if_not_exists": False,
+                    },
                     **(_buttons("discord", confirm_code) if confirm_code else {}),
                 },
+            )
+        if not resp.is_success:
+            logger.warning(
+                "Notifier delivery failed platform=%s status=%s", job.platform, resp.status_code
             )
 
 

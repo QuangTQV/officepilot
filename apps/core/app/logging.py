@@ -3,7 +3,12 @@ import os
 import re
 from typing import Any
 
-SENSITIVE_KEYS = re.compile(r"(salary|national.?id|password|token|secret|cookie|email_body)", re.I)
+SENSITIVE_KEYS = re.compile(
+    r"(salary|national.?id|cccd|password|token|secret|cookie|email_body|"
+    r"full_name|intern_name|license_plate|phone|personal_email|bank_account|"
+    r"address|emergency_contact)",
+    re.I,
+)
 
 
 def redact(value: Any, key: str = "") -> Any:

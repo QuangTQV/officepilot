@@ -25,6 +25,7 @@ from apps.core.app.models.hr import (
 from apps.core.app.models.operations import ContractGenerationDraft, ContractTemplate, PrintJob
 from apps.core.app.rbac.authorize import ResourceContext, authorize
 from apps.core.app.security.crypto import decrypt_field, encrypt_field
+from apps.core.app.security.pii import reveal_field
 from apps.core.app.services.audit import append_audit
 
 router = APIRouter(tags=["contracts"])
@@ -390,11 +391,16 @@ async def prepare_contract(
             )
             or ""
         )
+    key = get_settings().field_encryption_key.get_secret_value()
+    employee_name = (
+        reveal_field(employee.full_name_enc, employee.full_name, key) or employee.full_name
+    )
+    employee_address = reveal_field(employee.address_enc, employee.address, key) or ""
     values = {
-        "full_name": employee.full_name,
+        "full_name": employee_name,
         "employee_code": employee.employee_code,
         "dob": employee.dob.isoformat() if employee.dob else "",
-        "address": employee.address or "",
+        "address": employee_address,
         "position": employee.position or "",
         "department": department_name,
         "start_date": payload.start_date.strftime("%d/%m/%Y"),
@@ -522,7 +528,7 @@ async def prepare_contract(
     return {
         "draft_id": str(draft.id),
         "confirmation_hash": draft.payload_hash,
-        "employee": employee.full_name,
+        "employee": employee_name,
         "contract_no": contract_no,
         "contract_type": template.contract_type,
         "start_date": payload.start_date,
@@ -643,15 +649,19 @@ async def list_contracts(
         (await session.execute(query.order_by(EmployeeContract.start_date.desc()).limit(500))).all()
     )
     visible = []
+    key = get_settings().field_encryption_key.get_secret_value()
     for contract, employee in rows:
         context = ResourceContext(employee_id=employee.id, department_id=employee.department_id)
         decision = await authorize(session, user, "hr.contract.read", context, channel="contracts")
         if decision.allowed:
+            employee_name = (
+                reveal_field(employee.full_name_enc, employee.full_name, key) or employee.full_name
+            )
             visible.append(
                 {
                     "id": str(contract.id),
                     "employee_id": str(employee.id),
-                    "employee_name": employee.full_name,
+                    "employee_name": employee_name,
                     "contract_no": contract.contract_no,
                     "contract_type": contract.contract_type,
                     "start_date": contract.start_date,

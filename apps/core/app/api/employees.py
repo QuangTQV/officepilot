@@ -7,7 +7,7 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import func, or_, select
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -15,6 +15,7 @@ from apps.core.app.api.dependencies import get_current_user, require_permission
 from apps.core.app.config import get_settings
 from apps.core.app.db import get_db
 from apps.core.app.models.hr import (
+    Company,
     Department,
     Employee,
     EmployeeCompensation,
@@ -42,7 +43,23 @@ from apps.core.app.schemas.employees import (
 )
 from apps.core.app.schemas.telegram import TelegramLinkCodeResponse
 from apps.core.app.security.crypto import EncryptionError, decrypt_field, encrypt_field
+from apps.core.app.security.pii import (
+    normalize_search_text,
+    protect_email,
+    protect_full_name,
+    protect_phone,
+    reveal_field,
+)
 from apps.core.app.services.audit import append_audit
+
+REDACTED_HISTORY_FIELDS = {
+    "national_id",
+    "address",
+    "permanent_address",
+    "temporary_address",
+    "emergency_contact_name",
+    "emergency_contact_phone",
+}
 
 router = APIRouter(prefix="/employees", tags=["employees"])
 TELEGRAM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -206,54 +223,45 @@ async def list_employees(
             status.HTTP_422_UNPROCESSABLE_ENTITY, "Trạng thái nhân viên không hợp lệ"
         )
     query = select(Employee)
-    count_query = select(func.count(Employee.id))
     if scope == "self":
         if user.employee_id is None:
             return EmployeeListResponse(items=[], total=0, page=page, page_size=page_size)
         query = query.where(Employee.id == user.employee_id)
-        count_query = count_query.where(Employee.id == user.employee_id)
     elif scope == "department":
         allowed_departments = select(UserScopeDepartment.department_id).where(
             UserScopeDepartment.user_id == user.id
         )
         query = query.where(Employee.department_id.in_(allowed_departments))
-        count_query = count_query.where(Employee.department_id.in_(allowed_departments))
     if department_id is not None:
         query = query.where(Employee.department_id == department_id)
-        count_query = count_query.where(Employee.department_id == department_id)
     if employee_status:
         query = query.where(Employee.status == employee_status)
-        count_query = count_query.where(Employee.status == employee_status)
-    if q:
-        pattern = f"%{q.strip()}%"
-        condition = or_(
-            Employee.full_name.ilike(pattern),
-            Employee.employee_code.ilike(pattern),
-            Employee.work_email.ilike(pattern),
-        )
-        query = query.where(condition)
-        count_query = count_query.where(condition)
-    total = int(await session.scalar(count_query) or 0)
-    employees = list(
-        (
-            await session.scalars(
-                query.order_by(Employee.full_name, Employee.employee_code)
-                .offset((page - 1) * page_size)
-                .limit(page_size)
-            )
-        ).all()
-    )
+    all_rows = list((await session.scalars(query)).all())
+    serialized = [_serialize_employee(employee) for employee in all_rows]
+    if q and q.strip():
+        needle = normalize_search_text(q)
+        serialized = [
+            item
+            for item in serialized
+            if needle in normalize_search_text(item.full_name)
+            or needle in normalize_search_text(item.employee_code)
+            or (item.work_email is not None and needle in item.work_email.casefold())
+        ]
+    serialized.sort(key=lambda item: (normalize_search_text(item.full_name), item.employee_code))
+    total = len(serialized)
+    start = (page - 1) * page_size
+    page_items = serialized[start : start + page_size]
     await append_audit(
         session,
         actor_user_id=user.id,
         action="employee_list_read",
         object_type="employee_collection",
-        metadata={"count": len(employees), "scope": scope, "page": page},
+        metadata={"count": len(page_items), "scope": scope, "page": page},
         ip_or_channel="dashboard",
     )
     await session.commit()
     return EmployeeListResponse(
-        items=[_serialize_employee(employee) for employee in employees],
+        items=page_items,
         total=total,
         page=page,
         page_size=page_size,
@@ -507,37 +515,73 @@ async def create_employee(
 ) -> EmployeeResponse:
     await require_permission(session, user, "hr.employee.write")
     await _validate_references(
-        session, department_id=payload.department_id, manager_id=payload.manager_id
+        session,
+        company_id=payload.company_id,
+        department_id=payload.department_id,
+        manager_id=payload.manager_id,
     )
     employee_code = payload.employee_code.strip()
     full_name = payload.full_name.strip()
     if not employee_code or not full_name:
         raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_ENTITY, "Mã và tên nhân viên không được để trống"
+            status.HTTP_422_UNPROCESSABLE_CONTENT, "Mã và tên nhân viên không được để trống"
         )
-    encrypted_national_id = _encrypt_national_id(payload.national_id)
+    key = _require_encryption_key()
+    protected_name = protect_full_name(full_name, key)
+    normalized_personal_email = _normalize_email(payload.personal_email)
+    protected_personal_email = (
+        protect_email(normalized_personal_email, key) if normalized_personal_email else None
+    )
+    protected_phone = (
+        protect_phone(payload.phone, key) if payload.phone and payload.phone.strip() else None
+    )
     employee = Employee(
         employee_code=employee_code,
-        full_name=full_name,
+        full_name=protected_name.masked,
+        full_name_enc=protected_name.encrypted,
+        full_name_hmac=protected_name.hmac,
         dob=payload.dob,
         gender=payload.gender,
         work_email=_normalize_email(payload.work_email),
-        personal_email=_normalize_email(payload.personal_email),
-        phone=payload.phone,
+        personal_email=protected_personal_email.masked if protected_personal_email else None,
+        personal_email_enc=protected_personal_email.encrypted if protected_personal_email else None,
+        personal_email_hmac=protected_personal_email.hmac if protected_personal_email else None,
+        phone=protected_phone.masked if protected_phone else None,
+        phone_enc=protected_phone.encrypted if protected_phone else None,
+        company_id=payload.company_id,
         department_id=payload.department_id,
         position=payload.position,
         manager_id=payload.manager_id,
+        initial_type=payload.initial_type,
+        employment_tier=payload.employment_tier,
+        labor_relation_type=payload.labor_relation_type,
         hire_date=payload.hire_date,
+        current_assignment_effective_date=payload.current_assignment_effective_date,
+        confirmation_source_url=payload.confirmation_source_url,
+        form_respondent_email=_normalize_email(payload.form_respondent_email),
         termination_date=payload.termination_date,
         status=payload.status,
-        national_id_enc=encrypted_national_id,
-        address=payload.address,
+        national_id_enc=_encrypt_optional(payload.national_id, key),
+        cccd_issue_date=payload.cccd_issue_date,
+        address="[REDACTED]" if payload.address and payload.address.strip() else None,
+        address_enc=_encrypt_optional(payload.address, key),
+        permanent_address_enc=_encrypt_optional(payload.permanent_address, key),
+        temporary_address_enc=_encrypt_optional(payload.temporary_address, key),
+        emergency_contact_name_enc=_encrypt_optional(payload.emergency_contact_name, key),
+        emergency_contact_relation=payload.emergency_contact_relation,
+        emergency_contact_phone_enc=_encrypt_optional(payload.emergency_contact_phone, key),
+        hust_student_id=payload.hust_student_id,
+        yunatt_employee_id=payload.yunatt_employee_id,
+        notion_email=_normalize_email(payload.notion_email),
+        discord_username=payload.discord_username,
+        facebook_url=payload.facebook_url,
+        row_version=1,
         notes=payload.notes,
     )
     session.add(employee)
     try:
         await session.flush()
-        initial_fields = {
+        initial_fields: dict[str, object] = {
             "employee_code": employee.employee_code,
             "full_name": employee.full_name,
             "dob": employee.dob,
@@ -545,6 +589,7 @@ async def create_employee(
             "work_email": employee.work_email,
             "personal_email": employee.personal_email,
             "phone": employee.phone,
+            "company_id": employee.company_id,
             "department_id": employee.department_id,
             "position": employee.position,
             "manager_id": employee.manager_id,
@@ -552,7 +597,7 @@ async def create_employee(
             "termination_date": employee.termination_date,
             "status": employee.status,
             "national_id": employee.national_id_enc,
-            "address": employee.address,
+            "address": employee.address_enc,
             "notes": employee.notes,
         }
         for field_name, value in initial_fields.items():
@@ -563,7 +608,7 @@ async def create_employee(
                     old_value=None,
                     new_value=(
                         "[REDACTED]"
-                        if field_name == "national_id" and value
+                        if field_name in REDACTED_HISTORY_FIELDS and value
                         else _history_value(value)
                     ),
                     changed_by=user.id,
@@ -600,32 +645,132 @@ async def update_employee(
     merged_status = updates.get("status", employee.status)
     merged_termination_date = updates.get("termination_date", employee.termination_date)
     _validate_termination(merged_status, merged_termination_date)
+    company_id = updates.get("company_id", employee.company_id)
     manager_id = updates.get("manager_id", employee.manager_id)
     department_id = updates.get("department_id", employee.department_id)
     await _validate_references(
-        session, department_id=department_id, manager_id=manager_id, employee_id=employee.id
+        session,
+        company_id=company_id,
+        department_id=department_id,
+        manager_id=manager_id,
+        employee_id=employee.id,
     )
 
+    key = _require_encryption_key()
     old_status = employee.status
+    changed_any = False
     for field, value in updates.items():
-        model_field = "national_id_enc" if field == "national_id" else field
-        old_value = getattr(employee, model_field)
-        new_value = _encrypt_national_id(value) if field == "national_id" else value
-        if field in {"work_email", "personal_email"}:
-            new_value = _normalize_email(new_value)
-        setattr(employee, model_field, new_value)
+        if field == "full_name":
+            old_masked = employee.full_name
+            old_plain = reveal_field(employee.full_name_enc, employee.full_name, key)
+            cleaned = value.strip() if isinstance(value, str) else ""
+            if not cleaned:
+                raise HTTPException(
+                    status.HTTP_422_UNPROCESSABLE_CONTENT, "Tên nhân viên không được để trống"
+                )
+            protected = protect_full_name(cleaned, key)
+            employee.full_name = protected.masked
+            employee.full_name_enc = protected.encrypted
+            employee.full_name_hmac = protected.hmac
+            if old_plain != cleaned:
+                changed_any = True
+                session.add(
+                    EmployeeHistory(
+                        employee_id=employee.id,
+                        field_name="full_name",
+                        old_value=old_masked,
+                        new_value=protected.masked,
+                        changed_by=user.id,
+                    )
+                )
+            continue
+        if field == "phone":
+            old_phone_masked = employee.phone
+            old_plain = reveal_field(employee.phone_enc, employee.phone, key)
+            cleaned_phone = value.strip() if isinstance(value, str) and value.strip() else None
+            if cleaned_phone:
+                protected_phone = protect_phone(cleaned_phone, key)
+                employee.phone = protected_phone.masked
+                employee.phone_enc = protected_phone.encrypted
+            else:
+                employee.phone = None
+                employee.phone_enc = None
+            if old_plain != cleaned_phone:
+                changed_any = True
+                session.add(
+                    EmployeeHistory(
+                        employee_id=employee.id,
+                        field_name="phone",
+                        old_value=old_phone_masked,
+                        new_value=employee.phone,
+                        changed_by=user.id,
+                    )
+                )
+            continue
+        if field == "personal_email":
+            old_email_masked = employee.personal_email
+            old_plain = reveal_field(employee.personal_email_enc, employee.personal_email, key)
+            normalized = _normalize_email(value)
+            if normalized:
+                protected_email = protect_email(normalized, key)
+                employee.personal_email = protected_email.masked
+                employee.personal_email_enc = protected_email.encrypted
+                employee.personal_email_hmac = protected_email.hmac
+            else:
+                employee.personal_email = None
+                employee.personal_email_enc = None
+                employee.personal_email_hmac = None
+            if old_plain != normalized:
+                changed_any = True
+                session.add(
+                    EmployeeHistory(
+                        employee_id=employee.id,
+                        field_name="personal_email",
+                        old_value=old_email_masked,
+                        new_value=employee.personal_email,
+                        changed_by=user.id,
+                    )
+                )
+            continue
+        if field in REDACTED_HISTORY_FIELDS:
+            enc_attr = f"{field}_enc"
+            old_enc = getattr(employee, enc_attr)
+            new_enc = _encrypt_optional(value, key)
+            setattr(employee, enc_attr, new_enc)
+            if field == "address":
+                employee.address = "[REDACTED]" if new_enc else None
+            if old_enc != new_enc:
+                changed_any = True
+                session.add(
+                    EmployeeHistory(
+                        employee_id=employee.id,
+                        field_name=field,
+                        old_value="[REDACTED]" if old_enc else None,
+                        new_value="[REDACTED]" if new_enc else None,
+                        changed_by=user.id,
+                    )
+                )
+            continue
+        old_value = getattr(employee, field)
+        new_value = (
+            _normalize_email(value)
+            if field in {"work_email", "form_respondent_email", "notion_email"}
+            else value
+        )
+        setattr(employee, field, new_value)
         if old_value != new_value:
-            history_old = "[REDACTED]" if field == "national_id" else _history_value(old_value)
-            history_new = "[REDACTED]" if field == "national_id" else _history_value(new_value)
+            changed_any = True
             session.add(
                 EmployeeHistory(
                     employee_id=employee.id,
                     field_name=field,
-                    old_value=history_old,
-                    new_value=history_new,
+                    old_value=_history_value(old_value),
+                    new_value=_history_value(new_value),
                     changed_by=user.id,
                 )
             )
+    if changed_any:
+        employee.row_version = (employee.row_version or 1) + 1
     try:
         await session.flush()
         await append_audit(
@@ -650,42 +795,19 @@ async def update_employee(
     return _serialize_employee(employee)
 
 
-def _serialize_employee(employee: Employee) -> EmployeeResponse:
-    national_id = None
-    if employee.national_id_enc:
-        key = get_settings().field_encryption_key.get_secret_value()
-        try:
-            national_id = decrypt_field(employee.national_id_enc, key)
-        except EncryptionError as exc:
-            raise HTTPException(
-                status.HTTP_503_SERVICE_UNAVAILABLE,
-                "Không thể giải mã dữ liệu hồ sơ; kiểm tra FIELD_ENCRYPTION_KEY",
-            ) from exc
-    return EmployeeResponse(
-        id=employee.id,
-        employee_code=employee.employee_code,
-        full_name=employee.full_name,
-        dob=employee.dob,
-        gender=employee.gender,
-        work_email=employee.work_email,
-        personal_email=employee.personal_email,
-        phone=employee.phone,
-        department_id=employee.department_id,
-        position=employee.position,
-        manager_id=employee.manager_id,
-        hire_date=employee.hire_date,
-        termination_date=employee.termination_date,
-        status=employee.status,
-        national_id=national_id,
-        address=employee.address,
-        notes=employee.notes,
-    )
-
-
-def _encrypt_national_id(value: str | None) -> str | None:
-    if value is None:
-        return None
+def _require_encryption_key() -> str:
     key = get_settings().field_encryption_key.get_secret_value()
+    if not key:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "Mã hóa hồ sơ chưa sẵn sàng; kiểm tra FIELD_ENCRYPTION_KEY",
+        )
+    return key
+
+
+def _encrypt_optional(value: str | None, key: str) -> str | None:
+    if value is None or not value.strip():
+        return None
     try:
         return encrypt_field(value.strip(), key)
     except EncryptionError as exc:
@@ -695,15 +817,78 @@ def _encrypt_national_id(value: str | None) -> str | None:
         ) from exc
 
 
+def _serialize_employee(employee: Employee) -> EmployeeResponse:
+    key = get_settings().field_encryption_key.get_secret_value()
+    try:
+        full_name = (
+            reveal_field(employee.full_name_enc, employee.full_name, key) or employee.full_name
+        )
+        personal_email = reveal_field(employee.personal_email_enc, employee.personal_email, key)
+        phone = reveal_field(employee.phone_enc, employee.phone, key)
+        national_id = reveal_field(employee.national_id_enc, None, key)
+        address = reveal_field(employee.address_enc, employee.address, key)
+        permanent_address = reveal_field(employee.permanent_address_enc, None, key)
+        temporary_address = reveal_field(employee.temporary_address_enc, None, key)
+        emergency_contact_name = reveal_field(employee.emergency_contact_name_enc, None, key)
+        emergency_contact_phone = reveal_field(employee.emergency_contact_phone_enc, None, key)
+    except EncryptionError as exc:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "Không thể giải mã dữ liệu hồ sơ; kiểm tra FIELD_ENCRYPTION_KEY",
+        ) from exc
+    return EmployeeResponse(
+        id=employee.id,
+        employee_code=employee.employee_code,
+        full_name=full_name,
+        full_name_masked=employee.full_name,
+        dob=employee.dob,
+        gender=employee.gender,
+        work_email=employee.work_email,
+        personal_email=personal_email,
+        phone=phone,
+        company_id=employee.company_id,
+        department_id=employee.department_id,
+        position=employee.position,
+        manager_id=employee.manager_id,
+        initial_type=employee.initial_type,
+        employment_tier=employee.employment_tier,
+        labor_relation_type=employee.labor_relation_type,
+        hire_date=employee.hire_date,
+        current_assignment_effective_date=employee.current_assignment_effective_date,
+        confirmation_source_url=employee.confirmation_source_url,
+        form_respondent_email=employee.form_respondent_email,
+        termination_date=employee.termination_date,
+        status=employee.status,
+        national_id=national_id,
+        cccd_issue_date=employee.cccd_issue_date,
+        address=address,
+        permanent_address=permanent_address,
+        temporary_address=temporary_address,
+        emergency_contact_name=emergency_contact_name,
+        emergency_contact_relation=employee.emergency_contact_relation,
+        emergency_contact_phone=emergency_contact_phone,
+        hust_student_id=employee.hust_student_id,
+        yunatt_employee_id=employee.yunatt_employee_id,
+        notion_email=employee.notion_email,
+        discord_username=employee.discord_username,
+        facebook_url=employee.facebook_url,
+        row_version=employee.row_version or 1,
+        notes=employee.notes,
+    )
+
+
 async def _validate_references(
     session: AsyncSession,
     *,
+    company_id: uuid.UUID | None = None,
     department_id: uuid.UUID | None,
     manager_id: uuid.UUID | None,
     employee_id: uuid.UUID | None = None,
 ) -> None:
+    if company_id is not None and await session.get(Company, company_id) is None:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Công ty không tồn tại")
     if department_id is not None and await session.get(Department, department_id) is None:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Phòng ban không tồn tại")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Phòng ban không tồn tại")
     if manager_id is None:
         return
     seen = {employee_id} if employee_id else set()

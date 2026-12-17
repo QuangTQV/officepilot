@@ -1,0 +1,8 @@
+[Unit]
+Description=OfficePilot Monthly Automated Restore Drill
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/work/OfficePilot
+EnvironmentFile=%h/work/OfficePilot/.env
+ExecStart=%h/work/OfficePilot/.venv/bin/python scripts/restore_drill_age.py --docker-service postgres

@@ -2,6 +2,11 @@
 
 Cập nhật: 2026-12-15. Memory là tóm tắt trạng thái, không thay thế `AGENTS.md`, đặc tả dự án, use case gốc hay `docs/ASSUMPTIONS.md`.
 
+> **Trạng thái nhánh Person 1 (2026-12-17, hợp nhất `main` + `feat/admin-discord-id-mapping`):** Đã tích hợp đầy đủ chuỗi nhánh Person 1 lên `main` (gồm Exa web search, local BGE-M3 embeddings, HR handoffs, chat files, browser confirmations):
+> 1. `Migration 0031` & `0032` (nối sau `0030_verification_status_length`): 7 bảng HR mở rộng (`companies`, `employee_codes`, `employee_documents`, `employee_vehicles`, `public_holidays`, `attendance_exceptions`, `internship_registrations`), bảng tài sản/bàn giao R35–R37 (`employee_assets`, `asset_handovers`), bảng mẫu V1.5 (`document_templates`, `generated_documents`), cùng tầng PII masking + Fernet (`*_enc`) + HMAC blind index (`*_hmac`).
+> 2. Web Dashboard chỉ cho vai trò quản trị/HR/quản lý (`superadmin`, `ceo`, `deputy_director`, `hr`, `assistant`), có nhập trực tiếp Discord User ID trong **Vai trò & quyền**, tab `Xe & Vé tháng` (xuất `.xlsx` gửi xe) và `Tài sản`.
+> 3. Một Discord bot role-aware hỗ trợ slash commands `ephemeral=True` (`/link`, `/myinfo`, `/xe`, `/status`, `/cancel`, `/ask`) + DM nhạy cảm theo quyền `self`/`department`/`all`, backup `pg_dump -> age -> rclone` + restore drill, `docxtpl` + `SumatraPDF` CLI.
+
 ## Quy trình và các bất biến
 
 - Trước khi sửa, đọc `AGENTS.md`, memory này, README, assumptions và phần đặc tả/use case liên quan; kiểm tra `git status` để giữ thay đổi người dùng.

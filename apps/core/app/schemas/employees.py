@@ -13,20 +13,40 @@ class EmployeeCreate(BaseModel):
     work_email: str | None = Field(default=None, max_length=320)
     personal_email: str | None = Field(default=None, max_length=320)
     phone: str | None = Field(default=None, max_length=40)
+    company_id: uuid.UUID | None = None
     department_id: uuid.UUID | None = None
     position: str | None = Field(default=None, max_length=200)
     manager_id: uuid.UUID | None = None
+    initial_type: str | None = Field(default=None, max_length=30)
+    employment_tier: str | None = Field(default=None, max_length=30)
+    labor_relation_type: str | None = Field(default=None, max_length=40)
     hire_date: date | None = None
+    current_assignment_effective_date: date | None = None
+    confirmation_source_url: str | None = None
+    form_respondent_email: str | None = Field(default=None, max_length=320)
     termination_date: date | None = None
     status: str = "active"
     national_id: str | None = Field(default=None, max_length=80)
+    cccd_issue_date: date | None = None
     address: str | None = None
+    permanent_address: str | None = None
+    temporary_address: str | None = None
+    emergency_contact_name: str | None = Field(default=None, max_length=200)
+    emergency_contact_relation: str | None = Field(default=None, max_length=80)
+    emergency_contact_phone: str | None = Field(default=None, max_length=40)
+    hust_student_id: str | None = Field(default=None, max_length=40)
+    yunatt_employee_id: str | None = Field(default=None, max_length=60)
+    notion_email: str | None = Field(default=None, max_length=320)
+    discord_username: str | None = Field(default=None, max_length=120)
+    facebook_url: str | None = None
     notes: str | None = None
 
     @model_validator(mode="after")
     def validate_employee(self) -> "EmployeeCreate":
         _validate_email(self.work_email)
         _validate_email(self.personal_email)
+        _validate_email(self.form_respondent_email)
+        _validate_email(self.notion_email)
         _validate_status(self.status, self.termination_date)
         return self
 
@@ -38,20 +58,40 @@ class EmployeeUpdate(BaseModel):
     work_email: str | None = Field(default=None, max_length=320)
     personal_email: str | None = Field(default=None, max_length=320)
     phone: str | None = Field(default=None, max_length=40)
+    company_id: uuid.UUID | None = None
     department_id: uuid.UUID | None = None
     position: str | None = Field(default=None, max_length=200)
     manager_id: uuid.UUID | None = None
+    initial_type: str | None = Field(default=None, max_length=30)
+    employment_tier: str | None = Field(default=None, max_length=30)
+    labor_relation_type: str | None = Field(default=None, max_length=40)
     hire_date: date | None = None
+    current_assignment_effective_date: date | None = None
+    confirmation_source_url: str | None = None
+    form_respondent_email: str | None = Field(default=None, max_length=320)
     termination_date: date | None = None
     status: str | None = None
     national_id: str | None = Field(default=None, max_length=80)
+    cccd_issue_date: date | None = None
     address: str | None = None
+    permanent_address: str | None = None
+    temporary_address: str | None = None
+    emergency_contact_name: str | None = Field(default=None, max_length=200)
+    emergency_contact_relation: str | None = Field(default=None, max_length=80)
+    emergency_contact_phone: str | None = Field(default=None, max_length=40)
+    hust_student_id: str | None = Field(default=None, max_length=40)
+    yunatt_employee_id: str | None = Field(default=None, max_length=60)
+    notion_email: str | None = Field(default=None, max_length=320)
+    discord_username: str | None = Field(default=None, max_length=120)
+    facebook_url: str | None = None
     notes: str | None = None
 
     @model_validator(mode="after")
     def validate_employee(self) -> "EmployeeUpdate":
         _validate_email(self.work_email)
         _validate_email(self.personal_email)
+        _validate_email(self.form_respondent_email)
+        _validate_email(self.notion_email)
         if self.status is not None:
             _validate_status(self.status, self.termination_date)
         return self
@@ -63,19 +103,39 @@ class EmployeeResponse(BaseModel):
     id: uuid.UUID
     employee_code: str
     full_name: str
+    full_name_masked: str | None = None
     dob: date | None
     gender: str | None
     work_email: str | None
     personal_email: str | None
     phone: str | None
+    company_id: uuid.UUID | None = None
     department_id: uuid.UUID | None
     position: str | None
     manager_id: uuid.UUID | None
+    initial_type: str | None = None
+    employment_tier: str | None = None
+    labor_relation_type: str | None = None
     hire_date: date | None
+    current_assignment_effective_date: date | None = None
+    confirmation_source_url: str | None = None
+    form_respondent_email: str | None = None
     termination_date: date | None
     status: str
     national_id: str | None = None
+    cccd_issue_date: date | None = None
     address: str | None
+    permanent_address: str | None = None
+    temporary_address: str | None = None
+    emergency_contact_name: str | None = None
+    emergency_contact_relation: str | None = None
+    emergency_contact_phone: str | None = None
+    hust_student_id: str | None = None
+    yunatt_employee_id: str | None = None
+    notion_email: str | None = None
+    discord_username: str | None = None
+    facebook_url: str | None = None
+    row_version: int = 1
     notes: str | None
 
 
