@@ -476,8 +476,10 @@ BROWSER_OPERATE = ToolSpec(
     name="browser_operate",
     description=(
         "Tạo kế hoạch thao tác trên web được whitelist: các bước điền/chọn/bấm chạy lần lượt "
-        "trên cùng một trang. Không thực hiện ngay; trả mã để người dùng xác nhận bằng "
-        "/confirm hoặc !confirm. Không điền mật khẩu: người dùng tự đăng nhập trong Chrome. "
+        "trên cùng một trang. Trước đó gọi browser_read để lấy form_fields và chỉ dùng đúng "
+        "selector trong đó, không tự đoán tên ô. Không thực hiện ngay; trả mã để người dùng "
+        "xác nhận bằng /confirm hoặc !confirm. Không điền mật khẩu: người dùng tự đăng nhập "
+        "trong Chrome. "
         "Hướng dẫn và ảnh tham khảo của Superadmin cho đúng domain (nếu có) đi kèm kết quả."
     ),
     input_schema={
@@ -1463,12 +1465,31 @@ async def execute_hr_tool(
             return {"error": "Desktop Agent chưa được cấu hình."}
         if response.status_code == 503:
             return {"error": "Chưa thể lưu kế hoạch thao tác web (thiếu cấu hình hoặc Chrome)."}
+        if response.status_code == 422:
+            try:
+                detail = response.json().get("detail")
+            except ValueError:
+                detail = None
+            if isinstance(detail, dict) and isinstance(detail.get("problems"), list):
+                return {
+                    "error": "Kế hoạch chưa khớp với trang; chưa tạo mã, chưa thực hiện gì.",
+                    "problems": [str(item)[:200] for item in detail["problems"][:20]],
+                    "next_step": (
+                        "Gọi browser_read cho đúng URL, dùng selector trong form_fields rồi gọi "
+                        "lại browser_operate. Không báo người dùng là đã làm xong."
+                    ),
+                }
         if not response.is_success:
             return {"error": "Website hoặc hành động chưa được cho phép."}
         plan = response.json()
         guide = await _browser_domain_guide(session, user, args["url"])
         return {
             **guide,
+            "status": "planned_not_executed",
+            "note": (
+                "Chưa thao tác gì trên trang. Chỉ nói là đã soạn sẵn các bước và đang chờ "
+                "người dùng xác nhận; không nói đã điền hay đã gửi."
+            ),
             "confirmation_required": True,
             "summary": plan.get("summary", ""),
             "submits": bool(plan.get("submits")),

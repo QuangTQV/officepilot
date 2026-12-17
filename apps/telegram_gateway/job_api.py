@@ -1,6 +1,7 @@
 import os
 import uuid
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 from dotenv import load_dotenv
@@ -9,12 +10,14 @@ load_dotenv()
 CORE_API_URL = os.getenv("CORE_API_URL", "http://127.0.0.1:8000/api/v1").rstrip("/")
 
 
-async def post_job_api(path: str, payload: dict[str, Any]) -> httpx.Response | None:
+async def post_job_api(
+    path: str, payload: dict[str, Any], *, timeout: float = 10
+) -> httpx.Response | None:
     token = os.getenv("INTERNAL_TOKEN", "")
     if not token:
         return None
     try:
-        async with httpx.AsyncClient(timeout=10) as client:
+        async with httpx.AsyncClient(timeout=timeout) as client:
             return await client.post(
                 f"{CORE_API_URL}{path}",
                 headers={"X-Internal-Token": token},
@@ -150,12 +153,17 @@ async def post_document_upload(
         return None
 
 
+# Chrome may need a while to load the page and run every confirmed step.
+BROWSER_CONFIRM_TIMEOUT = 180.0
+
+
 async def confirm_browser_action(
     platform: str, platform_user_id: int, code: str
 ) -> httpx.Response | None:
     return await post_job_api(
         "/desktop/browser/confirm",
         {"platform": platform, f"{platform}_user_id": platform_user_id, "code": code.upper()},
+        timeout=BROWSER_CONFIRM_TIMEOUT,
     )
 
 
@@ -165,6 +173,7 @@ async def confirm_latest_browser_action(
     return await post_job_api(
         "/desktop/browser/confirm-latest",
         {"platform": platform, f"{platform}_user_id": platform_user_id},
+        timeout=BROWSER_CONFIRM_TIMEOUT,
     )
 
 
@@ -260,13 +269,21 @@ def format_browser_confirmation(response: httpx.Response | None) -> str:
         return "Chưa kết nối được hệ thống. Vui lòng thử lại sau."
     if response.is_success:
         data = response.json()
-        title = str(data.get("title") or "website")[:120]
+        host = urlparse(str(data.get("url") or "")).hostname
+        title = str(data.get("title") or host or "website")[:120]
         if data.get("submitted"):
             return f"Đã thực hiện thao tác đã xác nhận trên trang “{title}”."
         return (
             f"Đã điền sẵn trên trang “{title}” và để tab mở trong Chrome; "
             "hãy tự kiểm tra rồi gửi biểu mẫu."
         )
+    if response.status_code == 422:
+        try:
+            detail = response.json().get("detail")
+        except ValueError:
+            detail = None
+        if isinstance(detail, str) and detail.startswith("Bước "):
+            return f"Chưa hoàn tất thao tác web: {detail}"
     messages = {
         404: "Không có thao tác web nào chờ xác nhận với mã này.",
         409: "Thao tác web này đã được xử lý hoặc không còn hợp lệ.",

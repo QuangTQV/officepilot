@@ -14,10 +14,18 @@ class _Locator:
         self.selector = selector
         self.first = self
 
+    async def count(self) -> int:
+        return 0 if "missing" in self.selector else 1
+
+    async def evaluate(self, _script: str, value: str) -> bool:
+        return value in {"A", "B"}
+
     async def get_attribute(self, name: str, timeout: int) -> str | None:
         return "password" if "password" in self.selector else "text"
 
     async def fill(self, value: str, timeout: int) -> None:
+        if "broken" in self.selector:
+            raise TimeoutError("element did not become editable")
         self.page.events.append(("fill", self.selector, value))
 
     async def select_option(self, value: str, timeout: int) -> None:
@@ -85,7 +93,7 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     config = tmp_path / "desktop.yaml"
     config.write_text(
         "browser_allowed_domains: [forms.example.test]\n"
-        "browser_allowed_actions: [read, fill, click]\n"
+        "browser_allowed_actions: [read, fill, click, select]\n"
     )
     monkeypatch.setenv("DESKTOP_AGENT_CONFIG_FILE", str(config))
     monkeypatch.setattr(service, "TOKEN", "test-token")
@@ -105,7 +113,7 @@ def _post(client: TestClient, endpoint: str, steps: list[dict], url: str = FORM)
     return client.post(endpoint, json={"url": url, "steps": steps}, headers=HEADERS)
 
 
-def test_validate_checks_policy_without_opening_chrome(client):
+def test_validate_checks_policy_and_selectors_without_acting(client):
     test_client, page = client
     response = _post(
         test_client,
@@ -121,7 +129,77 @@ def test_validate_checks_policy_without_opening_chrome(client):
     assert "forms.example.test" in body["summary"]
     # The summary tells the person what will happen without echoing typed values.
     assert "Nguyễn" not in body["summary"]
-    assert page.pages_opened == 0
+    # The page is opened only to look the selectors up: nothing is typed or clicked.
+    assert page.pages_opened == 1 and page.events == [] and page.closed is True
+
+
+def test_validate_lists_selectors_that_do_not_match_the_page(client):
+    test_client, page = client
+    response = _post(
+        test_client,
+        "/browser/validate",
+        [
+            {"action": "fill", "selector": "input[name=missing_name]", "value": "Demo"},
+            {"action": "fill", "selector": "input[name=password]", "value": "x"},
+            {"action": "select", "selector": "select[name=size]", "value": "Z"},
+            {"action": "click", "selector": "button"},
+            {"action": "fill", "selector": "input[name=missing_later]", "value": "x"},
+        ],
+    )
+    assert response.status_code == 422
+    problems = response.json()["detail"]["problems"]
+    assert [p.split(" ", 2)[1] for p in problems] == ["1", "2", "3"]
+    assert "không tìm thấy" in problems[0] and "mật khẩu" in problems[1]
+    # Steps after the first click run on another page and are not checked.
+    assert not any("missing_later" in p for p in problems)
+    assert page.events == []
+
+
+def test_form_fields_keep_structure_but_not_typed_values():
+    fields = browser.clean_form_fields(
+        [
+            {
+                "selector": 'input[name="custname"]',
+                "tag": "input",
+                "type": "text",
+                "label": "Customer name",
+                "required": True,
+            },
+            {"selector": 'input[name="pw"]', "tag": "input", "type": "password", "label": ""},
+            {
+                "selector": 'select[name="size"]',
+                "tag": "select",
+                "type": "select",
+                "label": "Size",
+                "options": ["s", "m"],
+            },
+            {"tag": "input"},
+            "not a field",
+        ]
+    )
+    assert [f["selector"] for f in fields] == [
+        'input[name="custname"]',
+        'input[name="pw"]',
+        'select[name="size"]',
+    ]
+    assert "note" in fields[1] and fields[2]["options"] == ["s", "m"]
+
+
+def test_execute_reports_which_step_failed(client):
+    test_client, page = client
+    response = _post(
+        test_client,
+        "/browser/execute",
+        [
+            {"action": "fill", "selector": "input[name=custname]", "value": "Demo"},
+            {"action": "fill", "selector": "input[name=broken]", "value": "x"},
+            {"action": "click", "selector": "button"},
+        ],
+    )
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert detail.startswith("Bước 2/3 (fill)") and "Chưa có bước bấm" in detail
+    assert [event[0] for event in page.events] == ["fill"] and page.closed is True
 
 
 def test_execute_runs_all_steps_on_one_page_and_closes_after_submitting(client):
@@ -179,7 +257,7 @@ def test_plans_outside_the_whitelist_or_policy_are_refused(client):
         test_client, "/browser/validate", [{"action": "press", "selector": "input", "value": "x"}]
     )
     assert not_allowed.status_code == 403
-    assert page.pages_opened == 0
+    assert page.pages_opened == 0  # refused by policy before Chrome is touched
 
 
 def test_execute_requires_the_internal_token(client):

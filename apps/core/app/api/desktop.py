@@ -238,13 +238,17 @@ async def _call_desktop(
     object_type: str,
     object_id: str | None = None,
     commit: bool = True,
+    timeout: float = 45,
+    pass_detail: bool = False,
 ) -> dict[str, Any]:
+    """Call the Desktop Agent. With pass_detail, its 422 explanation (written by our own
+    agent code, never page content) is returned to the caller instead of a generic text."""
     settings = get_settings()
     token = settings.desktop_agent_token.get_secret_value()
     if not token:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Desktop Agent chưa được cấu hình")
     try:
-        async with httpx.AsyncClient(timeout=45) as client:
+        async with httpx.AsyncClient(timeout=timeout) as client:
             response = await client.post(
                 f"{settings.desktop_agent_url.rstrip('/')}{endpoint}",
                 headers={"X-Internal-Token": token},
@@ -268,10 +272,15 @@ async def _call_desktop(
             if exc.response.status_code in {400, 403, 404, 409, 410, 413, 415, 422}
             else status.HTTP_502_BAD_GATEWAY
         )
-        raise HTTPException(
-            mapped_status,
-            "Desktop Agent từ chối hoặc không thực hiện được thao tác.",
-        ) from exc
+        detail: Any = "Desktop Agent từ chối hoặc không thực hiện được thao tác."
+        if pass_detail and exc.response.status_code == 422:
+            try:
+                agent_detail = exc.response.json().get("detail")
+            except ValueError:
+                agent_detail = None
+            if isinstance(agent_detail, (str, dict)):
+                detail = agent_detail
+        raise HTTPException(mapped_status, detail) from exc
     except (httpx.HTTPError, ValueError) as exc:
         logger.warning("Desktop Agent request failed: endpoint=%s", endpoint)
         await append_audit(
@@ -638,6 +647,8 @@ async def plan_browser_action(
         object_type="browser_action_plan",
         object_id=meta["host"],
         commit=False,
+        timeout=60,
+        pass_detail=True,
     )
     try:
         row, code = browser_confirmations.new_confirmation(
@@ -731,6 +742,8 @@ async def _run_browser_confirmation(
             object_type="browser_action_confirmation",
             object_id=str(row.id),
             commit=False,
+            timeout=150,
+            pass_detail=True,
         )
     except HTTPException as exc:
         row.status = "failed"

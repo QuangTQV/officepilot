@@ -206,6 +206,75 @@ async def set_browser_policy(
     return {"domains": normalized, "actions": actions, "source": "file"}
 
 
+# Lists the form controls of a page so the agent can plan with real selectors instead of
+# guessing them. Typed values are never read: only names, types, labels and option values.
+FORM_FIELDS_JS = r"""
+els => {
+  const out = [];
+  const quote = s => String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  const byId = id => document.querySelectorAll('[id="' + quote(id) + '"]').length === 1;
+  for (const el of els) {
+    if (out.length >= 80) break;
+    const tag = el.tagName.toLowerCase();
+    let type = (el.getAttribute('type') || '').toLowerCase();
+    if (!type) type = tag === 'button' ? 'submit' : (tag === 'input' ? 'text' : tag);
+    if (type === 'hidden' || el.disabled) continue;
+    const isButton = tag === 'button' || ['submit', 'button', 'reset'].includes(type);
+    const name = el.getAttribute('name');
+    let selector = null;
+    if (el.id && byId(el.id)) selector = '[id="' + quote(el.id) + '"]';
+    else if (name) {
+      selector = tag + '[name="' + quote(name) + '"]';
+      if ((type === 'radio' || type === 'checkbox') && el.getAttribute('value') !== null) {
+        selector += '[value="' + quote(el.getAttribute('value')) + '"]';
+      }
+    }
+    let label = '';
+    if (el.id) {
+      const tagged = document.querySelector('label[for="' + quote(el.id) + '"]');
+      if (tagged) label = tagged.innerText;
+    }
+    if (!label && el.closest('label')) label = el.closest('label').innerText;
+    if (!label) label = el.getAttribute('aria-label') || el.getAttribute('placeholder') || '';
+    if (isButton) {
+      const text = (el.innerText || (tag === 'input' ? el.value : '') || '').trim();
+      if (!label) label = text;
+      if (!selector && text) selector = tag + ':has-text("' + quote(text.slice(0, 60)) + '")';
+    }
+    if (!selector) continue;
+    const item = {selector, tag, type, label: label.trim().slice(0, 120), required: !!el.required};
+    if (type === 'radio' || type === 'checkbox') item.value = el.getAttribute('value');
+    if (tag === 'select') item.options = Array.from(el.options).slice(0, 30).map(o => o.value);
+    out.push(item);
+  }
+  return out;
+}
+"""
+
+
+def clean_form_fields(raw: list[object]) -> list[dict[str, object]]:
+    """Keep only well-formed field descriptions of bounded size."""
+    fields: list[dict[str, object]] = []
+    for item in raw[:80]:
+        if not isinstance(item, dict) or not isinstance(item.get("selector"), str):
+            continue
+        field: dict[str, object] = {
+            "selector": item["selector"][:300],
+            "tag": str(item.get("tag", ""))[:20],
+            "type": str(item.get("type", ""))[:20],
+            "label": str(item.get("label", ""))[:120],
+            "required": bool(item.get("required")),
+        }
+        if item.get("value") is not None:
+            field["value"] = str(item["value"])[:120]
+        if isinstance(item.get("options"), list):
+            field["options"] = [str(option)[:120] for option in item["options"][:30]]
+        if field["type"] == "password":
+            field["note"] = "Không điền ô mật khẩu; người dùng tự đăng nhập trong Chrome."
+        fields.append(field)
+    return fields
+
+
 @app.post("/browser/read")
 async def browser_read(
     payload: BrowserReadRequest, x_internal_token: str | None = Header(default=None)
@@ -266,6 +335,9 @@ async def browser_read(
                     "a[href]",
                     "els => els.slice(0, 400).map(a => ({href: a.href, text: a.innerText}))",
                 )
+                raw_fields = await page.eval_on_selector_all(
+                    "input, textarea, select, button", FORM_FIELDS_JS
+                )
                 return {
                     "ok": True,
                     "url": page.url,
@@ -273,6 +345,7 @@ async def browser_read(
                     "title": title[:300],
                     **page_slice(text, payload.offset, payload.max_chars),
                     "links": collect_links(raw_links or [], services),
+                    "form_fields": clean_form_fields(raw_fields or []),
                 }
             finally:
                 await page.close()
@@ -327,13 +400,92 @@ def _plan_summary(plan: BrowserActionPlan) -> str:
     return f"Trên {host}: " + "; ".join(parts)
 
 
+async def _step_problem(page, index: int, step: BrowserStep) -> str | None:
+    """Describe why a step cannot run on the page, without changing anything on it."""
+    where = f"Bước {index} ({step.action} {step.selector[:80]})"
+    try:
+        locator = page.locator(step.selector)
+        if await locator.count() == 0:
+            return f"{where}: không tìm thấy phần tử này trên trang"
+        target = locator.first
+        if step.action in {"fill", "press"}:
+            input_type = (await target.get_attribute("type", timeout=5000) or "").casefold()
+            if input_type == "password":
+                return f"{where}: không điền ô mật khẩu; người dùng tự đăng nhập trong Chrome"
+        if step.action == "select":
+            has_option = await target.evaluate(
+                "(el, v) => el.tagName === 'SELECT' && "
+                "Array.from(el.options).some(o => o.value === v || o.label === v)",
+                step.value or "",
+            )
+            if not has_option:
+                return f"{where}: ô chọn không có lựa chọn này"
+    except HTTPException:
+        raise
+    except Exception:
+        return f"{where}: selector không hợp lệ hoặc không đọc được"
+    return None
+
+
+async def _check_steps_on_page(plan: BrowserActionPlan, services) -> list[str]:
+    endpoint = os.getenv("CHROME_CDP_URL", "http://127.0.0.1:9222")
+    try:
+        from playwright.async_api import async_playwright
+
+        async with async_playwright() as playwright:
+            browser = await playwright.chromium.connect_over_cdp(endpoint)
+            if not browser.contexts:
+                raise RuntimeError("Chrome has no browser context")
+            page = await browser.contexts[0].new_page()
+            try:
+
+                async def route_guard(route):
+                    request_url = route.request.url
+                    if request_url.startswith(("data:", "blob:")) or authorize_url(
+                        request_url, services, "read"
+                    ):
+                        await route.continue_()
+                    else:
+                        await route.abort()
+
+                await page.route("**/*", route_guard)
+                await page.goto(plan.url, wait_until="domcontentloaded", timeout=30000)
+                if not authorize_url(page.url, services, "read"):
+                    raise HTTPException(403, "Trang đã chuyển hướng ra ngoài whitelist")
+                problems = []
+                for index, step in enumerate(plan.steps, 1):
+                    # Steps after a click/submit run on whatever page that opens, which cannot
+                    # be checked without clicking; only the steps up to it are verified.
+                    problem = await _step_problem(page, index, step)
+                    if problem:
+                        problems.append(problem)
+                    if step.action in SUBMITTING_ACTIONS:
+                        break
+                return problems
+            finally:
+                await page.close()
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(503, "Chrome chưa sẵn sàng để kiểm tra trang") from exc
+
+
 @app.post("/browser/validate")
 async def browser_validate(
     payload: BrowserActionPlan, x_internal_token: str | None = Header(default=None)
 ) -> dict[str, object]:
-    """Check a plan against the whitelist without touching Chrome."""
+    """Check a plan against the whitelist and that its selectors exist, without acting."""
     _auth(x_internal_token)
-    _check_plan_policy(payload)
+    services = _check_plan_policy(payload)
+    problems = await _check_steps_on_page(payload, services)
+    if problems:
+        raise HTTPException(
+            422,
+            {
+                "message": "Kế hoạch chưa khớp với trang; chưa có gì được thực hiện.",
+                "problems": problems[:20],
+            },
+        )
     return {
         "ok": True,
         "summary": _plan_summary(payload),
@@ -392,9 +544,25 @@ async def browser_execute(
                 await page.goto(payload.url, wait_until="domcontentloaded", timeout=30000)
                 if not authorize_url(page.url, services, "read"):
                     raise HTTPException(403, "Trang đã chuyển hướng ra ngoài whitelist")
-                for step in payload.steps:
-                    await _run_step(page, step)
+                submitted_before = False
+                for index, step in enumerate(payload.steps, 1):
+                    try:
+                        await _run_step(page, step)
+                    except HTTPException:
+                        raise
+                    except Exception as exc:
+                        tail = (
+                            "Một bước bấm/gửi trước đó đã chạy; hãy kiểm tra trang trong Chrome."
+                            if submitted_before
+                            else "Chưa có bước bấm hay gửi nào được thực hiện."
+                        )
+                        raise HTTPException(
+                            422,
+                            f"Bước {index}/{len(payload.steps)} ({step.action}) không thực "
+                            f"hiện được trên trang. {tail}",
+                        ) from exc
                     completed += 1
+                    submitted_before = submitted_before or step.action in SUBMITTING_ACTIONS
                 if submits:
                     try:
                         await page.wait_for_load_state("domcontentloaded", timeout=10000)
