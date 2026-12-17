@@ -19,6 +19,7 @@ import httpx
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from apps.core.app.config import get_settings
 from apps.core.app.db import SessionLocal
 from apps.core.app.models.hr import Employee, LeaveRequest, Permission, RolePermission, User
 from apps.core.app.models.operations import SystemSetting
@@ -76,7 +77,8 @@ def format_weekly_report(
     expiring_contracts: int | None,
 ) -> str:
     end = today + timedelta(days=6)
-    lines = [f"OfficePilot – báo cáo nhân sự tuần {today:%d/%m} – {end:%d/%m/%Y}", ""]
+    name = get_settings().assistant_name
+    lines = [f"{name} – báo cáo nhân sự tuần {today:%d/%m} – {end:%d/%m/%Y}", ""]
     if upcoming:
         lines.append(f"Lịch nghỉ 7 ngày tới ({len(upcoming)} đơn):")
         for item in sorted(upcoming, key=lambda line: (line.start_date, line.employee_code))[

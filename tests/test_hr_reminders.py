@@ -4,6 +4,7 @@ from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
+from apps.core.app.config import get_settings
 from apps.workers import hr_reminders as hr
 from apps.workers.hr_reminders import ContractLine, ReminderConfig, StaleLine, format_digest
 
@@ -26,7 +27,7 @@ def test_digest_lists_contracts_by_end_date_and_summarizes_waiting_requests():
         ],
         [StaleLine("email", 30), StaleLine("chat", 50), StaleLine("email", 26)],
     )
-    assert text.splitlines()[0] == "OfficePilot – nhắc việc HR ngày 16/12/2026"
+    assert text.splitlines()[0] == f"{get_settings().assistant_name} – nhắc việc HR ngày 16/12/2026"
     first, second = (line for line in text.splitlines() if line.startswith("- "))
     assert "Nguyễn A (NV01), HĐ HD-01: hết hạn 16/12/2026 (hôm nay)" in first
     assert "còn 14 ngày" in second
