@@ -148,6 +148,6 @@
 - Trên macOS các tiến trình chạy bằng LaunchAgent của người dùng (chỉ chạy khi người dùng đó đăng nhập); máy chủ thật nên dùng dịch vụ hệ thống (Windows NSSM hoặc systemd).
 
 ## Sửa Excel, xử lý PDF và in qua chat (18/12/2026)
-- Quyền mới `documents.print` (in tài liệu trên máy HR) được cấp mặc định giống `contract.print`: CEO và Phó giám đốc. HR và Superadmin không có quyền ghi file/in qua chat cho tới khi Superadmin cấp trong **Vai trò & quyền** [CẦN CHỐT].
+- Quyền mới `documents.print` (in tài liệu trên máy HR) được cấp mặc định giống `contract.print`: HR và CEO. Superadmin (quản trị kỹ thuật) không có quyền ghi file/in qua chat; đổi trong **Vai trò & quyền** nếu cần.
 - Sửa Excel và xử lý PDF luôn tạo **file mới**, không ghi đè file gốc; qua chat giới hạn 50 ô mỗi lần, không nhận công thức. In tối đa 5 bản mỗi lệnh.
 - Hệ thống chỉ biết lệnh in đã được gửi tới hàng đợi máy in, không xác nhận được giấy đã in xong; bot nói rõ điều này.
