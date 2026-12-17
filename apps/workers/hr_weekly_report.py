@@ -16,7 +16,7 @@ from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from apps.core.app.db import SessionLocal
@@ -24,6 +24,7 @@ from apps.core.app.models.hr import Employee, LeaveRequest, Permission, RolePerm
 from apps.core.app.models.operations import SystemSetting
 from apps.core.app.rbac.authorize import ResourceContext, authorize
 from apps.core.app.services.audit import append_audit
+from apps.core.app.services.direct_messages import any_bot_configured
 from apps.core.app.services.leave_submissions import describe_period
 from apps.workers.hr_reminders import _int_env, _send, expiring_contracts
 
@@ -127,7 +128,7 @@ async def _candidates(session: AsyncSession) -> list[User]:
     rows = await session.scalars(
         select(User).where(
             User.is_active.is_(True),
-            User.telegram_user_id.is_not(None),
+            or_(User.telegram_user_id.is_not(None), User.discord_user_id.is_not(None)),
             User.role_id.in_(granted),
         )
     )
@@ -199,9 +200,8 @@ async def run_once(now: datetime | None = None, config: WeeklyConfig | None = No
     local = now.astimezone(ZoneInfo(config.timezone))
     if not config.enabled or local.weekday() != config.weekday or local.hour < config.hour:
         return 0
-    token = os.getenv("TELEGRAM_EXEC_BOT_TOKEN", "").strip()
-    if not token:
-        logger.warning("Weekly HR report skipped: TELEGRAM_EXEC_BOT_TOKEN is not configured")
+    if not any_bot_configured("executive"):
+        logger.warning("Weekly HR report skipped: no executive bot token is configured")
         return 0
     year, week, _ = local.isocalendar()
     week_key = f"{year}-W{week:02d}"
@@ -215,7 +215,7 @@ async def run_once(now: datetime | None = None, config: WeeklyConfig | None = No
             for user_id, (user, text) in reports.items():
                 if str(user_id) in already:
                     continue
-                delivered = await _send(http, token, user.telegram_user_id, text)
+                delivered = await _send(http, user, text)
                 if delivered:
                     already.add(str(user_id))
                     sent_count += 1
@@ -225,7 +225,7 @@ async def run_once(now: datetime | None = None, config: WeeklyConfig | None = No
                     object_type="user",
                     object_id=str(user_id),
                     metadata={"week": week_key},
-                    ip_or_channel="telegram_executive_bot",
+                    ip_or_channel="executive_bot",
                 )
         new_value = {"week": week_key, "sent": sorted(already)}
         if state is None:

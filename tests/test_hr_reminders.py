@@ -192,9 +192,9 @@ async def test_digests_respect_scope_renewals_and_send_once_per_day(
 
     sent: list[int] = []
 
-    async def fake_send(_http, _token, chat_id, _text):
-        sent.append(chat_id)
-        return chat_id != deputy.telegram_user_id  # deputy delivery fails first time
+    async def fake_send(_http, user, _text):
+        sent.append(user.telegram_user_id)
+        return user.telegram_user_id != deputy.telegram_user_id  # deputy fails first time
 
     monkeypatch.setenv("TELEGRAM_EXEC_BOT_TOKEN", "test-token")
     monkeypatch.setattr(hr, "_send", fake_send)

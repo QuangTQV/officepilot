@@ -34,6 +34,7 @@ from apps.core.app.models.hr import (
 from apps.core.app.models.operations import SystemSetting
 from apps.core.app.rbac.authorize import ResourceContext, authorize
 from apps.core.app.services.audit import append_audit
+from apps.core.app.services.direct_messages import any_bot_configured, send_to_user
 from apps.core.app.services.hr_handoffs import MANAGE_PERMISSION, can_manage
 from apps.workers.heartbeats import heartbeat_loop
 
@@ -200,7 +201,7 @@ async def _candidates(session: AsyncSession) -> list[User]:
     rows = await session.scalars(
         select(User).where(
             User.is_active.is_(True),
-            User.telegram_user_id.is_not(None),
+            or_(User.telegram_user_id.is_not(None), User.discord_user_id.is_not(None)),
             User.role_id.in_(granted),
         )
     )
@@ -262,16 +263,9 @@ async def build_digests(
     return digests
 
 
-async def _send(http: httpx.AsyncClient, token: str, chat_id: int, text: str) -> bool:
-    try:
-        response = await http.post(
-            f"https://api.telegram.org/bot{token}/sendMessage",
-            json={"chat_id": chat_id, "text": text[:4000]},
-        )
-        response.raise_for_status()
-        return response.json().get("ok") is True
-    except (httpx.HTTPError, ValueError):
-        return False
+async def _send(http: httpx.AsyncClient, user: User, text: str) -> bool:
+    """Deliver through the executive bot on Telegram, or Discord when that is what they use."""
+    return bool(await send_to_user(http, user, text, bot="executive"))
 
 
 async def run_once(now: datetime | None = None, config: ReminderConfig | None = None) -> int:
@@ -280,9 +274,8 @@ async def run_once(now: datetime | None = None, config: ReminderConfig | None = 
     local = now.astimezone(ZoneInfo(config.timezone))
     if not config.enabled or local.hour < config.hour:
         return 0
-    token = os.getenv("TELEGRAM_EXEC_BOT_TOKEN", "").strip()
-    if not token:
-        logger.warning("HR reminders skipped: TELEGRAM_EXEC_BOT_TOKEN is not configured")
+    if not any_bot_configured("executive"):
+        logger.warning("HR reminders skipped: no executive bot token is configured")
         return 0
     today = local.date().isoformat()
     sent_count = 0
@@ -294,7 +287,7 @@ async def run_once(now: datetime | None = None, config: ReminderConfig | None = 
         pending = {uid: entry for uid, entry in digests.items() if str(uid) not in already}
         async with httpx.AsyncClient(timeout=15) as http:
             for user_id, (user, text) in pending.items():
-                delivered = await _send(http, token, user.telegram_user_id, text)
+                delivered = await _send(http, user, text)
                 if delivered:
                     already.add(str(user_id))
                     sent_count += 1
@@ -304,7 +297,7 @@ async def run_once(now: datetime | None = None, config: ReminderConfig | None = 
                     object_type="user",
                     object_id=str(user_id),
                     metadata={"date": today},
-                    ip_or_channel="telegram_executive_bot",
+                    ip_or_channel="executive_bot",
                 )
         new_value = {"date": today, "sent": sorted(already)}
         if state is None:
