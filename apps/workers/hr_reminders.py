@@ -20,6 +20,7 @@ from sqlalchemy import and_, exists, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
+from apps.core.app.config import get_settings
 from apps.core.app.db import SessionLocal
 from apps.core.app.logging import configure_logging
 from apps.core.app.models.assistant import HrHandoff
@@ -129,7 +130,7 @@ def format_digest(
         and not attendance_pending
     ):
         return None
-    lines = [f"OfficePilot – nhắc việc HR ngày {today:%d/%m/%Y}"]
+    lines = [f"{get_settings().assistant_name} – nhắc việc HR ngày {today:%d/%m/%Y}"]
     if tasks.dated or tasks.daily:
         lines.append("")
         lines.append(f"Việc định kỳ hôm nay ({len(tasks.dated) + len(tasks.daily)}):")

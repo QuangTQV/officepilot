@@ -1,8 +1,10 @@
 <div align="center">
 
+<img src="docs/images/bot-avatar.png" alt="Em Thu Chi HR" width="96">
+
 # OfficePilot · HR AI Agent
 
-**Trợ lý nhân sự tiếng Việt chạy cục bộ trên máy HR.** Nhân viên hỏi đáp và gửi yêu cầu qua Telegram/Discord; HR theo dõi, duyệt và cấu hình trên Dashboard nội bộ. Dữ liệu nhân sự ở lại trong công ty, mọi thao tác quan trọng đều cần người xác nhận.
+**Em Thu Chi HR – trợ lý nhân sự tiếng Việt chạy cục bộ trên máy HR.** Nhân viên hỏi đáp và gửi yêu cầu qua Telegram/Discord; HR theo dõi, duyệt và cấu hình trên Dashboard nội bộ. Dữ liệu nhân sự ở lại trong công ty, mọi thao tác quan trọng đều cần người xác nhận.
 
 ![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-Core%20API-009688?logo=fastapi&logoColor=white)
