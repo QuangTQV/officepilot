@@ -5,7 +5,7 @@ type Api = <T>(path: string, init?: RequestInit) => Promise<T>;
 type Component = { component: string; status: string; last_seen_at: string | null };
 type Contract = { id: string; employee_name: string; contract_no: string | null; end_date: string | null; status: string };
 
-export type WorkCounts = { verification: number | null; handoffs: number | null };
+export type WorkCounts = { verification: number | null; handoffs: number | null; attendance?: number | null };
 type Quality = {
   days: number; questions: number; answered: number; failed: number;
   median_seconds: number | null; p90_seconds: number | null;

@@ -11,8 +11,8 @@ def test_qwen_eval_cases_are_unique_and_have_expected_user_visible_criteria() ->
 
 
 def test_qwen_eval_only_offers_read_and_draft_tools_with_synthetic_results() -> None:
-    # Both draft tools only prepare something that waits for the sender's confirmation.
-    draft_tools = {"submit_leave_request", "request_hr_handoff"}
+    # Draft tools only prepare something that waits for the sender's confirmation.
+    draft_tools = {"submit_leave_request", "request_hr_handoff", "report_attendance_exception"}
     available_tools = {
         "get_leave_balance",
         "list_leave_requests",

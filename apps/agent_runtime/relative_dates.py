@@ -23,6 +23,15 @@ _QUALIFIER = re.compile(r"\b(tuan sau nua|tuan nay|tuan sau|tuan toi)\b")
 _DAY_WORDS = (
     (re.compile(r"\bhom nay\b"), 0),
     (re.compile(r"\b(?:ngay|sang|chieu|toi) mai\b"), 1),
+    # Bare "mai" ("Mai em đi muộn"), but not the name after a form of address ("chị Mai")
+    # and not the vague "mai mốt".
+    (
+        re.compile(
+            r"(?<!ngay )(?<!sang )(?<!chieu )(?<!toi )(?<!chi )(?<!co )(?<!ba )(?<!ong )"
+            r"(?<!ban )(?<!anh )(?<!chu )(?<!bac )(?<!thay )(?<!ten )(?<!em )\bmai\b(?! mot)"
+        ),
+        1,
+    ),
     (re.compile(r"\b(?:ngay kia|ngay mot)\b"), 2),
 )
 _WEEKDAY = re.compile(
@@ -134,8 +143,12 @@ def relative_date_lines(text: str, today: date) -> list[str]:
     ]
 
 
+DATE_DRAFTING_TOOLS = frozenset({"submit_leave_request", "report_attendance_exception"})
+
+
 def withhold_leave_drafting(tool_names: set[str], message: str, today: date) -> set[str]:
     """Tools to hide for this message: the model picked a date itself when offered options."""
-    if "submit_leave_request" in tool_names and offers_date_options(message, today):
-        return {"submit_leave_request"}
+    drafting = tool_names & DATE_DRAFTING_TOOLS
+    if drafting and offers_date_options(message, today):
+        return drafting
     return set()

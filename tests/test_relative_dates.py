@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, timedelta
 
 from apps.agent_runtime.context import SenderContext, format_sender_context
 from apps.agent_runtime.relative_dates import resolve_relative_dates, withhold_leave_drafting
@@ -88,3 +88,14 @@ def test_drafting_is_withheld_only_when_the_sender_offers_options():
     # "nếu chưa thì đăng ký luôn" is a condition, not a second date.
     assert withheld("kiểm tra đơn ngày 24/12; nếu chưa có thì đăng ký luôn") == set()
     assert withheld("hoặc", {"get_leave_balance"}) == set()
+
+
+def test_bare_mai_is_tomorrow_but_not_a_name_or_mai_mot():
+    def phrases(text: str) -> list[tuple[str, date]]:
+        return [(r.phrase, r.value) for r in resolve_relative_dates(text, TODAY)]
+
+    tomorrow = TODAY + timedelta(days=1)
+    assert phrases("Mai em đi muộn 30p") == [("Mai", tomorrow)]
+    assert phrases("Sáng mai em đến muộn") == [("Sáng mai", tomorrow)]  # counted once
+    assert phrases("Hỏi chị Mai giúp em") == []
+    assert phrases("mai mốt em nghỉ") == []

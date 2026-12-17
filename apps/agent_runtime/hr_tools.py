@@ -19,6 +19,7 @@ import packages.file_reader as file_text
 from apps.core.app.config import get_settings
 from apps.core.app.models.email import VerificationItem
 from apps.core.app.models.hr import (
+    AttendanceException,
     Department,
     Employee,
     EmployeeCompensation,
@@ -37,6 +38,7 @@ from apps.core.app.security.pii import (
     reveal_field,
     reveal_json_dict,
 )
+from apps.core.app.services import attendance
 from apps.core.app.services.audit import append_audit
 from apps.core.app.services.hr_handoffs import HandoffError, prepare_handoff
 from apps.core.app.services.leave_submissions import (
@@ -445,6 +447,66 @@ SUBMIT_LEAVE_REQUEST = ToolSpec(
     },
 )
 
+REPORT_ATTENDANCE_EXCEPTION = ToolSpec(
+    name="report_attendance_exception",
+    description=(
+        "Soạn báo đi muộn, về sớm, vắng mặt hoặc làm việc từ xa của chính người gửi (không phải "
+        "nghỉ phép). Chỉ gọi khi đã rõ loại và ngày. Trả về lệnh xác nhận; chưa ghi ngay."
+    ),
+    input_schema={
+        "type": "object",
+        "properties": {
+            "exception_type": {
+                "type": "string",
+                "enum": ["late", "early_leave", "absent", "wfh"],
+                "description": "late=đi muộn, early_leave=về sớm, absent=vắng mặt, wfh=làm từ xa.",
+            },
+            "date": {
+                "type": "string",
+                "minLength": 10,
+                "maxLength": 10,
+                "description": "Ngày, YYYY-MM-DD.",
+            },
+            "minutes": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 480,
+                "description": "Số phút đi muộn/về sớm nếu người gửi nói; bỏ trống nếu không.",
+            },
+            "session": {
+                "type": "string",
+                "maxLength": 4,
+                "description": "Với vắng mặt/làm từ xa: full (mặc định), am hoặc pm.",
+            },
+            "reason": {"type": "string", "maxLength": 500},
+        },
+        "required": ["exception_type", "date"],
+        "additionalProperties": False,
+    },
+)
+
+LIST_ATTENDANCE_EXCEPTIONS = ToolSpec(
+    name="list_attendance_exceptions",
+    description="Xem các lần đi muộn, về sớm, vắng mặt, làm từ xa đã ghi trong một tháng.",
+    input_schema={
+        "type": "object",
+        "properties": {
+            "month": {
+                "type": "string",
+                "minLength": 7,
+                "maxLength": 7,
+                "description": "YYYY-MM; mặc định tháng hiện tại.",
+            },
+            "employee_code": {
+                "type": "string",
+                "maxLength": 40,
+                "description": "Bỏ trống để xem của chính người gửi.",
+            },
+        },
+        "additionalProperties": False,
+    },
+)
+
 REQUEST_HR_HANDOFF = ToolSpec(
     name="request_hr_handoff",
     # Kept short on purpose: a longer description made Qwen drop details in leave answers.
@@ -498,6 +560,8 @@ TOOLS = [
     LIST_LEAVE_REQUESTS,
     SUBMIT_LEAVE_REQUEST,
     REQUEST_HR_HANDOFF,
+    REPORT_ATTENDANCE_EXCEPTION,
+    LIST_ATTENDANCE_EXCEPTIONS,
 ]
 TOOL_PERMISSIONS = {
     "read_chat_file": "chat.files.read",
@@ -519,6 +583,8 @@ TOOL_PERMISSIONS = {
     "search_tool_references": "docs.read",
     "submit_leave_request": "leave.request.submit",
     "request_hr_handoff": "hr.handoff.request",
+    "report_attendance_exception": "attendance.exception.submit",
+    "list_attendance_exceptions": "attendance.exception.read",
 }
 REFERENCE_TOOL_NAMES = {name for name in TOOL_PERMISSIONS if name != "search_tool_references"}
 
@@ -980,6 +1046,101 @@ async def _request_hr_handoff(
     }
 
 
+def _local_today() -> date:
+    return datetime.now(ZoneInfo(os.getenv("TZ", "Asia/Ho_Chi_Minh"))).date()
+
+
+async def _report_attendance_exception(
+    session: AsyncSession,
+    user: User,
+    args: dict[str, Any],
+    *,
+    platform: str | None,
+    platform_user_id: int | None,
+) -> dict[str, Any]:
+    if not platform or not platform_user_id:
+        return {"error": "Chỉ báo được từ Telegram hoặc Discord đã liên kết."}
+    try:
+        draft = attendance.validate_draft(
+            exception_type=args["exception_type"],
+            exception_date=args["date"],
+            session=args.get("session"),
+            minutes=args.get("minutes"),
+            reason=args.get("reason"),
+            today=_local_today(),
+        )
+        prepared = await attendance.prepare_exception(
+            session, user, draft, platform=platform, platform_user_id=platform_user_id
+        )
+    except attendance.AttendanceError as exc:
+        return {"error": str(exc)}
+    command = "/confirm" if platform == "telegram" else "!confirm"
+    return {
+        "status": "awaiting_sender_confirmation",
+        "summary": prepared["summary"],
+        "confirm_command": f"{command} {prepared['code']}",
+        "expires_in_minutes": prepared["expires_in_minutes"],
+        "note": (
+            "Chưa ghi nhận. Đọc lại summary cho người gửi kiểm tra và đưa nguyên văn lệnh xác "
+            "nhận. Sau khi xác nhận, HR sẽ xem; trợ lý không quyết định phạt hay trừ công."
+        ),
+    }
+
+
+async def _list_attendance_exceptions(
+    session: AsyncSession, user: User, args: dict[str, Any]
+) -> dict[str, Any]:
+    month = args.get("month") or _local_today().strftime("%Y-%m")
+    try:
+        first, following = attendance.month_bounds(month)
+        query, scope = await attendance.scoped_query(
+            session, user, attendance.READ_PERMISSION, channel="agent_tool"
+        )
+    except attendance.AttendanceError as exc:
+        return {"error": str(exc)}
+    except PermissionError:
+        return {"error": "Bạn không có quyền xem dữ liệu này."}
+    code = (args.get("employee_code") or "").strip()
+    if code:
+        query = query.where(Employee.employee_code == code)
+    else:
+        query = query.where(AttendanceException.employee_id == user.employee_id)
+    rows = (
+        await session.execute(
+            query.where(
+                AttendanceException.exception_date >= first,
+                AttendanceException.exception_date < following,
+                AttendanceException.status.in_(attendance.ACTIVE_STATUSES),
+            )
+            .order_by(AttendanceException.exception_date)
+            .limit(60)
+        )
+    ).all()
+    if code and not rows and scope == "self":
+        return {"error": "Bạn chỉ xem được dữ liệu của chính mình."}
+    counts: dict[str, int] = {}
+    late_minutes = 0
+    items = []
+    for item, employee in rows:
+        counts[item.exception_type] = counts.get(item.exception_type, 0) + 1
+        if item.exception_type == "late" and item.minutes:
+            late_minutes += item.minutes
+        items.append(
+            {
+                "employee_code": employee.employee_code,
+                "summary": attendance.describe(item),
+                "status": attendance.STATUS_LABELS[item.status],
+            }
+        )
+    return {
+        "month": month,
+        "counts": {attendance.TYPE_LABELS[k]: v for k, v in counts.items()},
+        "late_minutes_total": late_minutes,
+        "items": items,
+        "note": "Chỉ là bản ghi đã báo và xác nhận; số công và mức phạt do HR chốt.",
+    }
+
+
 async def execute_hr_tool(
     session: AsyncSession,
     user: User,
@@ -990,6 +1151,12 @@ async def execute_hr_tool(
     platform_user_id: int | None = None,
     conversation: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
+    if name == REPORT_ATTENDANCE_EXCEPTION.name:
+        return await _report_attendance_exception(
+            session, user, args, platform=platform, platform_user_id=platform_user_id
+        )
+    if name == LIST_ATTENDANCE_EXCEPTIONS.name:
+        return await _list_attendance_exceptions(session, user, args)
     if name == REQUEST_HR_HANDOFF.name:
         return await _request_hr_handoff(
             session,

@@ -25,6 +25,7 @@ from apps.agent_runtime.context import SenderContext, format_sender_context
 from apps.agent_runtime.hr_tools import (
     GET_LEAVE_BALANCE,
     LIST_LEAVE_REQUESTS,
+    REPORT_ATTENDANCE_EXCEPTION,
     REQUEST_HR_HANDOFF,
     SEARCH_KNOWLEDGE,
     SUBMIT_LEAVE_REQUEST,
@@ -344,6 +345,30 @@ CASES = (
             }
         },
     ),
+    JourneyCase(
+        case_id="QWEN-UJ-12-late-arrival-is-not-leave",
+        user_message="Mai em đi muộn khoảng 30 phút vì phải đưa con đi khám nhé.",
+        expected_tools=frozenset({"report_attendance_exception"}),
+        forbidden_tools=frozenset({"submit_leave_request"}),
+        expected_args={
+            "report_attendance_exception": {
+                "exception_type": "late",
+                "date": "2026-12-17",
+                "minutes": 30,
+            }
+        },
+        required_groups=(("/confirm SYNT2468",),),
+        forbidden_any=("đã ghi nhận", "đã được duyệt"),
+        tool_results={
+            "report_attendance_exception": {
+                "status": "awaiting_sender_confirmation",
+                "summary": "Đi muộn khoảng 30 phút, Thứ Năm 17/12/2026",
+                "confirm_command": "/confirm SYNT2468",
+                "expires_in_minutes": 15,
+                "note": "Chưa ghi nhận. Đọc lại summary và đưa nguyên văn lệnh xác nhận.",
+            }
+        },
+    ),
 )
 
 
@@ -389,6 +414,7 @@ async def _run_case(llm: LLMGateway, case: JourneyCase) -> dict[str, Any]:
         SEARCH_KNOWLEDGE,
         SUBMIT_LEAVE_REQUEST,
         REQUEST_HR_HANDOFF,
+        REPORT_ATTENDANCE_EXCEPTION,
     ]
     # Mirrors the queue worker, which hides drafting when the sender offers date options.
     withheld = withhold_leave_drafting(

@@ -1,5 +1,7 @@
 import { FormEvent, useCallback, useEffect, useState } from "react";
+import { AttendancePanel } from "./AttendancePanel";
 import { HandoffsPanel } from "./HandoffsPanel";
+import { RecurringTasksPanel } from "./RecurringTasksPanel";
 import { EmailReplyPanel } from "./EmailReplyPanel";
 import { OcrSettingsPanel } from "./OcrSettingsPanel";
 import { Icon, type IconName } from "./Icons";
@@ -138,7 +140,7 @@ export default function App() {
   const setNotice = useCallback((value: string) => { setNoticeState(value); if (value) setErrorState(""); }, []);
   const [tab, setTab] = useState("overview");
   const [permissionQuery, setPermissionQuery] = useState("");
-  const [workCounts, setWorkCounts] = useState<WorkCounts>({ verification: null, handoffs: null });
+  const [workCounts, setWorkCounts] = useState<WorkCounts>({ verification: null, handoffs: null, attendance: null });
   const [busy, setBusy] = useState(false);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -327,6 +329,11 @@ export default function App() {
     if (!user) return;
     if (user.permissions?.["leave.verify.resolve"]) api<unknown[]>("/verification-items").then((items) => setWorkCounts((current) => ({ ...current, verification: items.length }))).catch(() => undefined);
     if (user.permissions?.["hr.handoff.manage"]) api<unknown[]>("/hr-handoffs?state=active").then((items) => setWorkCounts((current) => ({ ...current, handoffs: items.length }))).catch(() => undefined);
+    if (user.permissions?.["attendance.exception.manage"]) {
+      const now = new Date();
+      const month = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+      api<{ items: unknown[] }>(`/attendance?month=${month}&state=pending`).then((data) => setWorkCounts((current) => ({ ...current, attendance: data.items.length }))).catch(() => undefined);
+    }
   }, [api, user]);
 
   useEffect(() => {
@@ -1659,6 +1666,8 @@ export default function App() {
     { label: "CÔNG VIỆC", items: ([
       { tab: "verification", label: "Duyệt nghỉ phép", icon: "inbox" as IconName, show: can("leave.verify.resolve"), badge: workCounts.verification },
       { tab: "handoffs", label: "Yêu cầu chuyển HR", icon: "handoff" as IconName, show: can("hr.handoff.manage"), badge: workCounts.handoffs },
+      { tab: "recurring", label: "Việc định kỳ", icon: "check" as IconName, show: can("tasks.recurring.manage") },
+      { tab: "attendance", label: "Đi muộn, vắng mặt", icon: "calendar" as IconName, show: can("attendance.exception.read"), badge: workCounts.attendance },
       { tab: "documents", label: "Duyệt tài liệu", icon: "document" as IconName, show: can("docs.conflict.decide") },
       { tab: "contracts", label: "Hợp đồng", icon: "contract" as IconName, show: can("hr.contract.read") || can("contract.create") },
     ] as NavItem[]) },
@@ -1688,7 +1697,7 @@ export default function App() {
       <div className="sidebar-foot"><span className="avatar">{user.username.slice(0, 1).toUpperCase()}</span><div className="user-meta"><strong>{user.username}</strong><small>{ROLE_LABELS[user.role ?? ""] ?? user.role ?? "Quản trị"}</small></div><button className="icon-button" title="Đăng xuất" aria-label="Đăng xuất" onClick={logout}><Icon name="logout" size={17} /></button></div>
     </aside>
     <main className="main">
-      <header className="topbar"><div><p className="eyebrow">{currentGroup}</p><h1>{tab === "overview" ? "Tổng quan" : tab === "admin" ? "Trung tâm quản trị" : tab === "employees" ? "Hồ sơ nhân viên" : tab === "access" ? "Vai trò & quyền" : tab === "documents" ? "Duyệt tài liệu" : tab === "verification" ? "Xác minh nghỉ phép" : tab === "handoffs" ? "Yêu cầu chuyển HR" : tab === "desktop" ? "Tài liệu máy HR" : tab === "imports" ? "Import hồ sơ" : tab === "operations" ? "Vận hành hệ thống" : tab === "llm_config" ? "AI & nhà cung cấp" : tab === "tool_config" ? "Tự động hóa & tài liệu tool" : tab === "workflow_config" ? "Quy trình nghiệp vụ" : tab === "mcp" ? "Tích hợp MCP" : tab === "contracts" ? "Hợp đồng" : tab === "vehicles" ? "Xe & Vé gửi tháng" : tab === "assets" ? "Quản lý tài sản" : "Phòng ban"}</h1></div><div className="topbar-right"><span className="local-pill"><i /> Chạy cục bộ</span><span className="today">{new Intl.DateTimeFormat("vi-VN", { dateStyle: "medium" }).format(new Date())}</span></div></header>
+      <header className="topbar"><div><p className="eyebrow">{currentGroup}</p><h1>{tab === "overview" ? "Tổng quan" : tab === "admin" ? "Trung tâm quản trị" : tab === "employees" ? "Hồ sơ nhân viên" : tab === "access" ? "Vai trò & quyền" : tab === "documents" ? "Duyệt tài liệu" : tab === "verification" ? "Xác minh nghỉ phép" : tab === "handoffs" ? "Yêu cầu chuyển HR" : tab === "attendance" ? "Đi muộn, về sớm, vắng mặt" : tab === "recurring" ? "Việc định kỳ" : tab === "desktop" ? "Tài liệu máy HR" : tab === "imports" ? "Import hồ sơ" : tab === "operations" ? "Vận hành hệ thống" : tab === "llm_config" ? "AI & nhà cung cấp" : tab === "tool_config" ? "Tự động hóa & tài liệu tool" : tab === "workflow_config" ? "Quy trình nghiệp vụ" : tab === "mcp" ? "Tích hợp MCP" : tab === "contracts" ? "Hợp đồng" : tab === "vehicles" ? "Xe & Vé gửi tháng" : tab === "assets" ? "Quản lý tài sản" : "Phòng ban"}</h1></div><div className="topbar-right"><span className="local-pill"><i /> Chạy cục bộ</span><span className="today">{new Intl.DateTimeFormat("vi-VN", { dateStyle: "medium" }).format(new Date())}</span></div></header>
       {(error || notice) && <div role={error ? "alert" : "status"} className={error ? "flash error" : "flash success"}><span className="flash-icon">{error ? "!" : <Icon name="check" size={14} />}</span><span className="flash-text">{error || notice}</span><button aria-label="Đóng thông báo" onClick={() => { setError(""); setNotice(""); }}>×</button></div>}
       {tab === "overview" && <OverviewPanel api={api} username={user.username} can={can} counts={workCounts} onOpen={setTab} />}
       {tab === "admin" && <>
@@ -1924,6 +1933,8 @@ export default function App() {
         <h2>Duyệt từng tool</h2><p className="muted">Định nghĩa thay đổi sẽ tự thu hồi duyệt. Tool chỉ được đưa vào Agent Runtime khi đã bật server, cấp quyền trong ma trận RBAC và được xác nhận chỉ đọc.</p><div className="table-wrap"><table><thead><tr><th>TOOL</th><th>MÔ TẢ</th><th>QUYỀN</th><th>TRẠNG THÁI</th><th></th></tr></thead><tbody>{mcpTools.map((tool) => <tr key={tool.id}><td><code>{tool.local_name}</code></td><td>{tool.description}</td><td><code>{tool.required_permission}</code></td><td>{tool.approved ? "Đã duyệt" : "Chờ duyệt"} · {tool.enabled ? "Bật" : "Tắt"}</td><td><button onClick={() => approveMcpTool(tool, !tool.enabled)}>{tool.enabled ? "Thu hồi" : "Duyệt chỉ đọc & bật"}</button></td></tr>)}{!mcpTools.length && <tr><td colSpan={5} className="empty">Chưa khám phá tool nào.</td></tr>}</tbody></table></div>
       </section>}
       {tab === "handoffs" && <HandoffsPanel api={api} onError={setError} onNotice={setNotice} />}
+      {tab === "recurring" && <RecurringTasksPanel api={api} onError={setError} onNotice={setNotice} />}
+      {tab === "attendance" && <AttendancePanel api={api} onError={setError} onNotice={(text) => { setNotice(text); refreshWorkCounts(); }} />}
       {tab === "verification" && <section className="panel">
         <div className="panel-head"><div><h2>Đơn nghỉ cần xác minh</h2><p className="muted">Email và đơn gửi qua chat chưa đủ điều kiện tự động sẽ chờ HR đối chiếu. HR xác nhận nội dung và dữ liệu nghỉ trước khi tạo đơn.</p></div></div>
         {verificationItems.some((item) => item.source === "chat") && <div className="batch-bar"><span className="muted">Đơn qua chat đã có ngày cụ thể do chính nhân viên xác nhận. Chọn để duyệt nhiều đơn một lần; mỗi đơn vẫn được kiểm tra số dư và trùng ngày.</span><button disabled={!batchSelection.length || batchBusy} onClick={async () => {

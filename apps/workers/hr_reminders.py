@@ -1,4 +1,4 @@
-"""Daily proactive reminders for HR: expiring contracts and leave requests waiting too long.
+"""Daily reminders for HR: recurring tasks, expiring contracts and requests waiting too long.
 
 Each recipient gets at most one digest per local day through the Executive Bot. Every
 contract line is filtered by the recipient's own scope, so a reminder never shows more
@@ -11,7 +11,7 @@ import asyncio
 import logging
 import os
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -25,9 +25,11 @@ from apps.core.app.logging import configure_logging
 from apps.core.app.models.assistant import HrHandoff
 from apps.core.app.models.email import VerificationItem
 from apps.core.app.models.hr import (
+    AttendanceException,
     Employee,
     EmployeeContract,
     Permission,
+    RecurringTask,
     RolePermission,
     User,
 )
@@ -36,6 +38,10 @@ from apps.core.app.rbac.authorize import ResourceContext, authorize
 from apps.core.app.services.audit import append_audit
 from apps.core.app.services.direct_messages import any_bot_configured, send_to_user
 from apps.core.app.services.hr_handoffs import MANAGE_PERMISSION, can_manage
+from apps.core.app.services.recurring_tasks import (
+    MANAGE_PERMISSION as TASKS_MANAGE_PERMISSION,
+)
+from apps.core.app.services.recurring_tasks import due_line, reminder_for
 from apps.workers.heartbeats import heartbeat_loop
 
 logger = logging.getLogger("officepilot.hr_reminders")
@@ -45,6 +51,15 @@ MAX_LINES_PER_SECTION = 15
 CONTRACT_PERMISSION = "contract.create"
 VERIFY_PERMISSION = "leave.verify.resolve"
 HANDOFF_PERMISSION = MANAGE_PERMISSION
+TASKS_PERMISSION = TASKS_MANAGE_PERMISSION
+ATTENDANCE_PERMISSION = "attendance.exception.manage"
+DIGEST_PERMISSIONS = (
+    CONTRACT_PERMISSION,
+    VERIFY_PERMISSION,
+    HANDOFF_PERMISSION,
+    TASKS_PERMISSION,
+    ATTENDANCE_PERMISSION,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,6 +77,12 @@ class ContractLine:
     employee_name: str
     contract_no: str
     end_date: date
+
+
+@dataclass(frozen=True, slots=True)
+class TaskLines:
+    dated: list[str] = field(default_factory=list)
+    daily: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,12 +114,32 @@ def format_digest(
     contracts: list[ContractLine],
     stale: list[StaleLine],
     handoff_hours: list[int] | None = None,
+    tasks: TaskLines | None = None,
+    attendance_pending: int = 0,
 ) -> str | None:
     """Return the reminder text, or None when there is nothing to report."""
     handoff_hours = handoff_hours or []
-    if not contracts and not stale and not handoff_hours:
+    tasks = tasks or TaskLines()
+    if (
+        not contracts
+        and not stale
+        and not handoff_hours
+        and not tasks.dated
+        and not tasks.daily
+        and not attendance_pending
+    ):
         return None
     lines = [f"OfficePilot – nhắc việc HR ngày {today:%d/%m/%Y}"]
+    if tasks.dated or tasks.daily:
+        lines.append("")
+        lines.append(f"Việc định kỳ hôm nay ({len(tasks.dated) + len(tasks.daily)}):")
+        lines.extend(tasks.dated[:MAX_LINES_PER_SECTION])
+        if len(tasks.dated) > MAX_LINES_PER_SECTION:
+            lines.append(f"- … và {len(tasks.dated) - MAX_LINES_PER_SECTION} việc khác")
+        if tasks.daily:
+            shown = "; ".join(tasks.daily[:8])
+            more = f"; … (+{len(tasks.daily) - 8})" if len(tasks.daily) > 8 else ""
+            lines.append(f"- Hằng ngày: {shown}{more}")
     if contracts:
         lines.append("")
         lines.append(f"Hợp đồng sắp hết hạn ({len(contracts)}):")
@@ -134,6 +175,12 @@ def format_digest(
         lines.append(
             f"Yêu cầu nhân viên nhờ trợ lý chuyển HR chưa trả lời: {len(handoff_hours)}; "
             f"lâu nhất {max(handoff_hours)} giờ."
+        )
+    if attendance_pending:
+        lines.append("")
+        lines.append(
+            "Đi muộn, về sớm, vắng mặt nhân viên đã báo qua chat, chờ HR xem: "
+            f"{attendance_pending}."
         )
     lines.append("")
     lines.append("Mở Dashboard để xử lý.")
@@ -191,12 +238,43 @@ async def open_handoffs(session: AsyncSession) -> list[HrHandoff]:
     return list(rows.all())
 
 
+async def due_tasks(session: AsyncSession, today: date) -> TaskLines:
+    rows = (
+        await session.scalars(
+            select(RecurringTask)
+            .where(RecurringTask.active.is_(True), RecurringTask.frequency != "on_demand")
+            .order_by(RecurringTask.category, RecurringTask.title)
+        )
+    ).all()
+    dated: list[str] = []
+    daily: list[str] = []
+    for task in rows:
+        occurrence = reminder_for(task, today)
+        if occurrence is None:
+            continue
+        if task.frequency == "daily":
+            daily.append(task.title)
+        else:
+            dated.append(due_line(task.title, task, today, occurrence))
+    return TaskLines(dated=dated, daily=daily)
+
+
+async def pending_attendance(session: AsyncSession) -> list[Employee]:
+    """One employee row per record still waiting for HR to look at it."""
+    rows = await session.execute(
+        select(Employee)
+        .join(AttendanceException, AttendanceException.employee_id == Employee.id)
+        .where(AttendanceException.status == "logged")
+    )
+    return [row[0] for row in rows.all()]
+
+
 async def _candidates(session: AsyncSession) -> list[User]:
     """Linked active users whose role grants one of the reminder permissions."""
     granted = (
         select(RolePermission.role_id)
         .join(Permission, Permission.id == RolePermission.permission_id)
-        .where(Permission.code.in_((CONTRACT_PERMISSION, VERIFY_PERMISSION, HANDOFF_PERMISSION)))
+        .where(Permission.code.in_(DIGEST_PERMISSIONS))
     )
     rows = await session.scalars(
         select(User).where(
@@ -215,8 +293,11 @@ async def build_digests(
     contracts = await expiring_contracts(session, today, config.contract_days)
     stale = await stale_verifications(session, now, config.stale_hours)
     handoffs = await open_handoffs(session)
-    if not contracts and not stale and not handoffs:
-        return {}
+    tasks = await due_tasks(session, today)
+    attendance_rows = await pending_attendance(session)
+    if not contracts and not stale and not handoffs and not tasks.dated and not tasks.daily:
+        if not attendance_rows:
+            return {}
     digests: dict[uuid.UUID, tuple[User, str]] = {}
     for user in await _candidates(session):
         channel = "hr_reminders"
@@ -257,7 +338,29 @@ async def build_digests(
                     if decision.effective_scope == "all" or await can_manage(session, user, item):
                         waited = now - (item.confirmed_at or item.created_at)
                         handoff_hours.append(int(waited.total_seconds() // 3600))
-        text = format_digest(today, visible, waiting, handoff_hours)
+        my_tasks = (
+            tasks
+            if (tasks.dated or tasks.daily)
+            and (await authorize(session, user, TASKS_PERMISSION, channel=channel)).allowed
+            else TaskLines()
+        )
+        attendance_count = 0
+        if attendance_rows:
+            decision = await authorize(session, user, ATTENDANCE_PERMISSION, channel=channel)
+            if decision.allowed:
+                for employee in attendance_rows:
+                    scope = ResourceContext(
+                        employee_id=employee.id, department_id=employee.department_id
+                    )
+                    if decision.effective_scope == "all" or (
+                        await authorize(
+                            session, user, ATTENDANCE_PERMISSION, scope, channel=channel
+                        )
+                    ).allowed:
+                        attendance_count += 1
+        text = format_digest(
+            today, visible, waiting, handoff_hours, my_tasks, attendance_pending=attendance_count
+        )
         if text:
             digests[user.id] = (user, text)
     return digests

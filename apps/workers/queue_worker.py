@@ -72,7 +72,14 @@ async def _save_history(key: tuple[str, str, str], messages: list[Any]) -> None:
         logger.exception("Could not persist agent session")
 
 
-CONFIRMING_TOOLS = frozenset({"browser_operate", "submit_leave_request", "request_hr_handoff"})
+CONFIRMING_TOOLS = frozenset(
+    {
+        "browser_operate",
+        "submit_leave_request",
+        "request_hr_handoff",
+        "report_attendance_exception",
+    }
+)
 CONFIRMATION_CODE = re.compile(r"[A-HJ-NP-Z2-9]{8}")
 
 

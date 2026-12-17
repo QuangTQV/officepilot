@@ -213,3 +213,20 @@ td>button:only-child:not(.primary):not(.danger-link):hover{background:#eef4ef;bo
 .rated-q{margin:6px 0;white-space:pre-wrap;overflow-wrap:anywhere}
 .rated-a{white-space:pre-wrap;overflow-wrap:anywhere;color:var(--muted,#4b5a51)}
 .rated-down-title{font-size:13px;margin:4px 0 10px;color:#4c5e54}
+
+/* Attendance exceptions */
+.attendance-filters{display:flex;align-items:flex-end;gap:12px;flex-wrap:wrap}
+.attendance-filters label{display:grid;gap:4px;font-size:12px;color:#5b6b63}
+.attendance-summary{margin-bottom:14px}
+.reason-chip.attendance-late{background:#fff4e5;color:#8a5300}
+.reason-chip.attendance-early_leave{background:#f3eefb;color:#5b3f8c}
+.reason-chip.attendance-absent{background:#fdecec;color:#9b2c2c}
+.reason-chip.attendance-wfh{background:#e9f5ee;color:#2f6b47}
+
+/* Recurring tasks */
+.recurring-form{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:10px 14px;margin-bottom:14px}
+.recurring-form h3,.recurring-form .wide,.recurring-form .checkbox-row,.recurring-form .actions{grid-column:1/-1}
+.recurring-form label{display:grid;gap:4px;font-size:13px;color:#4b5a52}
+.recurring-form .checkbox-row{display:flex;align-items:center;gap:8px}
+.recurring-form .actions{display:flex;justify-content:flex-end;gap:8px}
+tr.row-muted td{opacity:.6}
