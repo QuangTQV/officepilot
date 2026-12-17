@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 MAX_DISCORD_SNOWFLAKE = 9_223_372_036_854_775_807
 
 
-def _parse_discord_snowflake(value: Any) -> int | None:
+def parse_discord_snowflake(value: Any) -> int | None:
     if value is None:
         return None
     if isinstance(value, bool):
@@ -62,20 +62,22 @@ class UserCreate(BaseModel):
     role_id: uuid.UUID
     employee_id: uuid.UUID | None = None
     discord_user_id: int | None = None
+    overwrite_discord: bool = False
 
     @field_validator("discord_user_id", mode="before")
     @classmethod
     def validate_discord_user_id(cls, value: Any) -> int | None:
-        return _parse_discord_snowflake(value)
+        return parse_discord_snowflake(value)
 
 
 class UserDiscordUpdate(BaseModel):
     discord_user_id: int | None = None
+    overwrite_discord: bool = False
 
     @field_validator("discord_user_id", mode="before")
     @classmethod
     def validate_discord_user_id(cls, value: Any) -> int | None:
-        return _parse_discord_snowflake(value)
+        return parse_discord_snowflake(value)
 
 
 class UserResponse(BaseModel):
@@ -83,6 +85,7 @@ class UserResponse(BaseModel):
     dashboard_username: str | None
     employee_id: uuid.UUID | None
     discord_user_id: str | None = None
+    reassigned_from: str | None = None
     role_id: uuid.UUID | None
     role_code: str | None
     is_active: bool

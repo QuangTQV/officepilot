@@ -1,8 +1,11 @@
 import re
 import uuid
 from datetime import date, datetime
+from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from apps.core.app.schemas.rbac import parse_discord_snowflake
 
 
 class EmployeeCreate(BaseModel):
@@ -38,8 +41,15 @@ class EmployeeCreate(BaseModel):
     yunatt_employee_id: str | None = Field(default=None, max_length=60)
     notion_email: str | None = Field(default=None, max_length=320)
     discord_username: str | None = Field(default=None, max_length=120)
+    discord_user_id: int | None = None
+    overwrite_discord: bool = False
     facebook_url: str | None = None
     notes: str | None = None
+
+    @field_validator("discord_user_id", mode="before")
+    @classmethod
+    def validate_discord_user_id(cls, value: Any) -> int | None:
+        return parse_discord_snowflake(value)
 
     @model_validator(mode="after")
     def validate_employee(self) -> "EmployeeCreate":
@@ -83,8 +93,15 @@ class EmployeeUpdate(BaseModel):
     yunatt_employee_id: str | None = Field(default=None, max_length=60)
     notion_email: str | None = Field(default=None, max_length=320)
     discord_username: str | None = Field(default=None, max_length=120)
+    discord_user_id: int | None = None
+    overwrite_discord: bool = False
     facebook_url: str | None = None
     notes: str | None = None
+
+    @field_validator("discord_user_id", mode="before")
+    @classmethod
+    def validate_discord_user_id(cls, value: Any) -> int | None:
+        return parse_discord_snowflake(value)
 
     @model_validator(mode="after")
     def validate_employee(self) -> "EmployeeUpdate":
@@ -134,6 +151,8 @@ class EmployeeResponse(BaseModel):
     yunatt_employee_id: str | None = None
     notion_email: str | None = None
     discord_username: str | None = None
+    discord_user_id: str | None = None
+    reassigned_from: str | None = None
     facebook_url: str | None = None
     row_version: int = 1
     notes: str | None
