@@ -155,3 +155,9 @@ Cập nhật: 2026-12-15. Memory là tóm tắt trạng thái, không thay thế
 - `apps/workers/backup_worker.py`: luôn giữ bản `.opb` mã hóa trong `BACKUP_DIR` (chmod 600, giữ theo cài đặt Dashboard hoặc `BACKUP_RETENTION`), Drive chỉ khi có `BACKUP_DRIVE_FOLDER_ID`; lịch `BACKUP_CRON` hỗ trợ hằng ngày (`0 2 * * *`, Dashboard weekday -1); mỗi `BACKUP_DRILL_DAYS` tự khôi phục vào DB tạm (`run_restore_drill`), lưu kết quả `system_settings.backup_restore_drill`, lỗi thì tạo Incident + báo.
 - Logic khôi phục chuyển sang `apps/workers/backup_restore.py` (scripts/restore.py dùng lại). API `GET /backups/restore-drill`; tab Vận hành hiện kết quả.
 - `deploy/macos/officepilot.sh` (install/restart/status/logs/uninstall) cài LaunchAgent cho core, worker, gateway, reminders, backup, dashboard (vite preview 5174); `.env.local` cho cấu hình riêng máy. Windows thêm dịch vụ Reminders, Backup.
+
+## 2026-12-18 – Desktop Agent qua chat và tự khởi động lại
+- Tool chat mới: `edit_spreadsheet`, `transform_pdf`, `list_printers`, `print_document` (apps/agent_runtime/action_tools.py). Ghi/in đi qua AgentAction (kind `xlsx_edit`, `pdf_transform`, `print_file`, migration `0040`), executor `_execute_desktop` trong agent_actions.py gọi Desktop Agent bằng `services/desktop_client.py` với internal token.
+- Quyền mới `documents.print` (CEO, Phó giám đốc). Desktop Agent in được qua CUPS trên macOS/Linux; thư mục `HR_AI/documents` được phép in.
+- `deploy/macos/officepilot.sh` cài thêm dịch vụ `desktop` (scripts/run_desktop_agent.py).
+- Test: tests/test_desktop_chat_actions.py (validation, CUPS giả lập, luồng xác nhận trên PostgreSQL). Chưa thử máy in thật (máy Mac này không có máy in) và chưa thử trên Windows.

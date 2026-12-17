@@ -218,6 +218,25 @@ TOOL_INFO: dict[str, ToolInfo] = {
         "Soạn giấy tờ từ mẫu Word", "self_service",
         "Điền hồ sơ tự động, người gửi xác nhận mã rồi nhận file; HR kiểm tra và ký.",
     ),
+    "edit_spreadsheet": ToolInfo(
+        "Sửa ô trong file Excel", "desktop",
+        "Chỉ file trong sandbox; lưu thành file mới, không công thức; người gửi xác nhận mã.",
+        "Vận hành, máy HR & sao lưu", "operations",
+    ),
+    "transform_pdf": ToolInfo(
+        "Ghép, tách, xoay PDF", "desktop",
+        "Chỉ file trong sandbox; lưu thành file mới; người gửi xác nhận mã.",
+        "Vận hành, máy HR & sao lưu", "operations",
+    ),
+    "list_printers": ToolInfo(
+        "Xem máy in trên máy HR", "desktop", "Chỉ tên máy in.",
+        "Vận hành, máy HR & sao lưu", "operations",
+    ),
+    "print_document": ToolInfo(
+        "In tài liệu trên máy HR", "desktop",
+        "Chỉ PDF/DOCX trong thư mục giấy tờ, hợp đồng; kiểm tra hash file; người gửi xác nhận mã.",
+        "Vận hành, máy HR & sao lưu", "operations",
+    ),
 }
 
 RISK_ORDER = {"low": 0, "medium": 1, "high": 2, "critical": 3}

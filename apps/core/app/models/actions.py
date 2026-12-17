@@ -23,7 +23,16 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from apps.core.app.models.base import Base
 
-ACTION_KINDS = ("cancel_request", "handoff_reply", "announcement", "document", "company_event")
+ACTION_KINDS = (
+    "cancel_request",
+    "handoff_reply",
+    "announcement",
+    "document",
+    "company_event",
+    "xlsx_edit",
+    "pdf_transform",
+    "print_file",
+)
 EVENT_KINDS = ("holiday", "event", "notice")
 ACTION_STATUSES = ("awaiting_confirmation", "done", "failed", "cancelled", "expired")
 OUTBOX_SOURCES = ("reminder", "announcement")

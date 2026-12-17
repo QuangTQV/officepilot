@@ -20,7 +20,7 @@ PATH_VALUE="$APP_DIR/.venv/bin:${PG_BIN:+$PG_BIN:}/opt/homebrew/bin:/usr/local/b
 
 services() {
   if [[ -n "$OFFICEPILOT_SERVICES" ]]; then echo "$OFFICEPILOT_SERVICES"; return; fi
-  local list="core worker gateway reminders backup dashboard"
+  local list="core worker gateway reminders backup desktop dashboard"
   if grep -qs '^GOOGLE_OAUTH_TOKEN_FILE=.' "$APP_DIR/.env" "$APP_DIR/.env.local"; then
     list="$list gmail"
   fi

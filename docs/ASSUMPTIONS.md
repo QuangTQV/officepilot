@@ -146,3 +146,8 @@
 - Sao lưu mặc định hằng ngày 02:00, giữ 14 bản mã hóa trên máy; Google Drive là tùy chọn. Bản trên máy không đủ khi máy hỏng: cần chép định kỳ ra nơi khác (Drive hoặc ổ ngoài) và cất khóa `BACKUP_ENCRYPTION_KEY` ở nơi an toàn ngoài máy.
 - Mỗi 7 ngày, worker tự khôi phục bản mới nhất vào một DB tạm cùng máy chủ PostgreSQL (cần quyền CREATEDB), so khớp phiên bản schema và danh sách bảng rồi xóa DB tạm. Thất bại thì tạo sự cố và báo Superadmin/CEO.
 - Trên macOS các tiến trình chạy bằng LaunchAgent của người dùng (chỉ chạy khi người dùng đó đăng nhập); máy chủ thật nên dùng dịch vụ hệ thống (Windows NSSM hoặc systemd).
+
+## Sửa Excel, xử lý PDF và in qua chat (18/12/2026)
+- Quyền mới `documents.print` (in tài liệu trên máy HR) được cấp mặc định giống `contract.print`: CEO và Phó giám đốc. HR và Superadmin không có quyền ghi file/in qua chat cho tới khi Superadmin cấp trong **Vai trò & quyền** [CẦN CHỐT].
+- Sửa Excel và xử lý PDF luôn tạo **file mới**, không ghi đè file gốc; qua chat giới hạn 50 ô mỗi lần, không nhận công thức. In tối đa 5 bản mỗi lệnh.
+- Hệ thống chỉ biết lệnh in đã được gửi tới hàng đợi máy in, không xác nhận được giấy đã in xong; bot nói rõ điều này.

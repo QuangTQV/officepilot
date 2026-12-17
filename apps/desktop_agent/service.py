@@ -802,7 +802,11 @@ async def transform_pdf(
 def _printable_path(raw: str) -> Path:
     path = _path(raw)
     root = get_root()
-    allowed = [root / "HR_AI" / "contracts", root / "HR_AI" / "workspace"]
+    allowed = [
+        root / "HR_AI" / "contracts",
+        root / "HR_AI" / "workspace",
+        root / "HR_AI" / "documents",
+    ]
     if not any(path == base or base in path.parents for base in allowed):
         raise HTTPException(403, "Tệp không nằm trong thư mục được phép in")
     if not path.is_file() or path.stat().st_size > 50_000_000:
@@ -810,6 +814,34 @@ def _printable_path(raw: str) -> Path:
     if path.suffix.casefold() not in {".pdf", ".docx"}:
         raise HTTPException(415, "Chỉ hỗ trợ PDF và DOCX")
     return path
+
+
+def _windows_printers() -> set[str] | None:
+    """Printer names on Windows, or None when this is not Windows."""
+    try:
+        import win32print
+    except ImportError:
+        return None
+    try:
+        return {item[2] for item in win32print.EnumPrinters(2)}
+    except Exception as exc:
+        raise HTTPException(503, "Không đọc được danh sách máy in") from exc
+
+
+def _cups_printers() -> set[str]:
+    """Printer names from CUPS (macOS, Linux)."""
+    lpstat = shutil.which("lpstat")
+    if lpstat is None:
+        raise HTTPException(503, "Máy này chưa có hệ thống in (Windows hoặc CUPS)")
+    result = subprocess.run([lpstat, "-e"], capture_output=True, text=True, timeout=15)
+    if result.returncode != 0 and result.stdout.strip() == "":
+        return set()
+    return {line.strip() for line in result.stdout.splitlines() if line.strip()}
+
+
+def _printers() -> set[str]:
+    found = _windows_printers()
+    return found if found is not None else _cups_printers()
 
 
 def _sha256(path: Path) -> str:
@@ -999,15 +1031,7 @@ async def inspect_print_file(
 @app.get("/print/printers")
 async def list_printers(x_internal_token: str | None = Header(default=None)) -> dict[str, object]:
     _auth(x_internal_token)
-    try:
-        import win32print
-
-        printers = sorted({item[2] for item in win32print.EnumPrinters(2)})
-    except ImportError as exc:
-        raise HTTPException(503, "Tính năng in chỉ hoạt động trên Windows") from exc
-    except Exception as exc:
-        raise HTTPException(503, "Không đọc được danh sách máy in") from exc
-    return {"printers": printers}
+    return {"printers": sorted(_printers())}
 
 
 @app.post("/print/send")
@@ -1018,14 +1042,8 @@ async def send_to_printer(
     path = _printable_path(payload.path)
     if not hmac.compare_digest(_sha256(path), payload.expected_sha256):
         raise HTTPException(409, "Tệp đã thay đổi sau khi xác nhận")
-    try:
-        import win32print
-
-        printers = {item[2] for item in win32print.EnumPrinters(2)}
-    except ImportError as exc:
-        raise HTTPException(503, "Tính năng in chỉ hoạt động trên Windows") from exc
-    except Exception as exc:
-        raise HTTPException(503, "Không đọc được danh sách máy in") from exc
+    windows = _windows_printers() is not None
+    printers = _printers()
     if payload.printer_name not in printers:
         raise HTTPException(422, "Không tìm thấy máy in đã chọn")
     printable = path
@@ -1062,23 +1080,25 @@ async def send_to_printer(
             raise HTTPException(502, "Không chuyển được DOCX sang PDF")
         printable = pdf_path
     try:
-        sumatra_path = os.getenv("SUMATRA_PDF_PATH", "")
-        sumatra = Path(sumatra_path) if sumatra_path else None
-        if sumatra is None or not sumatra.is_file():
-            raise HTTPException(503, "Cần cấu hình SumatraPDF để gửi lệnh in")
-        result = subprocess.run(
-            [
+        if windows:
+            sumatra_path = os.getenv("SUMATRA_PDF_PATH", "")
+            sumatra = Path(sumatra_path) if sumatra_path else None
+            if sumatra is None or not sumatra.is_file():
+                raise HTTPException(503, "Cần cấu hình SumatraPDF để gửi lệnh in")
+            command = [
                 str(sumatra),
                 "-print-to",
                 payload.printer_name,
                 "-print-settings",
                 f"{payload.copies}x",
                 str(printable),
-            ],
-            capture_output=True,
-            timeout=60,
-            check=False,
-        )
+            ]
+        else:
+            lp = shutil.which("lp")
+            if lp is None:
+                raise HTTPException(503, "Máy này chưa có lệnh in lp (CUPS)")
+            command = [lp, "-d", payload.printer_name, "-n", str(payload.copies), str(printable)]
+        result = subprocess.run(command, capture_output=True, timeout=60, check=False)
     except subprocess.TimeoutExpired as exc:
         raise HTTPException(504, "Hết thời gian chờ máy in") from exc
     finally:
