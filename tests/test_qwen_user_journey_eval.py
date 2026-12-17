@@ -29,10 +29,15 @@ def test_qwen_eval_only_offers_read_and_draft_tools_with_synthetic_results() -> 
 
 
 def test_qwen_eval_forbids_drafting_leave_when_dates_are_unclear() -> None:
-    unclear = {
-        "QWEN-UJ-03-ambiguous-relative-date",
-        "QWEN-UJ-06-two-periods-and-unsupported-action",
-    }
+    unclear = {"QWEN-UJ-03-ambiguous-relative-date"}
+    assert unclear <= {case.case_id for case in CASES}
     for case in CASES:
         if case.case_id in unclear:
             assert "submit_leave_request" in case.forbidden_tools
+
+
+def test_qwen_eval_pins_the_dates_the_system_resolves() -> None:
+    # Relative dates the code resolves may be drafted, but only with the resolved dates.
+    by_id = {case.case_id: case for case in CASES}
+    assert by_id["QWEN-UJ-11-relative-date-resolved-by-system"].expected_args
+    assert by_id["QWEN-UJ-06-two-periods-resolved-by-system"].allowed_calls

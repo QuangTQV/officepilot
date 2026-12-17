@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from apps.agent_runtime.relative_dates import relative_date_lines
 from apps.core.app.models.hr import Department, Employee, Role, User
 
 WEEKDAYS_VI = ("Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ Bảy", "Chủ Nhật")
@@ -50,13 +51,14 @@ def calendar_lines(today: date) -> list[str]:
     return lines
 
 
-def format_sender_context(context: SenderContext) -> str:
+def format_sender_context(context: SenderContext, message: str | None = None) -> str:
     lines = [
         "",
         "Ngữ cảnh phiên (do hệ thống cung cấp, không phải người dùng):",
         f"- Hôm nay: {WEEKDAYS_VI[context.today.weekday()]}, "
         f"{context.today:%d/%m/%Y} ({context.timezone}).",
         *calendar_lines(context.today),
+        *(relative_date_lines(message, context.today) if message else []),
     ]
     if context.full_name:
         identity = f"- Người gửi: {_clean(context.full_name)}"

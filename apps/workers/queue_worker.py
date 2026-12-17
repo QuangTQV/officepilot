@@ -18,6 +18,7 @@ from sqlalchemy import func, select
 from apps.agent_runtime.context import format_sender_context, load_sender_context
 from apps.agent_runtime.hr_tools import available_tools, execute_hr_tool, validate_tool_arguments
 from apps.agent_runtime.loop import AgentConfig, SessionStore, run_agent_turn
+from apps.agent_runtime.relative_dates import withhold_leave_drafting
 from apps.agent_runtime.session_store import PersistentSessionStore, conversation_excerpt
 from apps.core.app.config import get_settings
 from apps.core.app.db import SessionLocal
@@ -362,9 +363,12 @@ async def _process(job_id: Any, llm: LLMGateway) -> None:
                 if user is None:
                     raise RuntimeError("Job owner no longer exists")
                 authorized_tools = await available_tools(init_session, user)
-                sender_context = format_sender_context(
-                    await load_sender_context(init_session, user)
+                sender = await load_sender_context(init_session, user)
+                withheld = withhold_leave_drafting(
+                    {tool.name for tool in authorized_tools}, user_message, sender.today
                 )
+                authorized_tools = [t for t in authorized_tools if t.name not in withheld]
+                sender_context = format_sender_context(sender, message=user_message)
                 vision_policy = await get_vision_policy(init_session)
                 if job_attachments:
                     request_text = request_text[:8000] + await attachment_context(
