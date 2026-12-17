@@ -62,6 +62,7 @@ class UserCreate(BaseModel):
     role_id: uuid.UUID
     employee_id: uuid.UUID | None = None
     discord_user_id: int | None = None
+    overwrite_discord: bool = False
 
     @field_validator("discord_user_id", mode="before")
     @classmethod
@@ -71,6 +72,7 @@ class UserCreate(BaseModel):
 
 class UserDiscordUpdate(BaseModel):
     discord_user_id: int | None = None
+    overwrite_discord: bool = False
 
     @field_validator("discord_user_id", mode="before")
     @classmethod
@@ -83,6 +85,7 @@ class UserResponse(BaseModel):
     dashboard_username: str | None
     employee_id: uuid.UUID | None
     discord_user_id: str | None = None
+    reassigned_from: str | None = None
     role_id: uuid.UUID | None
     role_code: str | None
     is_active: bool

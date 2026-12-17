@@ -42,6 +42,7 @@ class EmployeeCreate(BaseModel):
     notion_email: str | None = Field(default=None, max_length=320)
     discord_username: str | None = Field(default=None, max_length=120)
     discord_user_id: int | None = None
+    overwrite_discord: bool = False
     facebook_url: str | None = None
     notes: str | None = None
 
@@ -93,6 +94,7 @@ class EmployeeUpdate(BaseModel):
     notion_email: str | None = Field(default=None, max_length=320)
     discord_username: str | None = Field(default=None, max_length=120)
     discord_user_id: int | None = None
+    overwrite_discord: bool = False
     facebook_url: str | None = None
     notes: str | None = None
 
@@ -150,6 +152,7 @@ class EmployeeResponse(BaseModel):
     notion_email: str | None = None
     discord_username: str | None = None
     discord_user_id: str | None = None
+    reassigned_from: str | None = None
     facebook_url: str | None = None
     row_version: int = 1
     notes: str | None

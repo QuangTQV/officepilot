@@ -53,6 +53,7 @@ from apps.core.app.security.pii import (
     reveal_field,
 )
 from apps.core.app.services.audit import append_audit
+from apps.core.app.services.discord_identity import claim_discord_user_id
 
 REDACTED_HISTORY_FIELDS = {
     "national_id",
@@ -136,7 +137,9 @@ async def _sync_employee_discord_identity(
     actor: User,
     employee: Employee,
     discord_user_id: int | None,
-) -> str | None:
+    *,
+    overwrite: bool = False,
+) -> tuple[str | None, str | None]:
     linked_user = await session.scalar(select(User).where(User.employee_id == employee.id))
     previous = (
         str(linked_user.discord_user_id)
@@ -145,12 +148,23 @@ async def _sync_employee_discord_identity(
     )
     target_str = str(discord_user_id) if discord_user_id is not None else None
     if previous == target_str:
-        return previous
+        return previous, None
     await _require_privileged_identity_permission(session, actor, linked_user)
+    reassigned = None
     if discord_user_id is None:
         if linked_user is not None:
             linked_user.discord_user_id = None
     else:
+        reassigned = await claim_discord_user_id(
+            session,
+            actor,
+            discord_user_id,
+            target_user_id=linked_user.id if linked_user is not None else None,
+            overwrite=overwrite,
+            enforce_privileged_guard=True,
+            require_permission_fn=require_permission,
+            append_audit_fn=append_audit,
+        )
         if linked_user is None:
             linked_user = await _ensure_employee_chat_user(session, employee)
         linked_user.discord_user_id = discord_user_id
@@ -164,16 +178,19 @@ async def _sync_employee_discord_identity(
             changed_by=actor.id,
         )
     )
+    audit_meta: dict[str, object] = {"before": previous, "after": target_str}
+    if reassigned is not None:
+        audit_meta["reassigned_from"] = reassigned.label
     await append_audit(
         session,
         actor_user_id=actor.id,
         action="employee_discord_updated",
         object_type="employee",
         object_id=str(employee.id),
-        metadata={"before": previous, "after": target_str},
+        metadata=audit_meta,
         ip_or_channel="dashboard",
     )
-    return target_str
+    return target_str, (reassigned.label if reassigned is not None else None)
 
 
 async def _create_employee_link_code(
@@ -413,8 +430,12 @@ async def set_employee_discord(
     if employee is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Không tìm thấy hồ sơ nhân viên")
     try:
-        synced = await _sync_employee_discord_identity(
-            session, user, employee, payload.discord_user_id
+        synced, reassigned_from = await _sync_employee_discord_identity(
+            session,
+            user,
+            employee,
+            payload.discord_user_id,
+            overwrite=payload.overwrite_discord,
         )
         await session.commit()
     except IntegrityError as exc:
@@ -422,7 +443,9 @@ async def set_employee_discord(
         raise HTTPException(
             status.HTTP_409_CONFLICT, "Discord ID đã được gán cho hồ sơ hoặc tài khoản khác"
         ) from exc
-    return _serialize_employee(employee, discord_user_id=synced)
+    return _serialize_employee(
+        employee, discord_user_id=synced, reassigned_from=reassigned_from
+    )
 
 
 @router.get("/{employee_id}/history", response_model=list[EmployeeHistoryResponse])
@@ -710,13 +733,16 @@ async def create_employee(
     session.add(employee)
     try:
         await session.flush()
-        linked_discord_str = (
-            await _sync_employee_discord_identity(
-                session, user, employee, payload.discord_user_id
+        if payload.discord_user_id is not None:
+            linked_discord_str, reassigned_from = await _sync_employee_discord_identity(
+                session,
+                user,
+                employee,
+                payload.discord_user_id,
+                overwrite=payload.overwrite_discord,
             )
-            if payload.discord_user_id is not None
-            else None
-        )
+        else:
+            linked_discord_str, reassigned_from = None, None
         initial_fields: dict[str, object] = {
             "employee_code": employee.employee_code,
             "full_name": employee.full_name,
@@ -765,7 +791,9 @@ async def create_employee(
         raise HTTPException(
             status.HTTP_409_CONFLICT, "Mã nhân viên, email hoặc Discord ID đã tồn tại"
         ) from exc
-    return _serialize_employee(employee, discord_user_id=linked_discord_str)
+    return _serialize_employee(
+        employee, discord_user_id=linked_discord_str, reassigned_from=reassigned_from
+    )
 
 
 @router.patch("/{employee_id}", response_model=EmployeeResponse)
@@ -782,6 +810,7 @@ async def update_employee(
     updates = payload.model_dump(exclude_unset=True)
     has_discord_update = "discord_user_id" in updates
     discord_update_value = updates.pop("discord_user_id", None)
+    overwrite_discord = bool(updates.pop("overwrite_discord", False))
     merged_status = updates.get("status", employee.status)
     merged_termination_date = updates.get("termination_date", employee.termination_date)
     _validate_termination(merged_status, merged_termination_date)
@@ -927,21 +956,28 @@ async def update_employee(
             if linked_user is not None:
                 linked_user.is_active = False
         if has_discord_update:
-            discord_id_str = await _sync_employee_discord_identity(
-                session, user, employee, discord_update_value
+            discord_id_str, reassigned_from = await _sync_employee_discord_identity(
+                session,
+                user,
+                employee,
+                discord_update_value,
+                overwrite=overwrite_discord,
             )
         else:
             linked_discord = await session.scalar(
                 select(User.discord_user_id).where(User.employee_id == employee.id)
             )
             discord_id_str = str(linked_discord) if linked_discord is not None else None
+            reassigned_from = None
         await session.commit()
     except IntegrityError as exc:
         await session.rollback()
         raise HTTPException(
             status.HTTP_409_CONFLICT, "Email hoặc Discord ID đã được gán cho nhân viên khác"
         ) from exc
-    return _serialize_employee(employee, discord_user_id=discord_id_str)
+    return _serialize_employee(
+        employee, discord_user_id=discord_id_str, reassigned_from=reassigned_from
+    )
 
 
 def _require_encryption_key() -> str:
@@ -967,7 +1003,10 @@ def _encrypt_optional(value: str | None, key: str) -> str | None:
 
 
 def _serialize_employee(
-    employee: Employee, *, discord_user_id: str | None = None
+    employee: Employee,
+    *,
+    discord_user_id: str | None = None,
+    reassigned_from: str | None = None,
 ) -> EmployeeResponse:
     key = get_settings().field_encryption_key.get_secret_value()
     try:
@@ -1023,6 +1062,7 @@ def _serialize_employee(
         notion_email=employee.notion_email,
         discord_username=employee.discord_username,
         discord_user_id=discord_user_id,
+        reassigned_from=reassigned_from,
         facebook_url=employee.facebook_url,
         row_version=employee.row_version or 1,
         notes=employee.notes,

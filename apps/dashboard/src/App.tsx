@@ -18,6 +18,7 @@ type Employee = {
   hire_date: string | null;
   termination_date: string | null;
   discord_user_id: string | null;
+  reassigned_from?: string | null;
   status: string;
 };
 type EmployeeHistory = {
@@ -54,6 +55,7 @@ type UserRecord = {
   dashboard_username: string | null;
   employee_id: string | null;
   discord_user_id: string | null;
+  reassigned_from?: string | null;
   role_id: string | null;
   role_code: string | null;
   is_active: boolean;
@@ -279,7 +281,10 @@ export default function App() {
     const response = await fetch(`/api/v1${path}`, { ...init, headers, credentials: "same-origin" });
     if (!response.ok) {
       const data = await response.json().catch(() => ({}));
-      throw new Error(errorDetail(data.detail) ?? `Yêu cầu lỗi (${response.status})`);
+      const detail = data?.detail;
+      const code = detail && typeof detail === "object" && !Array.isArray(detail) && typeof detail.code === "string" ? detail.code : undefined;
+      const ownerLabel = detail && typeof detail === "object" && !Array.isArray(detail) && typeof detail.owner_label === "string" ? detail.owner_label : undefined;
+      throw new ApiError(errorDetail(detail) ?? `Yêu cầu lỗi (${response.status})`, response.status, code, ownerLabel);
     }
     if (response.status === 204) return undefined as T;
     return response.json() as Promise<T>;
@@ -709,18 +714,37 @@ export default function App() {
       notes: employeeForm.notes || null,
     };
     try {
-      const saved = await api<EmployeeDetail>(`/employees${editingId ? `/${editingId}` : ""}`, {
-        method: editingId ? "PATCH" : "POST", body: JSON.stringify(body),
-      });
+      const submit = (overwriteDiscord: boolean) =>
+        api<EmployeeDetail>(`/employees${editingId ? `/${editingId}` : ""}`, {
+          method: editingId ? "PATCH" : "POST",
+          body: JSON.stringify({ ...body, overwrite_discord: overwriteDiscord }),
+        });
+      let saved: EmployeeDetail;
+      try {
+        saved = await submit(false);
+      } catch (cause) {
+        if (!confirmDiscordOverwrite(cause, employeeForm.full_name.trim() || employeeForm.employee_code.trim() || "hồ sơ này")) {
+          throw cause;
+        }
+        saved = await submit(true);
+      }
       if (detailEmployee && editingId === detailEmployee.id) {
         setDetailEmployee(saved);
         setDetailDiscordInput(saved.discord_user_id ?? "");
         setDiscordLinked(Boolean(saved.discord_user_id));
+      } else if (saved.reassigned_from && detailEmployee && detailEmployee.discord_user_id === saved.discord_user_id) {
+        setDetailEmployee({ ...detailEmployee, discord_user_id: null });
+        setDetailDiscordInput("");
+        setDiscordLinked(false);
       }
-      setNotice(editingId ? "Đã cập nhật hồ sơ." : "Đã tạo hồ sơ nhân viên.");
+      const suffix = saved.reassigned_from ? ` (đã gỡ Discord ID khỏi ${saved.reassigned_from})` : "";
+      setNotice((editingId ? "Đã cập nhật hồ sơ." : "Đã tạo hồ sơ nhân viên.") + suffix);
       setShowEmployeeForm(false); setEditingId(null); setEmployeeForm(emptyEmployee);
       if (!editingId) setEmployeePage(1);
       await loadEmployees(editingId ? employeePage : 1);
+      if (saved.reassigned_from && user?.role === "superadmin") {
+        await loadDashboard();
+      }
     } catch (cause) { setError(message(cause)); }
     finally { setBusy(false); }
   }
@@ -763,14 +787,39 @@ export default function App() {
 
   async function addUser(event: FormEvent) {
     event.preventDefault();
+    setError(""); setNotice("");
+    const cleanedDiscord = newDiscordId.trim();
+    if (cleanedDiscord && !/^\d+$/.test(cleanedDiscord)) {
+      setError("Discord User ID chỉ được chứa chữ số (Snowflake 64-bit).");
+      return;
+    }
+    const payload = {
+      dashboard_username: newUsername, password: newPassword, role_id: newRoleId,
+      employee_id: newEmployeeId || null,
+      discord_user_id: cleanedDiscord || null,
+    };
     try {
-      await api('/users', { method: "POST", body: JSON.stringify({
-        dashboard_username: newUsername, password: newPassword, role_id: newRoleId,
-        employee_id: newEmployeeId || null,
-        discord_user_id: newDiscordId.trim() || null,
-      }) });
+      const submit = (overwriteDiscord: boolean) =>
+        api<UserRecord>('/users', {
+          method: "POST",
+          body: JSON.stringify({ ...payload, overwrite_discord: overwriteDiscord }),
+        });
+      let created: UserRecord;
+      try {
+        created = await submit(false);
+      } catch (cause) {
+        if (!confirmDiscordOverwrite(cause, newUsername.trim() || "tài khoản mới")) {
+          throw cause;
+        }
+        created = await submit(true);
+      }
       setNewUsername(""); setNewPassword(""); setNewEmployeeId(""); setNewDiscordId("");
-      setNotice("Đã tạo tài khoản."); await loadDashboard();
+      setNotice(
+        created.reassigned_from
+          ? `Đã tạo tài khoản (đã gỡ Discord ID khỏi ${created.reassigned_from}).`
+          : "Đã tạo tài khoản."
+      );
+      await Promise.all([loadDashboard(), loadEmployees()]);
     } catch (cause) { setError(message(cause)); }
   }
 
@@ -780,16 +829,36 @@ export default function App() {
       setError("Discord User ID chỉ được chứa chữ số (Snowflake 64-bit).");
       return;
     }
+    setError(""); setNotice("");
     try {
-      const updated = await api<UserRecord>(`/users/${target.id}/discord`, {
-        method: "PUT",
-        body: JSON.stringify({ discord_user_id: raw || null }),
-      });
-      setUsers((current) => current.map((item) => (item.id === updated.id ? updated : item)));
-      setDiscordDrafts((current) => ({ ...current, [updated.id]: updated.discord_user_id ?? "" }));
+      const submit = (overwriteDiscord: boolean) =>
+        api<UserRecord>(`/users/${target.id}/discord`, {
+          method: "PUT",
+          body: JSON.stringify({ discord_user_id: raw || null, overwrite_discord: overwriteDiscord }),
+        });
+      let updated: UserRecord;
+      try {
+        updated = await submit(false);
+      } catch (cause) {
+        if (!confirmDiscordOverwrite(cause, target.dashboard_username ?? "tài khoản này")) {
+          throw cause;
+        }
+        updated = await submit(true);
+      }
+      if (updated.reassigned_from) {
+        if (detailEmployee && updated.discord_user_id && detailEmployee.discord_user_id === updated.discord_user_id && detailEmployee.id !== updated.employee_id) {
+          setDetailEmployee({ ...detailEmployee, discord_user_id: null });
+          setDetailDiscordInput("");
+          setDiscordLinked(false);
+        }
+        await Promise.all([loadDashboard(), loadEmployees()]);
+      } else {
+        setUsers((current) => current.map((item) => (item.id === updated.id ? updated : item)));
+        setDiscordDrafts((current) => ({ ...current, [updated.id]: updated.discord_user_id ?? "" }));
+      }
       setNotice(
         updated.discord_user_id
-          ? `Đã gán Discord ID ${updated.discord_user_id} cho ${updated.dashboard_username ?? "tài khoản"}.`
+          ? `Đã gán Discord ID ${updated.discord_user_id} cho ${updated.dashboard_username ?? "tài khoản"}${updated.reassigned_from ? ` (đã gỡ khỏi ${updated.reassigned_from})` : ""}.`
           : `Đã gỡ Discord ID của ${updated.dashboard_username ?? "tài khoản"}.`
       );
     } catch (cause) { setError(message(cause)); }
@@ -960,17 +1029,30 @@ export default function App() {
     }
     setError(""); setNotice("");
     try {
-      const updated = await api<EmployeeDetail>(`/employees/${detailEmployee.id}/discord`, {
-        method: "PUT",
-        body: JSON.stringify({ discord_user_id: raw || null }),
-      });
+      const submit = (overwriteDiscord: boolean) =>
+        api<EmployeeDetail>(`/employees/${detailEmployee.id}/discord`, {
+          method: "PUT",
+          body: JSON.stringify({ discord_user_id: raw || null, overwrite_discord: overwriteDiscord }),
+        });
+      let updated: EmployeeDetail;
+      try {
+        updated = await submit(false);
+      } catch (cause) {
+        if (!confirmDiscordOverwrite(cause, detailEmployee.full_name)) {
+          throw cause;
+        }
+        updated = await submit(true);
+      }
       setDetailEmployee(updated);
       setDetailDiscordInput(updated.discord_user_id ?? "");
       setDiscordLinked(Boolean(updated.discord_user_id));
-      setEmployees((current) => current.map((item) => (item.id === updated.id ? { ...item, discord_user_id: updated.discord_user_id } : item)));
+      await loadEmployees();
+      if (updated.reassigned_from && user?.role === "superadmin") {
+        await loadDashboard();
+      }
       setNotice(
         updated.discord_user_id
-          ? `Đã gán Discord ID ${updated.discord_user_id} cho ${updated.full_name}.`
+          ? `Đã gán Discord ID ${updated.discord_user_id} cho ${updated.full_name}${updated.reassigned_from ? ` (đã gỡ khỏi ${updated.reassigned_from})` : ""}.`
           : `Đã gỡ Discord ID của ${updated.full_name}.`
       );
     } catch (cause) { setError(message(cause)); }
@@ -1949,9 +2031,34 @@ function reasonLabel(code: string) {
   return REASON_LABELS[code] ?? code.replaceAll("_", " ").toLowerCase();
 }
 
+class ApiError extends Error {
+  status: number;
+  code?: string;
+  ownerLabel?: string;
+
+  constructor(messageText: string, status: number, code?: string, ownerLabel?: string) {
+    super(messageText);
+    this.status = status;
+    this.code = code;
+    this.ownerLabel = ownerLabel;
+  }
+}
+
+function confirmDiscordOverwrite(cause: unknown, targetLabel: string): boolean {
+  if (!(cause instanceof ApiError) || cause.status !== 409 || cause.code !== "discord_id_in_use") {
+    return false;
+  }
+  return window.confirm(
+    `${cause.message}\n\nGỡ Discord ID khỏi ${cause.ownerLabel ?? "tài khoản khác"} và ghi đè sang ${targetLabel}?`
+  );
+}
+
 // FastAPI returns a list of field errors for invalid input; show which fields, not "[object Object]".
 function errorDetail(detail: unknown): string | undefined {
   if (typeof detail === "string") return detail;
+  if (detail && typeof detail === "object" && !Array.isArray(detail) && "message" in detail && typeof detail.message === "string") {
+    return detail.message;
+  }
   if (Array.isArray(detail)) {
     const fields = detail.map((item) => (Array.isArray(item?.loc) ? item.loc[item.loc.length - 1] : "")).filter(Boolean);
     return `Dữ liệu chưa hợp lệ${fields.length ? `: ${fields.join(", ")}` : ""}. Vui lòng kiểm tra lại.`;
