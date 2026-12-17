@@ -16,7 +16,12 @@ import httpx
 from sqlalchemy import func, select
 
 from apps.agent_runtime.context import format_sender_context, load_sender_context
-from apps.agent_runtime.hr_tools import available_tools, execute_hr_tool, validate_tool_arguments
+from apps.agent_runtime.hr_tools import (
+    CONFIRMING_TOOLS,
+    available_tools,
+    execute_hr_tool,
+    validate_tool_arguments,
+)
 from apps.agent_runtime.loop import AgentConfig, SessionStore, run_agent_turn
 from apps.agent_runtime.relative_dates import withhold_leave_drafting
 from apps.agent_runtime.session_store import PersistentSessionStore, conversation_excerpt
@@ -72,14 +77,6 @@ async def _save_history(key: tuple[str, str, str], messages: list[Any]) -> None:
         logger.exception("Could not persist agent session")
 
 
-CONFIRMING_TOOLS = frozenset(
-    {
-        "browser_operate",
-        "submit_leave_request",
-        "request_hr_handoff",
-        "report_attendance_exception",
-    }
-)
 CONFIRMATION_CODE = re.compile(r"[A-HJ-NP-Z2-9]{8}")
 
 

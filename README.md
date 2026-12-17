@@ -171,7 +171,7 @@ Profile `embedding` có `data_policy: local_only`; request embedding không gử
 
 ## Trung tâm quản trị Superadmin
 
-Tab **Trung tâm quản trị** là điểm vào các khu vực cấu hình: tài khoản/quyền, AI/provider/embedding/prompt, Gmail/lịch phép/tự động hóa, tài liệu tham chiếu theo tool, MCP, vận hành/sao lưu, Desktop Agent/sandbox/công tắc dừng/whitelist trình duyệt, import và mẫu hợp đồng. Thẻ tổng quan cho biết số tool, tài liệu, MCP server và trạng thái thành phần dịch vụ trước khi mở trang chi tiết. API key AI nhập tại Dashboard được mã hóa; OAuth client/token, bot token, khóa mã hóa, database URL và internal token vẫn phải đặt ở máy chủ/secret store để tránh biến Dashboard thành nơi quản lý thông tin xác thực máy chủ.
+Tab **Trung tâm quản trị** là điểm vào các khu vực cấu hình: tài khoản/quyền, AI/provider/embedding/prompt, Gmail/lịch phép/tự động hóa, tài liệu tham chiếu theo tool, MCP, vận hành/sao lưu, Desktop Agent/sandbox/công tắc dừng/whitelist trình duyệt, import và mẫu hợp đồng. Trang **Danh mục tool** (chỉ xem) liệt kê từng tool của trợ lý: việc tool làm, tham số, quyền cần có, mức rủi ro, có cần người gửi xác nhận, vai trò nào đang được dùng và số lần gọi trong 30 ngày. Thẻ tổng quan cho biết số tool, tài liệu, MCP server và trạng thái thành phần dịch vụ trước khi mở trang chi tiết. API key AI nhập tại Dashboard được mã hóa; OAuth client/token, bot token, khóa mã hóa, database URL và internal token vẫn phải đặt ở máy chủ/secret store để tránh biến Dashboard thành nơi quản lý thông tin xác thực máy chủ.
 
 ## M1: dữ liệu HR và RBAC
 

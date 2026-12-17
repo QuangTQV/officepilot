@@ -31,6 +31,7 @@ from apps.core.app.services.audit import append_audit
 from apps.core.app.services.document_conflict_alerts import enqueue_conflict_alerts
 from apps.core.app.services.document_conflicts import compare_documents
 from apps.core.app.services.llm_runtime import create_llm_gateway
+from apps.core.app.services.markdown_text import retrieval_text
 
 router = APIRouter(prefix="/documents", tags=["documents"])
 PII_PATTERNS = (
@@ -48,6 +49,7 @@ def _identity_query(payload: DocumentIngestRequest | DocumentSearchRequest):
 
 
 def _chunks(content: str, size: int = 1200) -> list[str]:
+    content = retrieval_text(content)
     paragraphs = [part.strip() for part in content.splitlines() if part.strip()]
     chunks: list[str] = []
     current = ""

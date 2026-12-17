@@ -34,6 +34,7 @@ from apps.core.app.models.operations import SystemSetting
 from apps.core.app.models.tool_config import BrowserDomainGuide, ToolReferenceDocument
 from apps.core.app.security.crypto import EncryptionError, decrypt_field, encrypt_field
 from apps.core.app.services.audit import append_audit
+from apps.core.app.services.tool_catalog import build_catalog
 from apps.core.app.services.tool_configuration import (
     GMAIL_WATCHER_CONFIG_KEY,
     LEAVE_AUTO_APPROVAL_KEY,
@@ -425,6 +426,15 @@ async def list_configurable_tools(
         for tool in TOOLS
         if tool.name in REFERENCE_TOOL_NAMES
     ]
+
+
+@router.get("/catalog")
+async def tool_catalog(
+    session: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)
+) -> dict[str, Any]:
+    """Read-only list of every assistant tool with its permission, roles and usage."""
+    await _require_superadmin(session, user, "system.llm.manage")
+    return await build_catalog(session)
 
 
 @router.get("/workflows")

@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import Select, func, select
+from sqlalchemy import Select, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from apps.core.app.config import get_settings
@@ -188,11 +188,7 @@ async def prepare_exception(
             AttendanceException.employee_id == employee.id,
             AttendanceException.exception_date == draft.exception_date,
             AttendanceException.exception_type == draft.exception_type,
-            AttendanceException.status.in_(ACTIVE_STATUSES)
-            | (
-                (AttendanceException.status == "awaiting_confirmation")
-                & (AttendanceException.expires_at > now)
-            ),
+            AttendanceException.status.in_(ACTIVE_STATUSES),
         )
     )
     if duplicate is not None:
@@ -200,6 +196,19 @@ async def prepare_exception(
             f"Đã có bản ghi {TYPE_LABELS[draft.exception_type].lower()} ngày "
             f"{draft.exception_date.strftime('%d/%m/%Y')}; không cần báo lại."
         )
+    # A newer draft for the same day replaces the sender's own unconfirmed one,
+    # so a re-sent message never gets stuck behind a code the sender lost.
+    await session.execute(
+        update(AttendanceException)
+        .where(
+            AttendanceException.employee_id == employee.id,
+            AttendanceException.created_by == user.id,
+            AttendanceException.exception_date == draft.exception_date,
+            AttendanceException.exception_type == draft.exception_type,
+            AttendanceException.status == "awaiting_confirmation",
+        )
+        .values(status="cancelled")
+    )
     pending = await session.scalar(
         select(func.count())
         .select_from(AttendanceException)
