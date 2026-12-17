@@ -3,6 +3,7 @@ import { AttendancePanel } from "./AttendancePanel";
 import { HandoffsPanel } from "./HandoffsPanel";
 import { RecurringTasksPanel } from "./RecurringTasksPanel";
 import { DocTemplatesPanel } from "./DocTemplatesPanel";
+import { CompanyEventsPanel } from "./CompanyEventsPanel";
 import { ToolCatalogPanel } from "./ToolCatalogPanel";
 import { EmailReplyPanel } from "./EmailReplyPanel";
 import { OcrSettingsPanel } from "./OcrSettingsPanel";
@@ -1800,6 +1801,7 @@ export default function App() {
       { tab: "verification", label: "Duyệt nghỉ phép", icon: "inbox" as IconName, show: can("leave.verify.resolve"), badge: workCounts.verification },
       { tab: "handoffs", label: "Yêu cầu chuyển HR", icon: "handoff" as IconName, show: can("hr.handoff.manage"), badge: workCounts.handoffs },
       { tab: "recurring", label: "Việc định kỳ", icon: "check" as IconName, show: can("tasks.recurring.manage") },
+      { tab: "company_events", label: "Sự kiện & nghỉ lễ", icon: "calendar" as IconName, show: can("announcement.send") },
       { tab: "attendance", label: "Đi muộn, vắng mặt", icon: "calendar" as IconName, show: can("attendance.exception.read"), badge: workCounts.attendance },
       { tab: "documents", label: "Tài liệu & dữ liệu", icon: "document" as IconName, show: can("docs.conflict.decide") || can("docs.upload") || can("structured_data.manage") },
       { tab: "wiki", label: "Wiki HR", icon: "document" as IconName, show: can("docs.read") },
@@ -1832,7 +1834,7 @@ export default function App() {
       <div className="sidebar-foot"><span className="avatar">{user.username.slice(0, 1).toUpperCase()}</span><div className="user-meta"><strong>{user.username}</strong><small>{ROLE_LABELS[user.role ?? ""] ?? user.role ?? "Quản trị"}</small></div><button className="icon-button" title="Đăng xuất" aria-label="Đăng xuất" onClick={logout}><Icon name="logout" size={17} /></button></div>
     </aside>
     <main className="main">
-      <header className="topbar"><div><p className="eyebrow">{currentGroup}</p><h1>{tab === "overview" ? "Tổng quan" : tab === "admin" ? "Trung tâm quản trị" : tab === "employees" ? "Hồ sơ nhân viên" : tab === "access" ? "Vai trò & quyền" : tab === "documents" ? "Duyệt tài liệu" : tab === "wiki" ? "Wiki chính sách HR" : tab === "verification" ? "Xác minh nghỉ phép" : tab === "handoffs" ? "Yêu cầu chuyển HR" : tab === "attendance" ? "Đi muộn, về sớm, vắng mặt" : tab === "recurring" ? "Việc định kỳ" : tab === "doc_templates" ? "Mẫu giấy tờ" : tab === "desktop" ? "Tài liệu máy HR" : tab === "imports" ? "Import hồ sơ" : tab === "operations" ? "Vận hành hệ thống" : tab === "llm_config" ? "AI & nhà cung cấp" : tab === "tool_catalog" ? "Danh mục tool" : tab === "tool_config" ? "Tự động hóa & tài liệu tool" : tab === "workflow_config" ? "Quy trình nghiệp vụ" : tab === "mcp" ? "Tích hợp MCP" : tab === "contracts" ? "Hợp đồng" : tab === "vehicles" ? "Xe & Vé gửi tháng" : tab === "assets" ? "Quản lý tài sản" : "Phòng ban"}</h1></div><div className="topbar-right"><span className="local-pill"><i /> Chạy cục bộ</span><span className="today">{new Intl.DateTimeFormat("vi-VN", { dateStyle: "medium" }).format(new Date())}</span></div></header>
+      <header className="topbar"><div><p className="eyebrow">{currentGroup}</p><h1>{tab === "overview" ? "Tổng quan" : tab === "admin" ? "Trung tâm quản trị" : tab === "employees" ? "Hồ sơ nhân viên" : tab === "access" ? "Vai trò & quyền" : tab === "documents" ? "Duyệt tài liệu" : tab === "wiki" ? "Wiki chính sách HR" : tab === "verification" ? "Xác minh nghỉ phép" : tab === "handoffs" ? "Yêu cầu chuyển HR" : tab === "attendance" ? "Đi muộn, về sớm, vắng mặt" : tab === "recurring" ? "Việc định kỳ" : tab === "doc_templates" ? "Mẫu giấy tờ" : tab === "company_events" ? "Sự kiện & nghỉ lễ" : tab === "desktop" ? "Tài liệu máy HR" : tab === "imports" ? "Import hồ sơ" : tab === "operations" ? "Vận hành hệ thống" : tab === "llm_config" ? "AI & nhà cung cấp" : tab === "tool_catalog" ? "Danh mục tool" : tab === "tool_config" ? "Tự động hóa & tài liệu tool" : tab === "workflow_config" ? "Quy trình nghiệp vụ" : tab === "mcp" ? "Tích hợp MCP" : tab === "contracts" ? "Hợp đồng" : tab === "vehicles" ? "Xe & Vé gửi tháng" : tab === "assets" ? "Quản lý tài sản" : "Phòng ban"}</h1></div><div className="topbar-right"><span className="local-pill"><i /> Chạy cục bộ</span><span className="today">{new Intl.DateTimeFormat("vi-VN", { dateStyle: "medium" }).format(new Date())}</span></div></header>
       {(error || notice) && <div role={error ? "alert" : "status"} className={error ? "flash error" : "flash success"}><span className="flash-icon">{error ? "!" : <Icon name="check" size={14} />}</span><span className="flash-text">{error || notice}</span><button aria-label="Đóng thông báo" onClick={() => { setError(""); setNotice(""); }}>×</button></div>}
       {tab === "overview" && <OverviewPanel api={api} username={user.username} can={can} counts={workCounts} onOpen={setTab} />}
       {tab === "admin" && <>
@@ -2148,6 +2150,7 @@ export default function App() {
       {tab === "tool_catalog" && user.role === "superadmin" && <ToolCatalogPanel api={api} onError={setError} onOpenTab={setTab} />}
       {tab === "recurring" && <RecurringTasksPanel api={api} onError={setError} onNotice={setNotice} />}
       {tab === "doc_templates" && can("documents.template.manage") && <DocTemplatesPanel api={api} onError={setError} onNotice={setNotice} />}
+      {tab === "company_events" && can("announcement.send") && <CompanyEventsPanel api={api} onError={setError} onNotice={setNotice} />}
       {tab === "attendance" && <AttendancePanel api={api} onError={setError} onNotice={(text) => { setNotice(text); refreshWorkCounts(); }} />}
       {tab === "verification" && <section className="panel">
         <div className="panel-head"><div><h2>Đơn nghỉ cần xác minh</h2><p className="muted">Email và đơn gửi qua chat chưa đủ điều kiện tự động sẽ chờ HR đối chiếu. HR xác nhận nội dung và dữ liệu nghỉ trước khi tạo đơn.</p></div></div>

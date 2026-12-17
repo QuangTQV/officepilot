@@ -133,3 +133,11 @@
 - Trong quyết định chấm dứt HĐLĐ, ngày ký hợp đồng trước đây ghi cứng (01/05/2022) nay là trường người soạn phải nhập. Các bảng liệt kê trong biên bản bàn giao công việc để trống cho người dùng điền trong file Word.
 - Giấy tờ do trợ lý tạo luôn là **bản nháp**: trợ lý không ký, không cấp số quyết định, không gửi cho bên thứ ba. File được gửi về đúng cuộc trò chuyện của người yêu cầu; nếu không gửi được thì báo rõ là file đã lưu trên máy HR, không báo đã gửi.
 - Trường hồ sơ (họ tên, mã NV, chức vụ, phòng ban, CCCD…) luôn lấy từ hồ sơ và không thể bị người yêu cầu hoặc model ghi đè. Quyền mới: `documents.generate` (nhân viên: bản thân; Phó giám đốc: phòng ban; HR, CEO, Superadmin: toàn công ty) và `documents.template.manage` (HR, Superadmin).
+
+## Sự kiện, nghỉ lễ và thông báo theo nhóm (17/12/2026)
+
+- Theo mong muốn trong file quy trình HCNS: HCNS gửi thông tin sự kiện/nghỉ lễ cho trợ lý, trợ lý thông báo cho nhân sự, lưu lịch sử và trả lời khi được hỏi. Tin được gửi **qua tin nhắn riêng** cho nhân viên đã liên kết, không đăng vào kênh chung của server (nguyên tắc 8); đăng lên kênh Discord chung vẫn do HCNS làm.
+- Nghỉ lễ (hoặc sự kiện đánh dấu "nghỉ") của cả công ty được loại khỏi ngày công khi đếm phép. Trợ lý **không tự suy ra** lịch nghỉ lễ theo luật; chỉ dùng những gì HR đã đăng hoặc cấu hình.
+- Hủy một sự kiện không thu hồi tin đã gửi; ngày nghỉ của sự kiện đó lại được tính là ngày công.
+- Lọc "nhóm" khi gửi thông báo so khớp chữ trong loại quan hệ lao động, cấp nhân sự hoặc chức vụ trên hồ sơ (ví dụ "thực tập", "part-time"); HR thấy số người nhận trước khi xác nhận. Hồ sơ thiếu các trường này sẽ không được chọn.
+- Nhắc sinh nhật chỉ hiện cho người có quyền việc định kỳ và quyền xem hồ sơ nhân viên đó; mặc định nhắc trước 3 ngày.

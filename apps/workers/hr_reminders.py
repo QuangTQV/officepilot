@@ -1,4 +1,5 @@
-"""Daily reminders for HR: recurring tasks, expiring contracts and requests waiting too long.
+"""Daily reminders for HR: recurring tasks, birthdays, expiring contracts and requests
+waiting too long.
 
 Each recipient gets at most one digest per local day through the Executive Bot. Every
 contract line is filtered by the recipient's own scope, so a reminder never shows more
@@ -70,6 +71,7 @@ class ReminderConfig:
     contract_days: int
     stale_hours: int
     timezone: str
+    birthday_days: int = 3
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,6 +86,13 @@ class ContractLine:
 class TaskLines:
     dated: list[str] = field(default_factory=list)
     daily: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True, slots=True)
+class BirthdayLine:
+    employee_code: str
+    employee_name: str
+    birthday: date
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,6 +116,8 @@ def load_config() -> ReminderConfig:
         contract_days=_int_env("HR_REMINDER_CONTRACT_DAYS", 30, 1, 180),
         stale_hours=_int_env("HR_REMINDER_STALE_HOURS", 24, 1, 720),
         timezone=os.getenv("TZ", "Asia/Ho_Chi_Minh"),
+        # -1 turns birthday reminders off; 0 means only birthdays today.
+        birthday_days=_int_env("HR_REMINDER_BIRTHDAY_DAYS", 3, -1, 30),
     )
 
 
@@ -117,12 +128,15 @@ def format_digest(
     handoff_hours: list[int] | None = None,
     tasks: TaskLines | None = None,
     attendance_pending: int = 0,
+    birthdays: list[BirthdayLine] | None = None,
 ) -> str | None:
     """Return the reminder text, or None when there is nothing to report."""
     handoff_hours = handoff_hours or []
     tasks = tasks or TaskLines()
+    birthdays = birthdays or []
     if (
-        not contracts
+        not birthdays
+        and not contracts
         and not stale
         and not handoff_hours
         and not tasks.dated
@@ -141,6 +155,17 @@ def format_digest(
             shown = "; ".join(tasks.daily[:8])
             more = f"; … (+{len(tasks.daily) - 8})" if len(tasks.daily) > 8 else ""
             lines.append(f"- Hằng ngày: {shown}{more}")
+    if birthdays:
+        lines.append("")
+        lines.append(f"Sinh nhật sắp tới ({len(birthdays)}):")
+        for item in sorted(birthdays, key=lambda b: (b.birthday, b.employee_code))[
+            :MAX_LINES_PER_SECTION
+        ]:
+            days_left = (item.birthday - today).days
+            when = "hôm nay" if days_left == 0 else f"còn {days_left} ngày"
+            lines.append(
+                f"- {item.employee_name} ({item.employee_code}): {item.birthday:%d/%m} ({when})"
+            )
     if contracts:
         lines.append("")
         lines.append(f"Hợp đồng sắp hết hạn ({len(contracts)}):")
@@ -260,6 +285,32 @@ async def due_tasks(session: AsyncSession, today: date) -> TaskLines:
     return TaskLines(dated=dated, daily=daily)
 
 
+def _birthday_in(year: int, dob: date) -> date:
+    try:
+        return dob.replace(year=year)
+    except ValueError:  # 29/02 in a non-leap year
+        return date(year, 2, 28)
+
+
+async def upcoming_birthdays(
+    session: AsyncSession, today: date, days: int
+) -> list[tuple[Employee, date]]:
+    """Active employees whose birthday falls within ``days`` days from today (inclusive)."""
+    if days < 0:
+        return []
+    rows = await session.scalars(
+        select(Employee).where(Employee.status == "active", Employee.dob.is_not(None))
+    )
+    found = []
+    for employee in rows.all():
+        for year in (today.year, today.year + 1):
+            birthday = _birthday_in(year, employee.dob)
+            if 0 <= (birthday - today).days <= days:
+                found.append((employee, birthday))
+                break
+    return found
+
+
 async def pending_attendance(session: AsyncSession) -> list[Employee]:
     """One employee row per record still waiting for HR to look at it."""
     rows = await session.execute(
@@ -296,8 +347,9 @@ async def build_digests(
     handoffs = await open_handoffs(session)
     tasks = await due_tasks(session, today)
     attendance_rows = await pending_attendance(session)
+    birthday_rows = await upcoming_birthdays(session, today, config.birthday_days)
     if not contracts and not stale and not handoffs and not tasks.dated and not tasks.daily:
-        if not attendance_rows:
+        if not attendance_rows and not birthday_rows:
             return {}
     digests: dict[uuid.UUID, tuple[User, str]] = {}
     for user in await _candidates(session):
@@ -359,8 +411,29 @@ async def build_digests(
                         )
                     ).allowed:
                         attendance_count += 1
+        birthdays: list[BirthdayLine] = []
+        if (
+            birthday_rows
+            and (await authorize(session, user, TASKS_PERMISSION, channel=channel)).allowed
+        ):
+            for employee, birthday in birthday_rows:
+                scope = ResourceContext(
+                    employee_id=employee.id, department_id=employee.department_id
+                )
+                if (
+                    await authorize(session, user, "hr.profile.read", scope, channel=channel)
+                ).allowed:
+                    birthdays.append(
+                        BirthdayLine(employee.employee_code, employee.full_name, birthday)
+                    )
         text = format_digest(
-            today, visible, waiting, handoff_hours, my_tasks, attendance_pending=attendance_count
+            today,
+            visible,
+            waiting,
+            handoff_hours,
+            my_tasks,
+            attendance_pending=attendance_count,
+            birthdays=birthdays,
         )
         if text:
             digests[user.id] = (user, text)

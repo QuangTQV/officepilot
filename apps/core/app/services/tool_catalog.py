@@ -205,6 +205,15 @@ TOOL_INFO: dict[str, ToolInfo] = {
         "Xem mẫu giấy tờ Word", "self_service",
         "Nhân viên thấy mẫu dành cho chính mình; HR thấy thêm mẫu quyết định, biên bản.",
     ),
+    "announce_company_event": ToolInfo(
+        "Đăng nghỉ lễ, sự kiện công ty", "hr_work",
+        "Lưu lịch sử để nhân viên tra cứu, gửi tin cho người trong phạm vi; ngày nghỉ không "
+        "tính ngày công. HR xác nhận mã trước khi lưu.",
+    ),
+    "list_company_events": ToolInfo(
+        "Tra cứu lịch nghỉ lễ, sự kiện", "self_service",
+        "Chỉ những gì HR đã đăng; nhân viên thấy sự kiện toàn công ty và của phòng mình.",
+    ),
     "draft_document": ToolInfo(
         "Soạn giấy tờ từ mẫu Word", "self_service",
         "Điền hồ sơ tự động, người gửi xác nhận mã rồi nhận file; HR kiểm tra và ký.",

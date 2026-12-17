@@ -328,7 +328,7 @@ async def get_leave_calendar(
     session: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)
 ) -> dict[str, Any]:
     await _require_superadmin(session, user, "system.llm.manage")
-    return await get_leave_calendar_config(session)
+    return await get_leave_calendar_config(session, include_events=False)
 
 
 @router.put("/leave-calendar")
