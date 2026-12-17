@@ -689,12 +689,35 @@ async def mark_contract_signed(
     contract = await session.get(EmployeeContract, contract_id)
     if contract is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Không tìm thấy hợp đồng")
-    employee = await session.get(Employee, contract.employee_id)
+    # Lock the employee row so two drafts cannot be signed at the same time.
+    employee = await session.scalar(
+        select(Employee).where(Employee.id == contract.employee_id).with_for_update()
+    )
     if employee is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Không tìm thấy nhân viên")
     await _employee_access(session, user, employee)
+    await session.refresh(contract)
     if contract.status != "draft":
         raise HTTPException(status.HTTP_409_CONFLICT, "Chỉ hợp đồng nháp mới có thể đánh dấu đã ký")
+    overlapping = await session.scalar(
+        select(EmployeeContract.contract_no)
+        .where(
+            EmployeeContract.employee_id == employee.id,
+            EmployeeContract.id != contract.id,
+            EmployeeContract.contract_type == contract.contract_type,
+            EmployeeContract.status == "active",
+            EmployeeContract.start_date <= (contract.end_date or date.max),
+            (EmployeeContract.end_date.is_(None))
+            | (EmployeeContract.end_date >= contract.start_date),
+        )
+        .limit(1)
+    )
+    if overlapping:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f"Hợp đồng cùng loại {overlapping} đã có hiệu lực chồng thời gian; "
+            "không thể đánh dấu thêm bản này là đã ký",
+        )
     contract.status = "active"
     await append_audit(
         session,
