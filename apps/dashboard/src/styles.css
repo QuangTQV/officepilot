@@ -254,3 +254,97 @@ tr.row-muted td{opacity:.6}
 @media (max-width:720px){.catalog-detail td{display:block}.catalog-detail-grid{grid-template-columns:1fr}.catalog-table{table-layout:auto}}
 .form-grid label.inline-check{display:flex;flex-direction:row;align-items:center;justify-content:flex-start;gap:8px}
 .section-title { margin: 22px 0 10px; font-size: 1rem; }
+
+/* ---------- Vehicles panel & modals ---------- */
+.btn-with-icon{display:inline-flex;align-items:center;justify-content:center;gap:7px}
+.vehicles-head{align-items:flex-start;flex-wrap:wrap}
+.vehicles-header-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.export-control{display:inline-flex;align-items:center;gap:6px;padding:4px;border:1px solid #e2e8e2;border-radius:10px;background:#f7f9f6}
+.export-control input[type="month"]{border:0;background:transparent;padding:6px 8px;font-size:12px;color:#33443a;outline:none;border-radius:6px;font-variant-numeric:tabular-nums}
+.export-control input[type="month"]:focus-visible{box-shadow:0 0 0 2px #5e9a7655}
+.export-link{display:inline-flex;align-items:center;gap:6px;text-decoration:none;padding:7px 12px;font-size:12px;background:#fff;border:1px solid #dfe5df;color:#344b3e;border-radius:7px;transition:background .15s,border-color .15s}
+.export-link:hover{background:#eef4ef;border-color:#bfd4c3;color:#205a3d}
+.export-link:focus-visible,.vehicles-header-actions button:focus-visible,.vehicle-type-pill:focus-visible,.danger-button:focus-visible,td.actions>button.vehicle-delete-btn:focus-visible{outline:2px solid #286c4b;outline-offset:2px}
+
+.vehicles-toolbar{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;margin:14px 0 18px}
+.vehicles-search{flex:1 1 280px;max-width:440px;display:flex;align-items:center;gap:8px;padding:9px 12px;border:1px solid #dfe5df;border-radius:9px;background:#fbfcfb;color:#7c8982;transition:border-color .15s,box-shadow .15s,background .15s}
+.vehicles-search:focus-within{background:#fff;border-color:#5e9a76;box-shadow:0 0 0 3px #43896115}
+.vehicles-search input{flex:1;min-width:0;border:0;outline:0;padding:0;background:transparent;color:#1d2924;font-size:13px}
+.vehicles-search-clear{background:transparent;color:#7c8982;font-size:17px;line-height:1;padding:0 4px;border-radius:5px}
+.vehicles-search-clear:hover{background:#edf1ed;color:#1d2924}
+
+.vehicles-summary{display:flex;align-items:center;flex-wrap:wrap;font-size:12px;color:#6c7a72;font-variant-numeric:tabular-nums}
+.vehicles-summary>span{display:inline-flex;align-items:baseline;gap:4px;padding:0 11px;border-right:1px solid #e5eae4}
+.vehicles-summary>span:first-child{padding-left:0}
+.vehicles-summary>span:last-child{padding-right:0;border-right:0}
+.vehicles-summary strong{color:#1d2924;font-weight:600}
+.vehicles-summary-total{font-family:ui-monospace,"SFMono-Regular",Menlo,Consolas,monospace;font-weight:600;color:#286c4b}
+
+.vehicles-table-wrap td{vertical-align:middle}
+.vehicle-owner,.vehicle-plate-cell,.vehicle-type-cell{display:flex;flex-direction:column;gap:3px}
+.vehicle-owner strong{color:#1d2924;font-size:13px;font-weight:600}
+.vehicle-sub{font-size:11px;color:#7c8982;font-variant-numeric:tabular-nums}
+.vehicle-note{color:#5d6c63;max-width:240px;white-space:normal;line-height:1.4}
+
+.plate-badge{display:inline-flex;align-items:center;align-self:flex-start;padding:3px 9px;background:#fff;border:1.5px solid #2b3a32;border-radius:5px;box-shadow:inset 0 0 0 1px #eef2ee,0 1px 2px rgba(20,34,26,.06);font-family:ui-monospace,"SFMono-Regular",Menlo,Consolas,monospace;font-size:12.5px;font-weight:700;letter-spacing:.04em;color:#1d2924;font-variant-numeric:tabular-nums;white-space:nowrap}
+
+.vehicle-enroll{display:inline-flex;align-items:center;padding:4px 9px;border-radius:999px;font-size:11px;font-weight:600;background:#f1f3f0;color:#6c7a72}
+.vehicle-enroll.active{background:#eaf2eb;color:#256142}
+
+.vehicles-actions-col{width:1%}
+td.actions>button.vehicle-delete-btn{display:inline-flex;align-items:center;justify-content:center;gap:5px;padding:6px 10px;border-radius:7px;border:1px solid transparent;background:transparent;color:#9e3f3a;font-size:12px;font-weight:600;text-decoration:none;transition:background .15s,border-color .15s,color .15s}
+td.actions>button.vehicle-delete-btn:hover{background:#fdf2f1;border-color:#ecc8c5;color:#b33a34;text-decoration:none}
+
+.vehicles-empty{display:flex;flex-direction:column;align-items:center;gap:12px;padding:12px 8px}
+.vehicles-empty p{color:#6c7a72;font-size:13px}
+
+@keyframes vehicleModalIn{from{opacity:0;transform:translateY(6px) scale(.985)}to{opacity:1;transform:translateY(0) scale(1)}}
+.vehicle-modal,.vehicle-confirm-modal{animation:vehicleModalIn 160ms cubic-bezier(.16,1,.3,1)}
+.vehicle-modal{width:min(580px,100%)}
+.vehicle-confirm-modal{width:min(440px,100%)}
+.vehicle-modal .modal-head h2,.vehicle-confirm-modal .modal-head h2{margin:0 0 4px;font-size:19px;letter-spacing:-.3px;color:#1d2924}
+.vehicle-confirm-modal .modal-head{align-items:center}
+
+.modal-error{margin:0 0 14px;padding:10px 12px;border-radius:8px;background:#fbefee;border:1px solid #ecc8c5;color:#a43b36;font-size:12.5px;line-height:1.45}
+
+.vehicle-type-field{margin-bottom:10px}
+.vehicle-field-label{display:block;margin-bottom:7px;color:#536158;font-size:12px;font-weight:600}
+.vehicle-type-group{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.vehicle-type-pill{display:flex;flex-direction:column;align-items:flex-start;gap:2px;padding:10px 11px;border-radius:9px;border:1px solid #dfe5df;background:#fbfcfb;color:#28372e;text-align:left;transition:border-color .15s,background .15s}
+.vehicle-type-pill:hover{border-color:#b8cfc0;background:#f4f8f5}
+.vehicle-type-pill.selected{border:1.5px solid #286c4b;background:#eaf2eb;padding:9.5px 10.5px}
+.vehicle-type-pill strong{font-size:12.5px;font-weight:600;color:#1d2924}
+.vehicle-type-pill small{font-size:10.5px;color:#6c7a72;font-variant-numeric:tabular-nums}
+.vehicle-type-pill.selected strong{color:#1f583c}
+.vehicle-type-pill.selected small{color:#3a6a50}
+
+.vehicle-form-grid{margin:4px 0 8px}
+.modal input.plate-input{font-family:ui-monospace,"SFMono-Regular",Menlo,Consolas,monospace;font-weight:600;letter-spacing:.03em;font-variant-numeric:tabular-nums}
+.modal input:disabled{background:#f5f7f4;color:#7c8982;cursor:not-allowed}
+.modal label.vehicle-enroll-check{display:flex;align-items:center;gap:9px;margin:10px 0 6px;padding:10px 12px;border-radius:9px;background:#f6f9f6;border:1px solid #e5ece5;color:#28372e;font-size:13px;font-weight:500;cursor:pointer}
+.modal label.vehicle-enroll-check input{width:auto;margin:0;padding:0;accent-color:#286c4b;flex-shrink:0}
+.vehicle-enroll-rate{margin-left:6px;color:#286c4b;font-weight:600;font-size:12px;font-variant-numeric:tabular-nums}
+
+.vehicle-delete-preview{display:flex;align-items:center;gap:14px;padding:13px 14px;margin:4px 0 14px;border-radius:10px;background:#f8faf7;border:1px solid #e5eae4}
+.vehicle-delete-meta{min-width:0;display:flex;flex-direction:column;gap:2px}
+.vehicle-delete-meta strong{color:#1d2924;font-size:13.5px;overflow-wrap:anywhere}
+.vehicle-delete-meta small{color:#6c7a72;font-size:12px}
+.vehicle-delete-note{line-height:1.55;margin-bottom:14px}
+
+.danger-button{background:#b33a34;color:#fff;border-radius:9px;padding:10px 16px;font-size:13px;font-weight:600;line-height:1.2;white-space:nowrap;box-shadow:0 2px 4px rgba(179,58,52,.18);transition:background .15s}
+.danger-button:hover{background:#972e29}
+.danger-button:disabled{opacity:.6;cursor:wait}
+
+@media(prefers-reduced-motion:reduce){
+  .vehicle-modal,.vehicle-confirm-modal{animation:none}
+}
+
+@media(max-width:720px){
+  .vehicles-header-actions{width:100%;justify-content:space-between}
+  .export-control{flex:1 1 auto;justify-content:space-between}
+  .vehicles-toolbar{flex-direction:column;align-items:stretch;gap:10px}
+  .vehicles-search{max-width:none}
+  .vehicle-type-group{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .table-wrap td.actions>button.vehicle-delete-btn{width:100%;min-height:40px;border-color:#ecc8c5;background:#fdf2f1;color:#b33a34}
+  .danger-button{min-height:42px}
+}
