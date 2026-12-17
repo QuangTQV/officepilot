@@ -625,6 +625,33 @@ async def update_vehicle(
     return _serialize_vehicle(vehicle, employee, key)
 
 
+@router.delete("/vehicles/{vehicle_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_vehicle(
+    vehicle_id: uuid.UUID,
+    session: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> None:
+    await require_permission(session, user, "hr.employee.write")
+    vehicle = await session.get(EmployeeVehicle, vehicle_id)
+    if vehicle is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Không tìm thấy thông tin xe")
+    await append_audit(
+        session,
+        actor_user_id=user.id,
+        action="employee_vehicle_deleted",
+        object_type="employee_vehicle",
+        object_id=str(vehicle.id),
+        metadata={
+            "employee_id": str(vehicle.employee_id) if vehicle.employee_id else None,
+            "vehicle_type": vehicle.vehicle_type,
+            "license_plate_masked": vehicle.license_plate_masked,
+        },
+        ip_or_channel="dashboard",
+    )
+    await session.delete(vehicle)
+    await session.commit()
+
+
 @router.get("/vehicles/export-monthly")
 async def export_monthly_parking(
     month: str = Query(
