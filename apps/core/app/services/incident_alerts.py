@@ -1,18 +1,18 @@
 from __future__ import annotations
 
 import logging
-import os
 import uuid
 from datetime import UTC, datetime, timedelta
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from apps.core.app.models.hr import Role, User
 from apps.core.app.models.operations import Incident, IncidentAlertDelivery
 from apps.core.app.rbac.authorize import authorize
 from apps.core.app.services.audit import append_audit
+from apps.core.app.services.direct_messages import send_to_user
 
 logger = logging.getLogger("officepilot.incident_alerts")
 RETRY_MINUTES = (1, 5, 15, 60)
@@ -27,7 +27,7 @@ async def notify_incident(session: AsyncSession, incident: Incident) -> None:
                 .join(Role, Role.id == User.role_id)
                 .where(
                     User.is_active.is_(True),
-                    User.telegram_user_id.is_not(None),
+                    or_(User.telegram_user_id.is_not(None), User.discord_user_id.is_not(None)),
                     Role.code.in_(("superadmin", "ceo")),
                 )
             )
@@ -82,7 +82,7 @@ async def notify_incident(session: AsyncSession, incident: Incident) -> None:
             object_type="incident",
             object_id=str(incident.id),
             metadata={"occurrence": incident.occurrence_count},
-            ip_or_channel="telegram_executive_bot",
+            ip_or_channel="executive_bot",
         )
         return
     incident.alert_status = "pending"
@@ -114,32 +114,25 @@ async def retry_incident_alerts(
     if incident_id is not None:
         query = query.where(Incident.id == incident_id)
     rows = list((await session.execute(query)).all())
-    token = os.getenv("TELEGRAM_EXEC_BOT_TOKEN", "").strip()
     async with httpx.AsyncClient(timeout=10) as http:
         for delivery, incident, recipient in rows:
             decision = await authorize(
                 session, recipient, "chat.executive_bot.use", channel="operations_alert"
             )
-            if not decision.allowed or recipient.telegram_user_id is None:
+            if not decision.allowed:
                 delivery.status = "failed"
                 delivery.last_error = "recipient_not_authorized"
             else:
                 try:
-                    if not token:
+                    text = (
+                        f"OfficePilot: {incident.title}. Mức độ: {incident.severity}. "
+                        "Mở Dashboard để xem và xử lý."
+                    )[:1000]
+                    sent = await send_to_user(http, recipient, text, bot="executive")
+                    if sent is None:
                         raise RuntimeError("bot_token_missing")
-                    response = await http.post(
-                        f"https://api.telegram.org/bot{token}/sendMessage",
-                        json={
-                            "chat_id": recipient.telegram_user_id,
-                            "text": (
-                                f"OfficePilot: {incident.title}. Mức độ: {incident.severity}. "
-                                "Mở Dashboard để xem và xử lý."
-                            )[:1000],
-                        },
-                    )
-                    response.raise_for_status()
-                    if response.json().get("ok") is not True:
-                        raise RuntimeError("telegram_rejected")
+                    if not sent:
+                        raise RuntimeError("chat_rejected")
                     delivery.status = "sent"
                     delivery.sent_at = now
                     delivery.last_error = None
@@ -169,7 +162,7 @@ async def retry_incident_alerts(
                     "delivery_status": delivery.status,
                     "error": delivery.last_error,
                 },
-                ip_or_channel="telegram_executive_bot",
+                ip_or_channel="executive_bot",
             )
     for current_incident_id in {row[1].id for row in rows}:
         incident = next(row[1] for row in rows if row[1].id == current_incident_id)

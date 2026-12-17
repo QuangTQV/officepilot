@@ -4,11 +4,10 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from apps.core.app.config import get_settings
 from apps.core.app.models.documents import (
     Document,
     DocumentConflict,
@@ -17,6 +16,7 @@ from apps.core.app.models.documents import (
 from apps.core.app.models.hr import User
 from apps.core.app.rbac.authorize import authorize
 from apps.core.app.services.audit import append_audit
+from apps.core.app.services.direct_messages import send_to_user
 
 RETRY_MINUTES = (1, 5, 15, 60)
 MAX_ATTEMPTS = len(RETRY_MINUTES) + 1
@@ -39,7 +39,10 @@ async def enqueue_conflict_alerts(session: AsyncSession, conflict: DocumentConfl
     recipients = list(
         (
             await session.scalars(
-                select(User).where(User.is_active.is_(True), User.telegram_user_id.is_not(None))
+                select(User).where(
+                    User.is_active.is_(True),
+                    or_(User.telegram_user_id.is_not(None), User.discord_user_id.is_not(None)),
+                )
             )
         ).all()
     )
@@ -70,7 +73,7 @@ async def enqueue_conflict_alerts(session: AsyncSession, conflict: DocumentConfl
         object_type="document_conflict",
         object_id=str(conflict.id),
         metadata={"recipient_count": queued},
-        ip_or_channel="telegram_executive_bot",
+        ip_or_channel="executive_bot",
     )
     return queued
 
@@ -107,7 +110,6 @@ async def retry_document_conflict_alerts(
     if conflict_id is not None:
         query = query.where(DocumentConflict.id == conflict_id)
     rows = list((await session.execute(query)).all())
-    token = get_settings().telegram_exec_bot_token.get_secret_value().strip()
     async with httpx.AsyncClient(timeout=10) as client:
         for delivery, conflict, row_a, row_b, recipient in rows:
             can_decide = await authorize(
@@ -116,27 +118,18 @@ async def retry_document_conflict_alerts(
             can_use_bot = await authorize(
                 session, recipient, "chat.executive_bot.use", channel="document_conflict_alert"
             )
-            if (
-                not can_decide.allowed
-                or not can_use_bot.allowed
-                or recipient.telegram_user_id is None
-            ):
+            if not can_decide.allowed or not can_use_bot.allowed:
                 delivery.status = "failed"
                 delivery.last_error = "recipient_not_authorized"
             else:
                 try:
-                    if not token:
-                        raise RuntimeError("bot_token_missing")
-                    response = await client.post(
-                        "https://api.telegram.org/bot" + token + "/sendMessage",
-                        json={
-                            "chat_id": recipient.telegram_user_id,
-                            "text": format_conflict_alert(row_a, row_b),
-                        },
+                    sent = await send_to_user(
+                        client, recipient, format_conflict_alert(row_a, row_b), bot="executive"
                     )
-                    response.raise_for_status()
-                    if response.json().get("ok") is not True:
-                        raise RuntimeError("telegram_rejected")
+                    if sent is None:
+                        raise RuntimeError("bot_token_missing")
+                    if not sent:
+                        raise RuntimeError("chat_rejected")
                     delivery.status = "sent"
                     delivery.sent_at = now
                     delivery.last_error = None
@@ -165,6 +158,6 @@ async def retry_document_conflict_alerts(
                     "delivery_status": delivery.status,
                     "error": delivery.last_error,
                 },
-                ip_or_channel="telegram_executive_bot",
+                ip_or_channel="executive_bot",
             )
     return len(rows)
