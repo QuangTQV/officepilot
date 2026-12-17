@@ -223,6 +223,34 @@ def _resolve_notifier_token(platform: str, bot: str) -> str:
 
 
 _FENCE_RE = re.compile(r"^```([^\n`]*)$", re.MULTILINE)
+_STRUCTURAL_MD_RE = re.compile(r"^[\|\s:\-]+$")
+
+
+def dedupe_repeated_lines(text: str) -> str:
+    """Collapse consecutive identical non-empty lines outside code blocks."""
+    out: list[str] = []
+    in_fence = False
+    last_non_empty: str | None = None
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("```"):
+            in_fence = not in_fence
+            last_non_empty = None
+            out.append(line)
+            continue
+        if in_fence or not stripped:
+            out.append(line)
+            continue
+        if _STRUCTURAL_MD_RE.fullmatch(stripped):
+            last_non_empty = None
+            out.append(line)
+            continue
+        normalized = " ".join(stripped.casefold().split())
+        if normalized == last_non_empty:
+            continue
+        last_non_empty = normalized
+        out.append(line)
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()
 
 
 def _open_code_fence(text: str) -> str | None:
@@ -576,6 +604,7 @@ async def _process(job_id: Any, llm: LLMGateway) -> None:
             response_text = "Yêu cầu đã được dừng."
         else:
             job.status = "failed" if failed else "succeeded"
+            response_text = dedupe_repeated_lines(response_text)
         job.result = {"text": response_text[:16000]}
         job.error = "provider_error" if failed else None
         job.finished_at = datetime.now(UTC)

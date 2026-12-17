@@ -32,8 +32,10 @@ pham_vi_theo_nguon: "A-Star Group"
 - Điện thoại: 0398765432
 - CCCD: 012345678901
 - Nội bộ 1: [[Nhan_Su/00001_Tran_Van_An/Ho_So|Trần Văn An]]
-- Nội bộ 2: [[Nhan_Su/B01_Do_Hoang_Nam/Ho_So]]
+- [[Nhan_Su/B01_Do_Hoang_Nam/Ho_So]] — Đỗ Hoàng Nam (B01)
 - Quy định liên quan: [[So_Tay_Nhan_Vien/04_Thoi_Gian_Lam_Viec_Cham_Cong_Va_Nghi_Phep]]
+- Cần xác nhận: [[So_Tay_Nhan_Vien/Cac_Diem_Can_CEO_A_Star_X_Xac_Nhan]]
+- Công ty: [[Cong_Ty_A_Star_X]] và [[A_Star_Group/Ho_So_A_Star_Group]]
 - File gốc: [mở tệp gốc](<../../raw/So_Tay_Nhan_Vien/2026-12-1-so-tay-chi-tiet-a-star-group.md>)
 - Link online: [Canva](<https://www.canva.com/design/example>)
 """
@@ -50,7 +52,14 @@ pham_vi_theo_nguon: "A-Star Group"
     assert "Nhan_Su/" not in cleaned
     assert "../../raw/" not in cleaned
     assert "Trần Văn An" in cleaned
-    assert "04 Thoi Gian Lam Viec Cham Cong Va Nghi Phep" in cleaned
+    assert "- Đỗ Hoàng Nam (B01)" in cleaned
+    assert "(xem danh bạ nhân sự) —" not in cleaned
+    assert "Sổ tay nhân viên (Phần 04: Thời gian làm việc, chấm công và nghỉ phép)" in cleaned
+    assert "Các điểm chính sách cần CEO A-STAR X xác nhận" in cleaned
+    assert "Công ty Cổ phần A-STAR X" in cleaned
+    assert "Hồ sơ A-Star Group" in cleaned
+    assert "Cac Diem Can CEO" not in cleaned
+    assert "04 Thoi Gian Lam Viec" not in cleaned
     assert "https://www.canva.com/design/example" in cleaned
     assert wiki_api.contains_personal_pii(cleaned) is False
 

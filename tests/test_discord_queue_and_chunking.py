@@ -146,3 +146,28 @@ async def test_queue_position_counts_running_and_queued_jobs_ahead() -> None:
 
     job.status = "running"
     assert await queue_position(_FakeSession(0), job) is None  # type: ignore[arg-type]
+
+
+def test_dedupe_repeated_lines_collapses_stuttered_bullets_and_preserves_code_and_tables() -> None:
+    stuttered = "\n".join(
+        [
+            "Cần xác nhận:",
+            "- Các điểm cần CEO chốt xem tại Các điểm chính sách cần CEO A-STAR X xác nhận.",
+            "- Các điểm cần CEO chốt xem tại Các điểm chính sách cần CEO A-STAR X xác nhận.",
+            "- Các điểm cần CEO chốt xem tại Các điểm chính sách cần CEO A-STAR X xác nhận.",
+            "",
+            "---",
+            "| Cột A | Cột B |",
+            "|---|---|",
+            "| 1 | 2 |",
+            "",
+            "```text",
+            "line_same",
+            "line_same",
+            "```",
+        ]
+    )
+    cleaned = queue_worker.dedupe_repeated_lines(stuttered)
+    assert cleaned.count("Các điểm cần CEO chốt xem tại") == 1
+    assert "|---|---|" in cleaned
+    assert cleaned.count("line_same") == 2

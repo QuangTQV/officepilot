@@ -238,6 +238,60 @@ WIKI_PAGES: tuple[WikiPageSpec, ...] = (
     ),
 )
 
+WIKILINK_TITLES: dict[str, str] = {
+    "So_Tay_Nhan_Vien/index": "Sổ tay nhân viên",
+    "So_Tay_Nhan_Vien/Cac_Diem_Can_CEO_A_Star_X_Xac_Nhan": (
+        "Các điểm chính sách cần CEO A-STAR X xác nhận"
+    ),
+    "So_Tay_Nhan_Vien/01_Van_Hoa_Va_Ung_Xu": "Sổ tay nhân viên (Phần 01: Văn hóa và ứng xử)",
+    "So_Tay_Nhan_Vien/02_Bao_Mat_Va_Dao_Duc_Nghe_Nghiep": (
+        "Sổ tay nhân viên (Phần 02: Bảo mật và đạo đức nghề nghiệp)"
+    ),
+    "So_Tay_Nhan_Vien/03_Khen_Thuong_Va_Xu_Ly_Vi_Pham": (
+        "Sổ tay nhân viên (Phần 03: Khen thưởng và xử lý vi phạm)"
+    ),
+    "So_Tay_Nhan_Vien/04_Thoi_Gian_Lam_Viec_Cham_Cong_Va_Nghi_Phep": (
+        "Sổ tay nhân viên (Phần 04: Thời gian làm việc, chấm công và nghỉ phép)"
+    ),
+    "So_Tay_Nhan_Vien/05_Noi_Quy_Van_Phong_Tai_San_Va_An_Toan": (
+        "Sổ tay nhân viên (Phần 05: Nội quy văn phòng, tài sản và an toàn)"
+    ),
+    "So_Tay_Nhan_Vien/06_Cong_Cu_Phan_Mem_Va_Giao_Tiep": (
+        "Sổ tay nhân viên (Phần 06: Công cụ, phần mềm và giao tiếp)"
+    ),
+    "So_Tay_Nhan_Vien/07_Gop_Y_Va_Phan_Anh": "Sổ tay nhân viên (Phần 07: Góp ý và phản ánh)",
+    "So_Tay_Nhan_Vien/08_Hop_Dong_Onboarding_Dieu_Dong_Va_Nghi_Viec": (
+        "Sổ tay nhân viên (Phần 08: Hợp đồng, onboarding, điều động và nghỉ việc)"
+    ),
+    "So_Tay_Nhan_Vien/09_Luong_Thuong_Phu_Cap_Va_Phu_Loi": (
+        "Sổ tay nhân viên (Phần 09: Lương, thưởng, phụ cấp và phúc lợi)"
+    ),
+    "So_Tay_Nhan_Vien/10_Chinh_Sach_Dao_Tao": "Sổ tay nhân viên (Phần 10: Chính sách đào tạo)",
+    "So_Tay_Nhan_Vien/11_Chinh_Sach_Tuyen_Dung": (
+        "Sổ tay nhân viên (Phần 11: Chính sách tuyển dụng)"
+    ),
+    "So_Tay_Nhan_Vien/12_Danh_Ba_Va_Bieu_Mau": "Sổ tay nhân viên (Phần 12: Danh bạ và biểu mẫu)",
+    "A_Star_Group/Van_Hoa_A_Star_Group": "Văn hóa và Nội quy A-Star Group",
+    "A_Star_Group/Ho_So_A_Star_Group": "Hồ sơ A-Star Group",
+    "A_Star_Group/Gioi_Thieu_A_Star_Group": "Giới thiệu A-Star Group",
+    "Cong_Ty_A_Star_X": "Công ty Cổ phần A-STAR X",
+    "Quy_Trinh_Nghi_Viec": "Quy trình xin nghỉ việc",
+    "Quy_Dinh_Cham_Cong": "Quy định chấm công",
+    "Quy_Dinh_Cham_Cong_TTS_PT": "Quy định chấm công TTS và Part-time",
+    "Tai_Lieu_Onboarding": "Danh mục tài liệu Onboarding",
+    "Quan_Ly_Tai_Khoan_HCNS": "Danh mục tài khoản HCNS",
+    "Dai_Hoc_Bach_Khoa_Ha_Noi": "Đại học Bách khoa Hà Nội",
+    "Nhan_Su/index": "Quy trình quản lý hồ sơ nhân sự",
+    "Nhan_Su/Mau_Ho_So_Nhan_Su": "Mẫu hồ sơ nhân sự",
+    "Nhan_Su/Mau_Danh_Muc_Tai_Lieu_Nhan_Su": "Mẫu danh mục tài liệu nhân sự",
+}
+_WIKILINK_LEAF_TITLES: dict[str, str] = {
+    key.rsplit("/", 1)[-1]: title
+    for key, title in WIKILINK_TITLES.items()
+    if key.rsplit("/", 1)[-1] != "index"
+}
+
+_PERSON_LINK_PREFIX_RE = re.compile(r"\[\[Nhan_Su/[^\]|]+\]\][ \t]*[—–-][ \t]*")
 _WIKILINK_RE = re.compile(r"\[\[([^\]]+)\]\]")
 _LOCAL_IMAGE_RE = re.compile(r"!\[[^\]]*\]\((?:<)?(?:\.\./)+raw/[^)>]+(?:>)?\)")
 _LOCAL_LINK_RE = re.compile(r"\[([^\]]+)\]\((?:<)?(?:\.\./)+raw/[^)>]+(?:>)?\)")
@@ -251,9 +305,13 @@ def _replace_wikilink(match: re.Match[str]) -> str:
         if display.strip():
             return display.strip()
         inner = target.strip()
+    if inner in WIKILINK_TITLES:
+        return WIKILINK_TITLES[inner]
+    leaf = inner.rsplit("/", 1)[-1]
+    if leaf in _WIKILINK_LEAF_TITLES:
+        return _WIKILINK_LEAF_TITLES[leaf]
     if inner.startswith("Nhan_Su/"):
         return "(xem danh bạ nhân sự)"
-    leaf = inner.rsplit("/", 1)[-1]
     if leaf.casefold() == "index":
         parts = [part for part in inner.split("/") if part and part.casefold() != "index"]
         leaf = parts[-1] if parts else "Mục lục"
@@ -282,6 +340,7 @@ def sanitize_policy_markdown(raw_text: str) -> tuple[dict[str, str], str]:
 
     cleaned = _LOCAL_IMAGE_RE.sub("", body)
     cleaned = _LOCAL_LINK_RE.sub(r"\1", cleaned)
+    cleaned = _PERSON_LINK_PREFIX_RE.sub("", cleaned)
     cleaned = _WIKILINK_RE.sub(_replace_wikilink, cleaned)
     cleaned = EMAIL_PATTERN.sub(_replace_personal_email, cleaned)
     for pattern in NON_EMAIL_PII_PATTERNS:
