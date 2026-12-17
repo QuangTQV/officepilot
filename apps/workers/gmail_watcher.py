@@ -397,8 +397,13 @@ async def notify_rejected_chat_submissions() -> int:
                 int(payload.get("decision_notification_attempts", 0)) + 1
             )
             note = payload.get("decision_note") or "HR không ghi lý do."
+            what = (
+                "yêu cầu hủy đơn nghỉ"
+                if item.reason_code == "LEAVE_CANCELLATION_REQUIRES_HR"
+                else "yêu cầu nghỉ"
+            )
             text = (
-                f"HR chưa chấp nhận yêu cầu nghỉ từ {payload['start_date']} đến "
+                f"HR chưa chấp nhận {what} từ {payload['start_date']} đến "
                 f"{payload['end_date']}. Lý do: {note} Nếu cần, hãy gửi lại yêu cầu hoặc "
                 "liên hệ HR."
             )

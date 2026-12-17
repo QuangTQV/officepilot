@@ -1,3 +1,4 @@
+from apps.core.app.models.actions import AgentAction, ChatOutbox, RecurringTaskCompletion
 from apps.core.app.models.assistant import AgentSession, HrHandoff
 from apps.core.app.models.audit import AuditLog
 from apps.core.app.models.configured_data_tool import ConfiguredDataTool
@@ -61,6 +62,9 @@ from apps.core.app.models.structured_data import StructuredDataset
 from apps.core.app.models.tool_config import BrowserDomainGuide, ToolReferenceDocument
 
 __all__ = [
+    "AgentAction",
+    "ChatOutbox",
+    "RecurringTaskCompletion",
     "AgentSession",
     "HrHandoff",
     "AuditLog",

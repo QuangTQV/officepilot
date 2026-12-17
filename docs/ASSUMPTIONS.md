@@ -116,3 +116,11 @@
 - Tần suất hỗ trợ: hằng ngày, hằng tuần, hằng tháng (ngày N hoặc ngày cuối tháng), theo âm lịch (mùng 1, rằm…, tính theo giờ Việt Nam), và "khi cần" (không nhắc).
 - Khi file chỉ ghi "hằng tháng"/"hằng tuần" mà không nói ngày, script import chọn mặc định ngày 1 hoặc Thứ Hai và ghi chú "Ngày nhắc do hệ thống chọn mặc định, hãy chỉnh lại nếu cần". HR chỉnh lại trên Dashboard.
 - Không xóa việc định kỳ; tạm dừng bằng cách bỏ "Đang áp dụng". Mọi thay đổi ghi audit.
+
+## Trợ lý làm việc thay người dùng (17/12/2026)
+
+- Nhân viên tự hủy được: đơn nghỉ qua chat chưa được HR xử lý, bản báo đi muộn/vắng mặt HR chưa xem, lời nhắc của mình. Đơn nghỉ đã duyệt chỉ được *yêu cầu* hủy; HR quyết định trong hàng xác minh (`LEAVE_CANCELLATION_REQUIRES_HR`), không duyệt hàng loạt.
+- Sửa thông tin cá nhân, đăng ký/đổi/ngừng gửi xe và xin giấy tờ (xác nhận công tác, thu nhập, bản sao hợp đồng) đi qua luồng chuyển HR có sẵn; trợ lý không ghi thẳng vào hồ sơ. Chưa tự soạn giấy tờ từ mẫu Word vì 6 mẫu thật chưa được phép nạp.
+- Giới hạn mặc định (giả định, cần người có thẩm quyền xác nhận): tối đa 5 thao tác đang chờ xác nhận mỗi người, 10 lời nhắc đang chờ mỗi người, lời nhắc trong vòng 90 ngày, thông báo tối đa 500 người nhận mỗi lần, đánh dấu việc định kỳ trong ±31 ngày.
+- Quyền mới `announcement.send` (rủi ro trung bình): Superadmin, CEO, HR toàn công ty; Phó giám đốc theo phòng ban được giao. Thông báo chỉ tới người đang làm việc và đã liên kết chat, luôn cần người gửi xác nhận.
+- Đếm ngày công dùng lịch làm việc và danh sách ngày lễ HR cấu hình trên Dashboard; ngày lễ chưa nhập thì được tính là ngày công.

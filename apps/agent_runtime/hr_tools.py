@@ -16,6 +16,13 @@ from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import packages.file_reader as file_text
+from apps.agent_runtime.action_tools import (
+    ACTION_CONFIRMING_TOOLS,
+    ACTION_TOOL_NAMES,
+    ACTION_TOOL_PERMISSIONS,
+    ACTION_TOOLS,
+    execute_action_tool,
+)
 from apps.core.app.config import get_settings
 from apps.core.app.models.configured_data_tool import ConfiguredDataTool
 from apps.core.app.models.email import VerificationItem
@@ -649,6 +656,7 @@ TOOLS = [
     REQUEST_HR_HANDOFF,
     REPORT_ATTENDANCE_EXCEPTION,
     LIST_ATTENDANCE_EXCEPTIONS,
+    *ACTION_TOOLS,
 ]
 # Tools whose result is a draft the sender must confirm before anything happens.
 CONFIRMING_TOOLS = frozenset(
@@ -657,6 +665,7 @@ CONFIRMING_TOOLS = frozenset(
         "submit_leave_request",
         "request_hr_handoff",
         "report_attendance_exception",
+        *ACTION_CONFIRMING_TOOLS,
     }
 )
 
@@ -684,6 +693,7 @@ TOOL_PERMISSIONS = {
     "request_hr_handoff": "hr.handoff.request",
     "report_attendance_exception": "attendance.exception.submit",
     "list_attendance_exceptions": "attendance.exception.read",
+    **ACTION_TOOL_PERMISSIONS,
 }
 REFERENCE_TOOL_NAMES = {name for name in TOOL_PERMISSIONS if name != "search_tool_references"}
 
@@ -1351,6 +1361,10 @@ async def execute_hr_tool(
         )
     if name == LIST_ATTENDANCE_EXCEPTIONS.name:
         return await _list_attendance_exceptions(session, user, args)
+    if name in ACTION_TOOL_NAMES:
+        return await execute_action_tool(
+            session, user, name, args, platform=platform, platform_user_id=platform_user_id
+        )
     if name.startswith("data_"):
         token = get_settings().internal_token.get_secret_value()
         identity = _gateway_identity(user)

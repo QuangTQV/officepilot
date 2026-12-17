@@ -38,6 +38,8 @@ GROUPS = {
     "knowledge": "Tri thức & tài liệu",
     "files": "File, bảng & dữ liệu",
     "desktop": "Máy HR & trình duyệt",
+    "self_service": "Nhân viên tự phục vụ",
+    "hr_work": "Việc của HR",
     "support": "Hỗ trợ",
 }
 
@@ -134,6 +136,70 @@ TOOL_INFO: dict[str, ToolInfo] = {
         "Chuyển yêu cầu cho HR", "support",
         "Tóm tắt kèm ngữ cảnh; người gửi xác nhận; HR trả lời trong tab Yêu cầu chuyển HR.",
         "Tab Yêu cầu chuyển HR", "handoffs",
+    ),
+    "get_my_requests": ToolInfo(
+        "Xem yêu cầu của tôi", "self_service",
+        "Chỉ dữ liệu của chính người gửi: đơn nghỉ, báo đi muộn, yêu cầu chuyển HR, lời nhắc.",
+    ),
+    "cancel_my_request": ToolInfo(
+        "Hủy yêu cầu của tôi", "self_service",
+        "Rút đơn chờ HR, hủy báo đi muộn HR chưa xem, hủy lời nhắc; đơn đã duyệt thì gửi HR "
+        "quyết định. Người gửi xác nhận mã.",
+    ),
+    "request_profile_update": ToolInfo(
+        "Yêu cầu sửa thông tin cá nhân", "self_service",
+        "Chuyển HR kiểm tra rồi mới cập nhật hồ sơ; trợ lý không tự sửa.",
+        "Tab Yêu cầu chuyển HR", "handoffs",
+    ),
+    "register_parking": ToolInfo(
+        "Đăng ký gửi xe tháng", "self_service",
+        "Chuyển HR duyệt rồi mới thêm vào danh sách vé tháng.",
+        "Tab Yêu cầu chuyển HR", "handoffs",
+    ),
+    "request_hr_document": ToolInfo(
+        "Xin giấy tờ (xác nhận công tác…)", "self_service",
+        "Chuyển HR chuẩn bị và ký; trợ lý không tự cấp giấy.",
+        "Tab Yêu cầu chuyển HR", "handoffs",
+    ),
+    "get_my_vehicles": ToolInfo(
+        "Xem xe đã đăng ký", "self_service", "Chỉ xe của chính người gửi; biển số che một phần."
+    ),
+    "count_working_days": ToolInfo(
+        "Đếm ngày công", "leave",
+        "Theo lịch làm việc và ngày lễ đã cấu hình; không đọc dữ liệu cá nhân.",
+        "Tự động hóa & tài liệu tool", "tool_config",
+    ),
+    "schedule_reminder": ToolInfo(
+        "Hẹn lời nhắc", "self_service",
+        "Gửi cho chính người gửi qua chat; tối đa 10 lời nhắc chờ, trong 90 ngày.",
+    ),
+    "list_recurring_tasks": ToolInfo(
+        "Xem việc định kỳ HCNS", "hr_work", "Việc đến hạn và trạng thái đã làm.",
+        "Tab Việc định kỳ", "recurring",
+    ),
+    "mark_recurring_task_done": ToolInfo(
+        "Đánh dấu việc định kỳ đã làm", "hr_work",
+        "Chỉ sửa checklist nội bộ, có ghi audit, bỏ đánh dấu được.",
+        "Tab Việc định kỳ", "recurring",
+    ),
+    "list_pending_work": ToolInfo(
+        "Xem việc HR đang chờ", "hr_work",
+        "Đơn chờ xác minh, yêu cầu chuyển HR, báo đi muộn chưa xem, hợp đồng sắp hết hạn.",
+        "Tổng quan", "overview",
+    ),
+    "hr_monthly_summary": ToolInfo(
+        "Tổng hợp tháng", "hr_work",
+        "Số liệu đi muộn tự báo và đơn nghỉ đã duyệt trong phạm vi quyền.",
+        "Tab Đi muộn, vắng mặt", "attendance",
+    ),
+    "reply_hr_handoff": ToolInfo(
+        "Trả lời yêu cầu chuyển HR", "hr_work",
+        "HR xác nhận mã rồi nhân viên mới nhận câu trả lời.",
+        "Tab Yêu cầu chuyển HR", "handoffs",
+    ),
+    "send_announcement": ToolInfo(
+        "Gửi thông báo cho nhân viên", "hr_work",
+        "Tới nhân viên đã liên kết chat trong phạm vi quyền; HR xác nhận mã trước khi gửi.",
     ),
 }
 

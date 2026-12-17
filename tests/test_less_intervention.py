@@ -111,6 +111,7 @@ async def test_button_confirm_uses_the_same_chain_as_the_command(monkeypatch):
     monkeypatch.setattr(job_api, "confirm_mcp_tool", responder("mcp", 404))
     monkeypatch.setattr(job_api, "confirm_leave_submission", responder("leave", 404))
     monkeypatch.setattr(job_api, "confirm_attendance", responder("attendance", 404))
+    monkeypatch.setattr(job_api, "confirm_agent_action", responder("action", 404))
     monkeypatch.setattr(job_api, "confirm_hr_handoff", responder("handoff", 404))
     monkeypatch.setattr(
         job_api,
@@ -118,7 +119,7 @@ async def test_button_confirm_uses_the_same_chain_as_the_command(monkeypatch):
         responder("browser", 200, {"title": "Form", "submitted": True}),
     )
     text = await job_api.confirm_by_code("telegram", 1, "ABCD2345")
-    assert calls == ["mcp", "leave", "attendance", "handoff", "browser"]
+    assert calls == ["mcp", "leave", "attendance", "action", "handoff", "browser"]
     assert "Đã thực hiện" in text
 
 
@@ -133,6 +134,7 @@ async def test_unknown_code_is_not_reported_as_a_web_permission_problem(monkeypa
         "confirm_mcp_tool",
         "confirm_leave_submission",
         "confirm_attendance",
+        "confirm_agent_action",
         "confirm_hr_handoff",
     ):
         monkeypatch.setattr(job_api, name, responder(404))

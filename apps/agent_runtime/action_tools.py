@@ -1,0 +1,1075 @@
+"""Self-service and HR work tools: follow up, withdraw, request, remind, report.
+
+Every tool works on the sender's own data or within the scope their role grants;
+the checks are here in code, not in the prompt. Tools that change something either
+return a confirmation code (``agent_actions``/``hr_handoffs``) or only touch the
+sender's own reminders and HR's own checklist, and every change is audited.
+"""
+
+from __future__ import annotations
+
+import os
+import uuid
+from collections import Counter
+from datetime import date, datetime, timedelta
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from apps.core.app.models.actions import ChatOutbox, RecurringTaskCompletion
+from apps.core.app.models.assistant import HrHandoff
+from apps.core.app.models.email import VerificationItem
+from apps.core.app.models.hr import (
+    AttendanceException,
+    Department,
+    Employee,
+    EmployeeContract,
+    EmployeeVehicle,
+    LeaveRequest,
+    RecurringTask,
+    User,
+    UserScopeDepartment,
+)
+from apps.core.app.rbac.authorize import authorize
+from apps.core.app.security.crypto import decrypt_field
+from apps.core.app.services import agent_actions, attendance, chat_outbox, hr_handoffs
+from apps.core.app.services.audit import append_audit
+from apps.core.app.services.leave_calendar import count_workdays
+from apps.core.app.services.leave_submissions import describe_period
+from apps.core.app.services.recurring_tasks import WEEKDAYS, describe_rule, occurs_on
+from apps.core.app.services.tool_configuration import get_leave_calendar_config
+from packages.llm_gateway import ToolSpec
+
+_DATE = {"type": "string", "minLength": 10, "maxLength": 10}
+
+GET_MY_REQUESTS = ToolSpec(
+    name="get_my_requests",
+    description=(
+        "Xem các yêu cầu của chính người gửi và trạng thái: đơn nghỉ chờ HR, đơn nghỉ đã duyệt "
+        "sắp tới, báo đi muộn/vắng mặt, yêu cầu chuyển HR, lời nhắc đã hẹn. Trả kèm id để hủy."
+    ),
+    input_schema={"type": "object", "properties": {}, "additionalProperties": False},
+)
+CANCEL_MY_REQUEST = ToolSpec(
+    name="cancel_my_request",
+    description=(
+        "Soạn hủy một yêu cầu của chính người gửi (lấy target và id từ get_my_requests): "
+        "rút đơn nghỉ đang chờ HR, xin HR hủy đơn nghỉ đã duyệt (HR quyết định), hủy báo đi "
+        "muộn/vắng mặt HR chưa xem, hủy lời nhắc. Trả mã xác nhận; chưa hủy ngay."
+    ),
+    input_schema={
+        "type": "object",
+        "properties": {
+            "target": {"type": "string", "enum": list(agent_actions.CANCEL_TARGETS)},
+            "id": {"type": "string", "minLength": 36, "maxLength": 36},
+        },
+        "required": ["target", "id"],
+        "additionalProperties": False,
+    },
+)
+REQUEST_PROFILE_UPDATE = ToolSpec(
+    name="request_profile_update",
+    description=(
+        "Soạn yêu cầu HR cập nhật thông tin cá nhân của chính người gửi (số điện thoại, email "
+        "cá nhân, địa chỉ, tài khoản ngân hàng, người liên hệ khẩn cấp). HR kiểm tra rồi mới "
+        "sửa hồ sơ. Trả mã xác nhận."
+    ),
+    input_schema={
+        "type": "object",
+        "properties": {
+            "field": {
+                "type": "string",
+                "enum": [
+                    "phone",
+                    "personal_email",
+                    "address",
+                    "bank_account",
+                    "emergency_contact",
+                    "other",
+                ],
+            },
+            "new_value": {"type": "string", "minLength": 2, "maxLength": 300},
+            "note": {"type": "string", "maxLength": 300},
+        },
+        "required": ["field", "new_value"],
+        "additionalProperties": False,
+    },
+)
+REGISTER_PARKING = ToolSpec(
+    name="register_parking",
+    description=(
+        "Soạn yêu cầu HR đăng ký hoặc đổi xe gửi tháng cho chính người gửi. HR duyệt rồi mới "
+        "thêm vào danh sách vé tháng. Trả mã xác nhận."
+    ),
+    input_schema={
+        "type": "object",
+        "properties": {
+            "vehicle_type": {"type": "string", "enum": ["motorbike", "car", "bicycle", "other"]},
+            "license_plate": {"type": "string", "minLength": 4, "maxLength": 20},
+            "color": {"type": "string", "maxLength": 40},
+            "brand_model": {"type": "string", "maxLength": 80},
+            "action": {"type": "string", "enum": ["register", "change", "stop"]},
+        },
+        "required": ["vehicle_type", "license_plate"],
+        "additionalProperties": False,
+    },
+)
+REQUEST_HR_DOCUMENT = ToolSpec(
+    name="request_hr_document",
+    description=(
+        "Soạn yêu cầu HR cấp giấy tờ cho chính người gửi: giấy xác nhận công tác, xác nhận thu "
+        "nhập, bản sao hợp đồng, giấy khác. HR chuẩn bị và ký. Trả mã xác nhận."
+    ),
+    input_schema={
+        "type": "object",
+        "properties": {
+            "document": {
+                "type": "string",
+                "enum": [
+                    "employment_confirmation",
+                    "income_confirmation",
+                    "contract_copy",
+                    "other",
+                ],
+            },
+            "purpose": {"type": "string", "minLength": 2, "maxLength": 300},
+            "copies": {"type": "integer", "minimum": 1, "maximum": 5},
+            "needed_by": {**_DATE, "description": "Ngày cần, YYYY-MM-DD, nếu người gửi nói."},
+        },
+        "required": ["document", "purpose"],
+        "additionalProperties": False,
+    },
+)
+GET_MY_VEHICLES = ToolSpec(
+    name="get_my_vehicles",
+    description="Xem xe gửi tháng đã đăng ký của chính người gửi (biển số đã che một phần).",
+    input_schema={"type": "object", "properties": {}, "additionalProperties": False},
+)
+COUNT_WORKING_DAYS = ToolSpec(
+    name="count_working_days",
+    description=(
+        "Đếm số ngày công trong một khoảng theo lịch làm việc và ngày lễ công ty đã cấu hình. "
+        "Dùng khi hỏi nghỉ từ ngày A đến B mất mấy ngày phép; không tự đếm."
+    ),
+    input_schema={
+        "type": "object",
+        "properties": {
+            "start_date": _DATE,
+            "end_date": _DATE,
+            "start_session": {"type": "string", "enum": ["full", "am", "pm"]},
+            "end_session": {"type": "string", "enum": ["full", "am", "pm"]},
+        },
+        "required": ["start_date", "end_date"],
+        "additionalProperties": False,
+    },
+)
+SCHEDULE_REMINDER = ToolSpec(
+    name="schedule_reminder",
+    description=(
+        "Hẹn gửi lời nhắc cho chính người gửi qua chat vào một thời điểm, giờ Việt Nam. "
+        "Ghi ngay, hủy được bằng cancel_my_request."
+    ),
+    input_schema={
+        "type": "object",
+        "properties": {
+            "text": {"type": "string", "minLength": 2, "maxLength": 500},
+            "remind_at": {
+                "type": "string",
+                "minLength": 16,
+                "maxLength": 16,
+                "description": "YYYY-MM-DD HH:MM",
+            },
+        },
+        "required": ["text", "remind_at"],
+        "additionalProperties": False,
+    },
+)
+LIST_RECURRING_TASKS = ToolSpec(
+    name="list_recurring_tasks",
+    description=(
+        "Việc định kỳ HCNS đến hạn trong ngày (mặc định hôm nay) hoặc vài ngày tới, kèm trạng "
+        "thái đã làm. Trả task_id và occurrence để đánh dấu đã làm."
+    ),
+    input_schema={
+        "type": "object",
+        "properties": {
+            "date": _DATE,
+            "days": {"type": "integer", "minimum": 1, "maximum": 14},
+        },
+        "additionalProperties": False,
+    },
+)
+MARK_RECURRING_TASK_DONE = ToolSpec(
+    name="mark_recurring_task_done",
+    description="Đánh dấu một lần của việc định kỳ HCNS là đã làm hoặc chưa làm.",
+    input_schema={
+        "type": "object",
+        "properties": {
+            "task_id": {"type": "string", "minLength": 36, "maxLength": 36},
+            "occurrence": _DATE,
+            "done": {"type": "boolean"},
+            "note": {"type": "string", "maxLength": 300},
+        },
+        "required": ["task_id", "occurrence"],
+        "additionalProperties": False,
+    },
+)
+LIST_PENDING_WORK = ToolSpec(
+    name="list_pending_work",
+    description=(
+        "Việc HR đang chờ trong phạm vi quyền: đơn nghỉ cần xác minh, yêu cầu chuyển HR chưa "
+        "trả lời (kèm id), báo đi muộn chưa xem, hợp đồng hết hạn trong 30 ngày."
+    ),
+    input_schema={"type": "object", "properties": {}, "additionalProperties": False},
+)
+HR_MONTHLY_SUMMARY = ToolSpec(
+    name="hr_monthly_summary",
+    description=(
+        "Tổng hợp tháng trong phạm vi quyền: số lần báo đi muộn/về sớm/vắng mặt theo loại và "
+        "theo nhân viên, số đơn nghỉ đã duyệt và tổng ngày nghỉ."
+    ),
+    input_schema={
+        "type": "object",
+        "properties": {"month": {"type": "string", "minLength": 7, "maxLength": 7}},
+        "additionalProperties": False,
+    },
+)
+REPLY_HR_HANDOFF = ToolSpec(
+    name="reply_hr_handoff",
+    description=(
+        "HR soạn câu trả lời cho một yêu cầu chuyển HR (id từ list_pending_work); nhân viên "
+        "nhận qua chat sau khi HR xác nhận mã."
+    ),
+    input_schema={
+        "type": "object",
+        "properties": {
+            "handoff_id": {"type": "string", "minLength": 36, "maxLength": 36},
+            "reply": {"type": "string", "minLength": 2, "maxLength": 2000},
+        },
+        "required": ["handoff_id", "reply"],
+        "additionalProperties": False,
+    },
+)
+SEND_ANNOUNCEMENT = ToolSpec(
+    name="send_announcement",
+    description=(
+        "HR soạn thông báo gửi qua chat cho nhân viên đã liên kết: cả công ty trong phạm vi "
+        "quyền hoặc một phòng ban (department_name). Gửi sau khi xác nhận mã."
+    ),
+    input_schema={
+        "type": "object",
+        "properties": {
+            "text": {"type": "string", "minLength": 5, "maxLength": 1500},
+            "department_name": {"type": "string", "maxLength": 200},
+        },
+        "required": ["text"],
+        "additionalProperties": False,
+    },
+)
+
+ACTION_TOOLS = [
+    GET_MY_REQUESTS,
+    CANCEL_MY_REQUEST,
+    REQUEST_PROFILE_UPDATE,
+    REGISTER_PARKING,
+    REQUEST_HR_DOCUMENT,
+    GET_MY_VEHICLES,
+    COUNT_WORKING_DAYS,
+    SCHEDULE_REMINDER,
+    LIST_RECURRING_TASKS,
+    MARK_RECURRING_TASK_DONE,
+    LIST_PENDING_WORK,
+    HR_MONTHLY_SUMMARY,
+    REPLY_HR_HANDOFF,
+    SEND_ANNOUNCEMENT,
+]
+ACTION_TOOL_PERMISSIONS = {
+    "get_my_requests": "hr.handoff.request",
+    "cancel_my_request": "hr.handoff.request",
+    "request_profile_update": "hr.handoff.request",
+    "register_parking": "hr.handoff.request",
+    "request_hr_document": "hr.handoff.request",
+    "get_my_vehicles": "hr.profile.read",
+    "count_working_days": "hr.handoff.request",
+    "schedule_reminder": "hr.handoff.request",
+    "list_recurring_tasks": "tasks.recurring.manage",
+    "mark_recurring_task_done": "tasks.recurring.manage",
+    "list_pending_work": "leave.verify.resolve",
+    "hr_monthly_summary": "attendance.exception.manage",
+    "reply_hr_handoff": "hr.handoff.manage",
+    "send_announcement": agent_actions.ANNOUNCE_PERMISSION,
+}
+ACTION_CONFIRMING_TOOLS = frozenset(
+    {
+        "cancel_my_request",
+        "request_profile_update",
+        "register_parking",
+        "request_hr_document",
+        "reply_hr_handoff",
+        "send_announcement",
+    }
+)
+ACTION_TOOL_NAMES = frozenset(ACTION_TOOL_PERMISSIONS)
+
+FIELD_LABELS = {
+    "phone": "số điện thoại",
+    "personal_email": "email cá nhân",
+    "address": "địa chỉ",
+    "bank_account": "tài khoản ngân hàng",
+    "emergency_contact": "người liên hệ khẩn cấp",
+    "other": "thông tin khác",
+}
+VEHICLE_LABELS = {"motorbike": "xe máy", "car": "ô tô", "bicycle": "xe đạp", "other": "xe khác"}
+PARKING_ACTIONS = {"register": "Đăng ký", "change": "Đổi", "stop": "Ngừng"}
+DOCUMENT_LABELS = {
+    "employment_confirmation": "Giấy xác nhận công tác",
+    "income_confirmation": "Giấy xác nhận thu nhập",
+    "contract_copy": "Bản sao hợp đồng lao động",
+    "other": "Giấy tờ khác",
+}
+CANCEL_PERMISSIONS = {
+    "leave_submission": "leave.request.submit",
+    "approved_leave": "leave.request.submit",
+    "attendance": "attendance.exception.submit",
+}
+
+
+def _today() -> date:
+    return datetime.now(ZoneInfo(os.getenv("TZ", "Asia/Ho_Chi_Minh"))).date()
+
+
+def _parse_date(value: str | None, default: date) -> date:
+    if not value:
+        return default
+    try:
+        return date.fromisoformat(value)
+    except ValueError as exc:
+        raise ValueError("Ngày phải có dạng YYYY-MM-DD.") from exc
+
+
+def _confirmation(prepared: dict[str, Any], note: str) -> dict[str, Any]:
+    return {**prepared, "note": note}
+
+
+async def _handoff_request(
+    session: AsyncSession,
+    user: User,
+    category: str,
+    summary: str,
+    platform: str | None,
+    platform_user_id: int | None,
+    note: str,
+) -> dict[str, Any]:
+    if not platform or not platform_user_id:
+        return {"error": "Chỉ gửi được từ Telegram hoặc Discord đã liên kết."}
+    try:
+        draft = await hr_handoffs.prepare_handoff(
+            session,
+            user,
+            category=category,
+            summary=summary,
+            conversation=[],
+            platform=platform,
+            platform_user_id=platform_user_id,
+        )
+    except hr_handoffs.HandoffError as exc:
+        return {"error": str(exc)}
+    command = "/confirm" if platform == "telegram" else "!confirm"
+    return {
+        "status": "awaiting_sender_confirmation",
+        "summary": summary,
+        "confirm_command": f"{command} {draft['code']}",
+        "expires_in_minutes": draft["expires_in_minutes"],
+        "note": note,
+    }
+
+
+# --- employee self-service ------------------------------------------------------------
+
+
+async def _get_my_requests(session: AsyncSession, user: User) -> dict[str, Any]:
+    today = _today()
+    result: dict[str, Any] = {}
+    submissions = (
+        await session.scalars(
+            select(VerificationItem)
+            .where(
+                VerificationItem.source == "chat",
+                VerificationItem.requester_user_id == user.id,
+                VerificationItem.status.in_(("open", "resolved", "rejected")),
+            )
+            .order_by(VerificationItem.created_at.desc())
+            .limit(10)
+        )
+    ).all()
+    result["leave_requests_sent"] = [
+        {
+            "target": "leave_submission",
+            "id": str(item.id),
+            "kind": (
+                "xin hủy đơn đã duyệt"
+                if item.reason_code == agent_actions.CANCEL_LEAVE_REASON_CODE
+                else "xin nghỉ"
+            ),
+            "period": describe_period(
+                date.fromisoformat(item.payload["start_date"]),
+                date.fromisoformat(item.payload["end_date"]),
+                item.payload["start_session"],
+                item.payload["end_session"],
+            ),
+            "status": {"open": "Chờ HR xác minh", "resolved": "HR đã xử lý"}.get(
+                item.status, "HR từ chối"
+            ),
+            "can_cancel": item.status == "open"
+            and item.reason_code != agent_actions.CANCEL_LEAVE_REASON_CODE,
+        }
+        for item in submissions
+    ]
+    if user.employee_id:
+        approved = (
+            await session.scalars(
+                select(LeaveRequest)
+                .where(
+                    LeaveRequest.employee_id == user.employee_id,
+                    LeaveRequest.status == "approved",
+                    LeaveRequest.end_date >= today,
+                )
+                .order_by(LeaveRequest.start_date)
+                .limit(10)
+            )
+        ).all()
+        result["approved_upcoming_leave"] = [
+            {
+                "target": "approved_leave",
+                "id": str(row.id),
+                "period": describe_period(
+                    row.start_date, row.end_date, row.start_session, row.end_session
+                ),
+                "days": row.days,
+            }
+            for row in approved
+        ]
+        reports = (
+            await session.scalars(
+                select(AttendanceException)
+                .where(
+                    AttendanceException.employee_id == user.employee_id,
+                    AttendanceException.status.in_(("logged", "acknowledged")),
+                    AttendanceException.exception_date >= today - timedelta(days=31),
+                )
+                .order_by(AttendanceException.exception_date.desc())
+                .limit(15)
+            )
+        ).all()
+        result["attendance_reports"] = [
+            {
+                "target": "attendance",
+                "id": str(row.id),
+                "summary": attendance.describe(row),
+                "status": attendance.STATUS_LABELS[row.status],
+                "can_cancel": row.status == "logged",
+            }
+            for row in reports
+        ]
+    handoffs = (
+        await session.scalars(
+            select(HrHandoff)
+            .where(
+                HrHandoff.requester_user_id == user.id,
+                HrHandoff.status.in_(("open", "in_progress", "resolved")),
+            )
+            .order_by(HrHandoff.created_at.desc())
+            .limit(10)
+        )
+    ).all()
+    result["hr_requests"] = [
+        {
+            "category": hr_handoffs.CATEGORY_LABELS.get(item.category, item.category),
+            "summary": hr_handoffs.read_summary(item)[:200],
+            "status": hr_handoffs.STATUS_LABELS.get(item.status, item.status),
+        }
+        for item in handoffs
+    ]
+    reminders = (
+        await session.scalars(
+            select(ChatOutbox)
+            .where(
+                ChatOutbox.user_id == user.id,
+                ChatOutbox.source == "reminder",
+                ChatOutbox.status == "scheduled",
+            )
+            .order_by(ChatOutbox.deliver_at)
+            .limit(10)
+        )
+    ).all()
+    zone = ZoneInfo(chat_outbox.local_zone())
+    result["reminders"] = [
+        {
+            "target": "reminder",
+            "id": str(row.id),
+            "at": f"{row.deliver_at.astimezone(zone):%H:%M %d/%m/%Y}",
+            "text": decrypt_field(row.text_enc, _field_key()).removeprefix("⏰ Nhắc việc: "),
+        }
+        for row in reminders
+    ]
+    result["note"] = "Chỉ dữ liệu của chính người gửi. Dùng target và id để hủy khi được yêu cầu."
+    return result
+
+
+def _field_key() -> str:
+    from apps.core.app.config import get_settings
+
+    return get_settings().field_encryption_key.get_secret_value()
+
+
+async def _cancel_my_request(
+    session: AsyncSession,
+    user: User,
+    args: dict[str, Any],
+    platform: str | None,
+    platform_user_id: int | None,
+) -> dict[str, Any]:
+    target = args["target"]
+    permission = CANCEL_PERMISSIONS.get(target)
+    if permission:
+        decision = await authorize(session, user, permission, channel="agent_tool")
+        if not decision.allowed:
+            return {"error": "Bạn không có quyền hủy loại yêu cầu này qua trợ lý."}
+    try:
+        summary = await agent_actions.describe_cancel_target(
+            session, user, target, args["id"], _today()
+        )
+        prepared = await agent_actions.prepare_action(
+            session,
+            user,
+            "cancel_request",
+            {"target": target, "id": args["id"]},
+            summary,
+            platform=platform,
+            platform_user_id=platform_user_id,
+        )
+    except agent_actions.ActionError as exc:
+        return {"error": str(exc)}
+    return _confirmation(
+        prepared,
+        "Chưa hủy. Đọc lại summary và đưa nguyên văn lệnh xác nhận. Với đơn đã duyệt, HR "
+        "mới là người quyết định hủy và hoàn phép.",
+    )
+
+
+async def _request_profile_update(
+    session: AsyncSession, user: User, args: dict[str, Any], platform, platform_user_id
+) -> dict[str, Any]:
+    label = FIELD_LABELS[args["field"]]
+    summary = f"Yêu cầu cập nhật {label}: {' '.join(args['new_value'].split())}"
+    if args.get("note"):
+        summary += f". Ghi chú: {' '.join(args['note'].split())}"
+    return await _handoff_request(
+        session,
+        user,
+        "personal_info",
+        summary,
+        platform,
+        platform_user_id,
+        "Chưa gửi HR. Nhắc người gửi kiểm tra thông tin mới và xác nhận mã. HR sẽ kiểm tra, "
+        "có thể yêu cầu giấy tờ, rồi mới cập nhật hồ sơ.",
+    )
+
+
+async def _register_parking(
+    session: AsyncSession, user: User, args: dict[str, Any], platform, platform_user_id
+) -> dict[str, Any]:
+    action = PARKING_ACTIONS[args.get("action") or "register"]
+    parts = [
+        f"{action} gửi xe tháng: {VEHICLE_LABELS[args['vehicle_type']]}",
+        f"biển số {' '.join(args['license_plate'].split()).upper()}",
+    ]
+    if args.get("color"):
+        parts.append(f"màu {args['color'].strip()}")
+    if args.get("brand_model"):
+        parts.append(args["brand_model"].strip())
+    return await _handoff_request(
+        session,
+        user,
+        "other",
+        ", ".join(parts),
+        platform,
+        platform_user_id,
+        "Chưa gửi HR. Đọc lại biển số cho người gửi kiểm tra rồi xác nhận mã. HR duyệt và "
+        "báo kết quả; vé tháng áp dụng theo kỳ của công ty.",
+    )
+
+
+async def _request_hr_document(
+    session: AsyncSession, user: User, args: dict[str, Any], platform, platform_user_id
+) -> dict[str, Any]:
+    summary = (
+        f"Xin cấp {DOCUMENT_LABELS[args['document']].lower()}, {args.get('copies') or 1} bản. "
+        f"Mục đích: {' '.join(args['purpose'].split())}"
+    )
+    if args.get("needed_by"):
+        try:
+            needed = date.fromisoformat(args["needed_by"])
+            summary += f". Cần trước ngày {needed:%d/%m/%Y}"
+        except ValueError:
+            return {"error": "Ngày cần phải có dạng YYYY-MM-DD."}
+    return await _handoff_request(
+        session,
+        user,
+        "contract" if args["document"] == "contract_copy" else "other",
+        summary,
+        platform,
+        platform_user_id,
+        "Chưa gửi HR. Nhắc người gửi xác nhận mã. HR chuẩn bị, ký và báo khi có giấy; "
+        "không hứa thời hạn.",
+    )
+
+
+async def _get_my_vehicles(session: AsyncSession, user: User) -> dict[str, Any]:
+    if user.employee_id is None:
+        return {"error": "Tài khoản chưa gắn với hồ sơ nhân viên."}
+    rows = (
+        await session.scalars(
+            select(EmployeeVehicle).where(EmployeeVehicle.employee_id == user.employee_id)
+        )
+    ).all()
+    return {
+        "vehicles": [
+            {
+                "type": VEHICLE_LABELS.get(row.vehicle_type, row.vehicle_type),
+                "license_plate": row.license_plate_masked,
+                "color": row.color,
+                "brand_model": row.brand_model,
+                "monthly_parking": row.monthly_parking_enrolled,
+                "active": row.is_active,
+            }
+            for row in rows
+        ],
+        "note": "Muốn đăng ký hoặc đổi xe thì dùng register_parking.",
+    }
+
+
+async def _count_working_days(session: AsyncSession, args: dict[str, Any]) -> dict[str, Any]:
+    try:
+        start = date.fromisoformat(args["start_date"])
+        end = date.fromisoformat(args["end_date"])
+    except ValueError:
+        return {"error": "Ngày phải có dạng YYYY-MM-DD."}
+    if end < start or (end - start).days > 366:
+        return {"error": "Khoảng ngày không hợp lệ."}
+    calendar = await get_leave_calendar_config(session)
+    weekdays = set(calendar["working_days"])
+    holidays = {date.fromisoformat(d) for d in calendar["holidays"]}
+    days = count_workdays(
+        start,
+        end,
+        args.get("start_session") or "full",
+        args.get("end_session") or "full",
+        weekdays,
+        holidays,
+    )
+    skipped = []
+    current = start
+    while current <= end:
+        if current in holidays:
+            skipped.append(f"{current:%d/%m} (ngày lễ)")
+        elif current.weekday() not in weekdays:
+            skipped.append(f"{WEEKDAYS[current.weekday()]} {current:%d/%m}")
+        current += timedelta(days=1)
+    return {
+        "working_days": days,
+        "period": describe_period(
+            start, end, args.get("start_session") or "full", args.get("end_session") or "full"
+        ),
+        "not_counted": skipped[:40],
+        "note": "Theo lịch làm việc và ngày lễ HR đã cấu hình; số phép thực trừ do HR chốt.",
+    }
+
+
+async def _schedule_reminder(
+    session: AsyncSession, user: User, args: dict[str, Any], platform: str | None
+) -> dict[str, Any]:
+    try:
+        row = await chat_outbox.schedule_reminder(
+            session, user, args["text"], args["remind_at"], channel=f"{platform}_gateway"
+        )
+    except chat_outbox.OutboxError as exc:
+        return {"error": str(exc)}
+    zone = ZoneInfo(chat_outbox.local_zone())
+    return {
+        "status": "scheduled",
+        "id": str(row.id),
+        "at": f"{row.deliver_at.astimezone(zone):%H:%M %d/%m/%Y}",
+        "note": "Đã hẹn. Lời nhắc gửi qua chat riêng; hủy được bằng cancel_my_request.",
+    }
+
+
+# --- HR work --------------------------------------------------------------------------
+
+
+async def _list_recurring_tasks(session: AsyncSession, args: dict[str, Any]) -> dict[str, Any]:
+    try:
+        first = _parse_date(args.get("date"), _today())
+    except ValueError as exc:
+        return {"error": str(exc)}
+    days = args.get("days") or 1
+    tasks = (
+        await session.scalars(
+            select(RecurringTask).where(RecurringTask.active.is_(True)).order_by(RecurringTask.title)
+        )
+    ).all()
+    last = first + timedelta(days=days - 1)
+    done = {
+        (row.task_id, row.occurrence): row
+        for row in (
+            await session.scalars(
+                select(RecurringTaskCompletion).where(
+                    RecurringTaskCompletion.occurrence >= first,
+                    RecurringTaskCompletion.occurrence <= last,
+                )
+            )
+        ).all()
+    }
+    items = []
+    for offset in range(days):
+        day = first + timedelta(days=offset)
+        for task in tasks:
+            if task.frequency == "daily" and days > 1:
+                continue
+            if occurs_on(task, day):
+                completion = done.get((task.id, day))
+                items.append(
+                    {
+                        "task_id": str(task.id),
+                        "occurrence": day.isoformat(),
+                        "when": f"{WEEKDAYS[day.weekday()]} {day:%d/%m}",
+                        "title": task.title,
+                        "rule": describe_rule(task),
+                        "done": completion is not None,
+                        "done_note": completion.note if completion else None,
+                    }
+                )
+    return {
+        "from": first.isoformat(),
+        "to": last.isoformat(),
+        "tasks": items[:80],
+        "note": "Việc hằng ngày chỉ liệt kê khi xem một ngày.",
+    }
+
+
+async def _mark_recurring_task_done(
+    session: AsyncSession, user: User, args: dict[str, Any], platform: str | None
+) -> dict[str, Any]:
+    try:
+        task_id = uuid.UUID(args["task_id"])
+        occurrence = date.fromisoformat(args["occurrence"])
+    except ValueError:
+        return {"error": "task_id hoặc ngày không hợp lệ."}
+    task = await session.get(RecurringTask, task_id)
+    if task is None or not task.active:
+        return {"error": "Không tìm thấy việc định kỳ này."}
+    if not occurs_on(task, occurrence):
+        return {"error": "Việc này không đến hạn vào ngày đó."}
+    if abs((occurrence - _today()).days) > 31:
+        return {"error": "Chỉ đánh dấu được trong vòng 31 ngày."}
+    existing = await session.scalar(
+        select(RecurringTaskCompletion).where(
+            RecurringTaskCompletion.task_id == task_id,
+            RecurringTaskCompletion.occurrence == occurrence,
+        )
+    )
+    done = args.get("done", True)
+    if done and existing is None:
+        session.add(
+            RecurringTaskCompletion(
+                task_id=task_id,
+                occurrence=occurrence,
+                done_by=user.id,
+                note=" ".join((args.get("note") or "").split())[:300] or None,
+            )
+        )
+    elif not done and existing is not None:
+        await session.delete(existing)
+    await append_audit(
+        session,
+        actor_user_id=user.id,
+        action="recurring_task_marked",
+        object_type="recurring_task",
+        object_id=str(task_id),
+        metadata={"occurrence": occurrence.isoformat(), "done": bool(done)},
+        ip_or_channel=f"{platform or 'agent'}_gateway",
+    )
+    return {"task": task.title, "occurrence": occurrence.isoformat(), "done": bool(done)}
+
+
+async def _allowed(session: AsyncSession, user: User, permission: str) -> str | None:
+    decision = await authorize(session, user, permission, channel="agent_tool")
+    return (decision.effective_scope or "none") if decision.allowed else None
+
+
+def _in_scope(query, scope: str, user: User):
+    if scope == "all":
+        return query
+    if scope == "department":
+        return query.where(
+            Employee.department_id.in_(
+                select(UserScopeDepartment.department_id).where(
+                    UserScopeDepartment.user_id == user.id
+                )
+            )
+        )
+    if scope == "self":
+        return query.where(Employee.id == user.employee_id)
+    return query.where(Employee.id.is_(None))
+
+
+async def _list_pending_work(session: AsyncSession, user: User) -> dict[str, Any]:
+    today = _today()
+    result: dict[str, Any] = {}
+    items = (
+        await session.scalars(
+            select(VerificationItem)
+            .where(VerificationItem.status == "open")
+            .order_by(VerificationItem.created_at)
+            .limit(50)
+        )
+    ).all()
+    result["leave_verification"] = {
+        "open": len(items),
+        "items": [
+            {
+                "source": "chat" if item.source == "chat" else "email",
+                "reason": item.reason_code,
+                "employee_code": item.payload.get("employee_code"),
+                "start_date": item.payload.get("start_date"),
+                "end_date": item.payload.get("end_date"),
+                "waiting_since": f"{item.created_at:%d/%m}",
+            }
+            for item in items[:10]
+        ],
+    }
+    if await _allowed(session, user, hr_handoffs.MANAGE_PERMISSION):
+        handoffs = (
+            await session.scalars(
+                select(HrHandoff)
+                .where(HrHandoff.status.in_(("open", "in_progress")))
+                .order_by(HrHandoff.confirmed_at)
+                .limit(50)
+            )
+        ).all()
+        visible = [h for h in handoffs if await hr_handoffs.can_manage(session, user, h)]
+        result["hr_handoffs"] = {
+            "open": len(visible),
+            "items": [
+                {
+                    "handoff_id": str(h.id),
+                    "category": hr_handoffs.CATEGORY_LABELS.get(h.category, h.category),
+                    "summary": hr_handoffs.read_summary(h)[:300],
+                    "status": hr_handoffs.STATUS_LABELS.get(h.status, h.status),
+                    "since": f"{(h.confirmed_at or h.created_at):%d/%m %H:%M}",
+                }
+                for h in visible[:10]
+            ],
+        }
+    if await _allowed(session, user, attendance.MANAGE_PERMISSION):
+        query, _scope = await attendance.scoped_query(
+            session, user, attendance.MANAGE_PERMISSION, channel="agent_tool"
+        )
+        rows = (
+            await session.execute(query.where(AttendanceException.status == "logged").limit(200))
+        ).all()
+        result["attendance_unreviewed"] = len(rows)
+    scope = await _allowed(session, user, "hr.contract.read")
+    if scope and scope != "self":
+        query = _in_scope(
+            select(EmployeeContract, Employee)
+            .join(Employee, Employee.id == EmployeeContract.employee_id)
+            .where(
+                EmployeeContract.status == "active",
+                EmployeeContract.end_date.is_not(None),
+                EmployeeContract.end_date >= today,
+                EmployeeContract.end_date <= today + timedelta(days=30),
+            )
+            .order_by(EmployeeContract.end_date),
+            scope,
+            user,
+        )
+        contracts = (await session.execute(query.limit(20))).all()
+        result["contracts_expiring_30d"] = [
+            {"employee_code": emp.employee_code, "end_date": f"{c.end_date:%d/%m/%Y}"}
+            for c, emp in contracts
+        ]
+    result["note"] = (
+        "Trợ lý không duyệt đơn nghỉ; HR duyệt trên Dashboard. Có thể trả lời yêu cầu chuyển "
+        "HR bằng reply_hr_handoff."
+    )
+    return result
+
+
+async def _hr_monthly_summary(
+    session: AsyncSession, user: User, args: dict[str, Any]
+) -> dict[str, Any]:
+    month = args.get("month") or _today().strftime("%Y-%m")
+    try:
+        first, following = attendance.month_bounds(month)
+        query, _scope = await attendance.scoped_query(
+            session, user, attendance.READ_PERMISSION, channel="agent_tool"
+        )
+    except (ValueError, PermissionError):
+        return {"error": "Tháng không hợp lệ hoặc bạn không có quyền xem."}
+    rows = (
+        await session.execute(
+            query.where(
+                AttendanceException.exception_date >= first,
+                AttendanceException.exception_date < following,
+                AttendanceException.status.in_(("logged", "acknowledged")),
+            )
+        )
+    ).all()
+    by_type: Counter[str] = Counter()
+    by_employee: Counter[str] = Counter()
+    late_minutes = 0
+    for item, employee in rows:
+        by_type[attendance.TYPE_LABELS[item.exception_type]] += 1
+        by_employee[employee.employee_code] += 1
+        if item.exception_type == "late":
+            late_minutes += item.minutes or 0
+    result: dict[str, Any] = {
+        "month": month,
+        "attendance_by_type": dict(by_type),
+        "late_minutes_total": late_minutes,
+        "attendance_top_employees": by_employee.most_common(10),
+        "attendance_note": "Chỉ gồm bản nhân viên tự báo, chưa phải dữ liệu máy chấm công.",
+    }
+    scope = await _allowed(session, user, "hr.leave.read")
+    if scope:
+        leave_query = _in_scope(
+            select(LeaveRequest, Employee)
+            .join(Employee, Employee.id == LeaveRequest.employee_id)
+            .where(
+                LeaveRequest.status == "approved",
+                LeaveRequest.start_date < following,
+                LeaveRequest.end_date >= first,
+            ),
+            scope,
+            user,
+        )
+        leaves = (await session.execute(leave_query)).all()
+        result["approved_leave_requests"] = len(leaves)
+        result["approved_leave_days"] = round(sum(row.days for row, _ in leaves), 1)
+    return result
+
+
+async def _reply_hr_handoff(
+    session: AsyncSession, user: User, args: dict[str, Any], platform, platform_user_id
+) -> dict[str, Any]:
+    try:
+        summary = await agent_actions.describe_handoff_reply(
+            session, user, args["handoff_id"], args["reply"]
+        )
+        prepared = await agent_actions.prepare_action(
+            session,
+            user,
+            "handoff_reply",
+            {"handoff_id": args["handoff_id"], "reply": " ".join(args["reply"].split())},
+            summary,
+            platform=platform,
+            platform_user_id=platform_user_id,
+        )
+    except agent_actions.ActionError as exc:
+        return {"error": str(exc)}
+    return _confirmation(
+        prepared,
+        "Chưa gửi. Đọc lại câu trả lời cho HR kiểm tra rồi đưa nguyên văn lệnh xác nhận.",
+    )
+
+
+async def _send_announcement(
+    session: AsyncSession, user: User, args: dict[str, Any], platform, platform_user_id
+) -> dict[str, Any]:
+    department_id = None
+    label = "toàn bộ nhân viên trong phạm vi"
+    name = " ".join((args.get("department_name") or "").split())
+    if name:
+        department = await session.scalar(
+            select(Department).where(func.lower(Department.name) == name.lower())
+        )
+        if department is None:
+            return {"error": "Không tìm thấy phòng ban với tên này."}
+        department_id = str(department.id)
+        label = f"phòng {department.name}"
+    text = (args.get("text") or "").strip()[: agent_actions.MAX_ANNOUNCEMENT_CHARS]
+    try:
+        recipients = await agent_actions.announcement_recipients(session, user, department_id)
+        prepared = await agent_actions.prepare_action(
+            session,
+            user,
+            "announcement",
+            {"department_id": department_id, "text": text},
+            f"Gửi thông báo tới {label} ({len(recipients)} người đã liên kết chat): {text}",
+            platform=platform,
+            platform_user_id=platform_user_id,
+        )
+    except agent_actions.ActionError as exc:
+        return {"error": str(exc)}
+    return _confirmation(
+        prepared,
+        "Chưa gửi. Đọc lại nội dung và số người nhận cho HR kiểm tra rồi đưa nguyên văn lệnh "
+        "xác nhận.",
+    )
+
+
+async def execute_action_tool(
+    session: AsyncSession,
+    user: User,
+    name: str,
+    args: dict[str, Any],
+    *,
+    platform: str | None,
+    platform_user_id: int | None,
+) -> dict[str, Any]:
+    decision = await authorize(
+        session, user, ACTION_TOOL_PERMISSIONS[name], channel="agent_tool"
+    )
+    if not decision.allowed:
+        return {"error": "Bạn không có quyền dùng chức năng này."}
+    if name == GET_MY_REQUESTS.name:
+        return await _get_my_requests(session, user)
+    if name == CANCEL_MY_REQUEST.name:
+        return await _cancel_my_request(session, user, args, platform, platform_user_id)
+    if name == REQUEST_PROFILE_UPDATE.name:
+        return await _request_profile_update(session, user, args, platform, platform_user_id)
+    if name == REGISTER_PARKING.name:
+        return await _register_parking(session, user, args, platform, platform_user_id)
+    if name == REQUEST_HR_DOCUMENT.name:
+        return await _request_hr_document(session, user, args, platform, platform_user_id)
+    if name == GET_MY_VEHICLES.name:
+        return await _get_my_vehicles(session, user)
+    if name == COUNT_WORKING_DAYS.name:
+        return await _count_working_days(session, args)
+    if name == SCHEDULE_REMINDER.name:
+        return await _schedule_reminder(session, user, args, platform)
+    if name == LIST_RECURRING_TASKS.name:
+        return await _list_recurring_tasks(session, args)
+    if name == MARK_RECURRING_TASK_DONE.name:
+        return await _mark_recurring_task_done(session, user, args, platform)
+    if name == LIST_PENDING_WORK.name:
+        return await _list_pending_work(session, user)
+    if name == HR_MONTHLY_SUMMARY.name:
+        return await _hr_monthly_summary(session, user, args)
+    if name == REPLY_HR_HANDOFF.name:
+        return await _reply_hr_handoff(session, user, args, platform, platform_user_id)
+    if name == SEND_ANNOUNCEMENT.name:
+        return await _send_announcement(session, user, args, platform, platform_user_id)
+    return {"error": "Không có công cụ này."}
+
+
+__all__ = [
+    "ACTION_CONFIRMING_TOOLS",
+    "ACTION_TOOLS",
+    "ACTION_TOOL_NAMES",
+    "ACTION_TOOL_PERMISSIONS",
+    "execute_action_tool",
+]

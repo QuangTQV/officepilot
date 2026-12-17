@@ -16,7 +16,11 @@ from apps.core.app.rbac.authorize import authorize
 from apps.core.app.security.crypto import decrypt_field
 from apps.core.app.services.audit import append_audit
 from apps.core.app.services.leave_calendar import count_workdays, day_slots
-from apps.core.app.services.leave_submissions import submission_reason, submission_summary
+from apps.core.app.services.leave_submissions import (
+    CHAT_REASON_CODE,
+    submission_reason,
+    submission_summary,
+)
 from apps.core.app.services.tool_configuration import get_leave_calendar_config
 
 router = APIRouter(prefix="/verification-items", tags=["verification"])
@@ -683,7 +687,12 @@ async def batch_approve_chat_requests(
     results: list[dict[str, str]] = []
     for item_id in dict.fromkeys(payload.item_ids):
         item = await session.scalar(select(VerificationItem).where(VerificationItem.id == item_id))
-        if item is None or item.source != "chat" or item.status != "open":
+        if (
+            item is None
+            or item.source != "chat"
+            or item.status != "open"
+            or item.reason_code != CHAT_REASON_CODE
+        ):
             await session.rollback()
             user = await session.get(User, user_id)
             results.append(

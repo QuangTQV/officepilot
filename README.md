@@ -260,6 +260,24 @@ Sau khi cập nhật: chạy `alembic upgrade head` (migration `0025`) và `pyth
   Việc đã có cùng tên được bỏ qua, nên chạy lại an toàn. Việc ghi "hằng tháng"/"hằng tuần" không nói ngày được đặt mặc định ngày 1/Thứ Hai và đánh dấu để HR chỉnh lại.
 - Sau khi cập nhật: `alembic upgrade head` (migration `0033`, `0034`) và `python scripts/seed_rbac.py`.
 
+## Trợ lý làm việc thay người dùng
+
+Ngoài tra cứu, trợ lý còn làm được các việc sau trong chat. Việc nào có tác dụng phụ đều phải được chính người gửi bấm **Xác nhận** (mã dùng một lần, 15 phút) và được ghi audit.
+
+| Nhóm | Ví dụ câu nhắn | Tool |
+|---|---|---|
+| Xem và hủy yêu cầu của mình | "Em đang có những yêu cầu nào?", "Hủy lời nhắc nộp giấy khám" | `get_my_requests`, `cancel_my_request` |
+| Đếm ngày công | "Nghỉ từ 22/12 đến 2/1 mất mấy ngày công?" | `count_working_days` (theo lịch làm việc và ngày lễ HR cấu hình) |
+| Sửa hồ sơ, gửi xe, xin giấy tờ | "Đổi số điện thoại thành …", "Đăng ký vé xe tháng biển 30A…", "Em cần giấy xác nhận công tác" | `request_profile_update`, `register_parking`, `request_hr_document`, `get_my_vehicles` (chuyển cho HR xử lý, trợ lý không tự sửa hồ sơ) |
+| Nhắc việc | "Nhắc em 9h sáng mai nộp hồ sơ" | `schedule_reminder` (gửi qua Telegram/Discord đúng giờ) |
+| Việc của HR | "Hôm nay HCNS cần làm gì?", "Đánh dấu đã nộp BHXH", "Còn gì chờ xử lý?", "Tổng hợp tháng 12" | `list_recurring_tasks`, `mark_recurring_task_done`, `list_pending_work`, `hr_monthly_summary` |
+| Trả lời và thông báo | "Trả lời yêu cầu … là …", "Gửi thông báo cho phòng Kế toán: …" | `reply_hr_handoff`, `send_announcement` (quyền mới `announcement.send`) |
+
+- Hủy đơn nghỉ **đã duyệt** không bao giờ do trợ lý tự làm: yêu cầu được đưa vào tab **Duyệt nghỉ phép** để HR quyết định (không duyệt hàng loạt được).
+- Lời nhắc và thông báo nằm trong hàng đợi `chat_outbox`, worker gửi mỗi 30 giây, thử lại tối đa 3 lần; không gửi được thì đánh dấu `manual`, không báo là đã gửi.
+- Danh sách đầy đủ, quyền và mức rủi ro của từng tool: Trung tâm quản trị → **Danh mục tool**.
+- Sau khi cập nhật: `alembic upgrade head` (migration `0037`) và `python scripts/seed_rbac.py`.
+
 ## Import, hợp đồng, vận hành và MCP
 
 - Tab **Import hồ sơ** nhận CSV UTF-8 hoặc đọc vùng ô Google Sheets bằng OAuth đến 10 MB/10.000 dòng. Import chỉ tạo mã nhân viên mới, có bước kiểm tra và xác nhận đúng snapshot; không ghi đè hồ sơ. Có thể lưu mapping tên cột nguồn sang trường API theo từng người dùng; dữ liệu cột chưa map sẽ bị bỏ. Google OAuth cần quyền đọc Spreadsheet.
