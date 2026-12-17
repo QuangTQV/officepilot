@@ -8,6 +8,7 @@ message is never reported as sent unless a platform accepted it.
 
 from __future__ import annotations
 
+import json
 import os
 from typing import Literal
 
@@ -104,6 +105,52 @@ async def send_to_user(
         send = send_telegram if platform == "telegram" else send_discord
         try:
             if await send(http, token, platform_id, text):
+                return True
+        except (httpx.HTTPError, ValueError, KeyError):
+            continue
+    return False
+
+
+async def send_file(
+    http: httpx.AsyncClient,
+    platform: str,
+    platform_user_id: int,
+    file_name: str,
+    data: bytes,
+    caption: str,
+) -> bool:
+    """Send a file to the chat the request came from; True only if a bot accepted it."""
+    tokens = []
+    for bot in ("employee", "executive"):
+        token = bot_token(platform, bot)  # type: ignore[arg-type]
+        if token and token not in tokens:
+            tokens.append(token)
+    for token in tokens:
+        try:
+            if platform == "telegram":
+                response = await http.post(
+                    f"https://api.telegram.org/bot{token}/sendDocument",
+                    data={"chat_id": str(platform_user_id), "caption": caption[:1000]},
+                    files={"document": (file_name, data)},
+                )
+                if response.is_success and response.json().get("ok") is True:
+                    return True
+                continue
+            headers = {"Authorization": f"Bot {token}"}
+            channel = await http.post(
+                "https://discord.com/api/v10/users/@me/channels",
+                headers=headers,
+                json={"recipient_id": str(platform_user_id)},
+            )
+            if not channel.is_success:
+                continue
+            response = await http.post(
+                f"https://discord.com/api/v10/channels/{channel.json()['id']}/messages",
+                headers=headers,
+                data={"payload_json": json.dumps({"content": caption[:1900]})},
+                files={"files[0]": (file_name, data)},
+            )
+            if response.is_success:
                 return True
         except (httpx.HTTPError, ValueError, KeyError):
             continue

@@ -34,7 +34,13 @@ from apps.core.app.models.hr import (
 )
 from apps.core.app.rbac.authorize import authorize
 from apps.core.app.security.crypto import decrypt_field
-from apps.core.app.services import agent_actions, attendance, chat_outbox, hr_handoffs
+from apps.core.app.services import (
+    agent_actions,
+    attendance,
+    chat_outbox,
+    hr_documents,
+    hr_handoffs,
+)
 from apps.core.app.services.audit import append_audit
 from apps.core.app.services.leave_calendar import count_workdays
 from apps.core.app.services.leave_submissions import describe_period
@@ -269,6 +275,41 @@ SEND_ANNOUNCEMENT = ToolSpec(
     },
 )
 
+LIST_DOCUMENT_TEMPLATES = ToolSpec(
+    name="list_document_templates",
+    description=(
+        "Xem các mẫu giấy tờ Word người gửi được soạn (đơn xin nghỉ việc, biên bản bàn giao, "
+        "quyết định…), kèm mã mẫu và các trường người gửi phải cung cấp. Gọi trước "
+        "draft_document."
+    ),
+    input_schema={"type": "object", "properties": {}, "additionalProperties": False},
+)
+DRAFT_DOCUMENT = ToolSpec(
+    name="draft_document",
+    description=(
+        "Soạn một giấy tờ từ mẫu Word đã đăng ký. Họ tên, mã NV, chức vụ, phòng ban, ngày lập "
+        "lấy tự động từ hồ sơ; chỉ truyền trong fields các trường mẫu yêu cầu (tên trường "
+        "lấy từ list_document_templates), đúng lời người gửi, không tự bịa. Bỏ employee_code "
+        "khi soạn cho chính người gửi. Trả mã xác nhận; file được gửi sau khi xác nhận."
+    ),
+    input_schema={
+        "type": "object",
+        "properties": {
+            "template_code": {"type": "string", "minLength": 2, "maxLength": 80},
+            "employee_code": {
+                "type": "string",
+                "maxLength": 40,
+                "description": "Chỉ khi HR soạn cho nhân viên khác.",
+            },
+            "fields": {
+                "type": "object",
+                "additionalProperties": {"type": "string", "maxLength": 500},
+            },
+        },
+        "required": ["template_code"],
+        "additionalProperties": False,
+    },
+)
 ACTION_TOOLS = [
     GET_MY_REQUESTS,
     CANCEL_MY_REQUEST,
@@ -284,6 +325,8 @@ ACTION_TOOLS = [
     HR_MONTHLY_SUMMARY,
     REPLY_HR_HANDOFF,
     SEND_ANNOUNCEMENT,
+    LIST_DOCUMENT_TEMPLATES,
+    DRAFT_DOCUMENT,
 ]
 ACTION_TOOL_PERMISSIONS = {
     "get_my_requests": "hr.handoff.request",
@@ -300,6 +343,8 @@ ACTION_TOOL_PERMISSIONS = {
     "hr_monthly_summary": "attendance.exception.manage",
     "reply_hr_handoff": "hr.handoff.manage",
     "send_announcement": agent_actions.ANNOUNCE_PERMISSION,
+    "list_document_templates": hr_documents.PERMISSION,
+    "draft_document": hr_documents.PERMISSION,
 }
 ACTION_CONFIRMING_TOOLS = frozenset(
     {
@@ -309,6 +354,7 @@ ACTION_CONFIRMING_TOOLS = frozenset(
         "request_hr_document",
         "reply_hr_handoff",
         "send_announcement",
+        "draft_document",
     }
 )
 ACTION_TOOL_NAMES = frozenset(ACTION_TOOL_PERMISSIONS)
@@ -1021,6 +1067,96 @@ async def _send_announcement(
     )
 
 
+async def _list_document_templates(session: AsyncSession, user: User) -> dict[str, Any]:
+    templates = await hr_documents.usable_templates(session, user)
+    if not templates:
+        return {
+            "templates": [],
+            "note": "Chưa có mẫu giấy tờ nào bạn được soạn. Có thể nhờ HR qua request_hr_document.",
+        }
+    return {
+        "templates": [
+            {
+                "template_code": row.code,
+                "name": row.name,
+                "description": row.description or "",
+                "for": "chính người gửi" if row.audience == "self" else "HR soạn cho nhân viên",
+                "fields_to_ask": {
+                    name: hr_documents.field_label(row, name)
+                    for name in hr_documents.requester_fields(row)
+                },
+            }
+            for row in templates
+        ],
+        "note": "Các trường hồ sơ (họ tên, chức vụ, phòng ban, ngày lập) được điền tự động.",
+        "next_step": (
+            "Nếu tin nhắn của người gửi đã có đủ fields_to_ask của mẫu phù hợp, gọi "
+            "draft_document ngay bây giờ với các giá trị đó; chỉ hỏi lại trường còn thiếu."
+        ),
+    }
+
+
+async def _draft_document(
+    session: AsyncSession, user: User, args: dict[str, Any], platform, platform_user_id
+) -> dict[str, Any]:
+    code = (args.get("employee_code") or "").strip()
+    if code:
+        employee = await session.scalar(
+            select(Employee).where(func.upper(Employee.employee_code) == code.upper())
+        )
+    else:
+        employee = await session.get(Employee, user.employee_id) if user.employee_id else None
+    if employee is None:
+        return {"error": "Không tìm thấy hồ sơ nhân viên cần soạn giấy tờ."}
+    try:
+        template = await hr_documents.resolve_template(session, args.get("template_code") or "")
+        fields = await hr_documents.check_request(
+            session, user, template, employee, dict(args.get("fields") or {})
+        )
+    except hr_documents.DocumentError as exc:
+        return {"error": str(exc), "next_step": "Hỏi người gửi phần còn thiếu rồi gọi lại."}
+    details = "; ".join(
+        f"{hr_documents.field_label(template, name)}: {value}" for name, value in fields.items()
+    )
+    summary = f"Soạn {template.name} cho {employee.employee_code}" + (
+        f". {details}" if details else ""
+    )
+    try:
+        prepared = await agent_actions.prepare_action(
+            session,
+            user,
+            "document",
+            {
+                "template_id": str(template.id),
+                "template_sha256": template.sha256,
+                "employee_id": str(employee.id),
+                "fields": fields,
+            },
+            summary,
+            platform=platform,
+            platform_user_id=platform_user_id,
+        )
+    except agent_actions.ActionError as exc:
+        return {"error": str(exc)}
+    result = _confirmation(
+        prepared,
+        "Chưa tạo file. Chỉ báo tên mẫu và các thông tin trong 'filled_fields' để người gửi "
+        "kiểm tra; KHÔNG tự viết lại nội dung giấy (file dùng đúng câu chữ của mẫu công ty). "
+        "Đưa nguyên văn lệnh xác nhận. Sau khi xác nhận, file Word/PDF được gửi vào chính cuộc "
+        "trò chuyện này (không tự gửi cho HR); người gửi kiểm tra, ký và nộp theo quy trình.",
+    )
+    result["template"] = template.name
+    result["filled_fields"] = {
+        hr_documents.field_label(template, name): value for name, value in fields.items()
+    }
+    result["profile_fields_auto"] = [
+        hr_documents.field_label(template, name)
+        for name in template.required_placeholders or []
+        if name in hr_documents.AUTO_FIELD_LABELS
+    ]
+    return result
+
+
 async def execute_action_tool(
     session: AsyncSession,
     user: User,
@@ -1063,6 +1199,10 @@ async def execute_action_tool(
         return await _reply_hr_handoff(session, user, args, platform, platform_user_id)
     if name == SEND_ANNOUNCEMENT.name:
         return await _send_announcement(session, user, args, platform, platform_user_id)
+    if name == LIST_DOCUMENT_TEMPLATES.name:
+        return await _list_document_templates(session, user)
+    if name == DRAFT_DOCUMENT.name:
+        return await _draft_document(session, user, args, platform, platform_user_id)
     return {"error": "Không có công cụ này."}
 
 

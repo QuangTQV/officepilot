@@ -54,6 +54,12 @@ PERMISSION_DEFINITIONS = {
         "department/all",
         "medium",
     ),
+    "documents.generate": (
+        "Soạn giấy tờ từ mẫu Word qua chat (cần xác nhận)",
+        "self/department/all",
+        "medium",
+    ),
+    "documents.template.manage": ("Đăng ký, bật/tắt mẫu giấy tờ Word", "all", "high"),
     "sheets.import": ("Nhập dữ liệu Sheets", "all", "high"),
     "desktop.files.read": ("Đọc file trên máy HR", "none", "medium"),
     "desktop.files.write": ("Ghi file trên máy HR", "none", "high"),
@@ -71,6 +77,8 @@ PERMISSION_DEFINITIONS = {
 # Values are (permission code, default scope). Each role is independent.
 ROLE_PERMISSION_DEFAULTS: dict[str, tuple[tuple[str, str], ...]] = {
     "superadmin": (
+        ("documents.generate", "all"),
+        ("documents.template.manage", "all"),
         ("announcement.send", "all"),
         ("chat.employee_bot.use", "none"),
         ("chat.executive_bot.use", "none"),
@@ -102,6 +110,7 @@ ROLE_PERMISSION_DEFAULTS: dict[str, tuple[tuple[str, str], ...]] = {
         ("system.mcp.manage", "none"),
     ),
     "ceo": (
+        ("documents.generate", "all"),
         ("announcement.send", "all"),
         ("chat.executive_bot.use", "none"),
         ("hr.profile.read", "all"),
@@ -125,6 +134,7 @@ ROLE_PERMISSION_DEFAULTS: dict[str, tuple[tuple[str, str], ...]] = {
         ("contract.print", "none"),
     ),
     "deputy_director": (
+        ("documents.generate", "department"),
         ("announcement.send", "department"),
         ("chat.executive_bot.use", "none"),
         ("hr.profile.read", "department"),
@@ -140,6 +150,7 @@ ROLE_PERMISSION_DEFAULTS: dict[str, tuple[tuple[str, str], ...]] = {
         ("docs.conflict.decide", "all"),
     ),
     "accountant": (
+        ("documents.generate", "self"),
         ("chat.executive_bot.use", "none"),
         ("hr.profile.read", "department"),
         ("hr.contract.read", "all"),
@@ -153,6 +164,8 @@ ROLE_PERMISSION_DEFAULTS: dict[str, tuple[tuple[str, str], ...]] = {
         ("docs.read", "document"),
     ),
     "hr": (
+        ("documents.generate", "all"),
+        ("documents.template.manage", "all"),
         ("announcement.send", "all"),
         ("chat.executive_bot.use", "none"),
         ("hr.profile.read", "all"),
@@ -181,6 +194,7 @@ ROLE_PERMISSION_DEFAULTS: dict[str, tuple[tuple[str, str], ...]] = {
         ("contract.print", "none"),
     ),
     "employee": (
+        ("documents.generate", "self"),
         ("chat.employee_bot.use", "none"),
         ("hr.profile.read", "self"),
         ("hr.contract.read", "self"),

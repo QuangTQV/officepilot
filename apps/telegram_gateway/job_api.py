@@ -155,6 +155,8 @@ async def post_document_upload(
 
 # Chrome may need a while to load the page and run every confirmed step.
 BROWSER_CONFIRM_TIMEOUT = 180.0
+# Drafting a paper renders a Word file, converts it to PDF and uploads it to the chat.
+ACTION_CONFIRM_TIMEOUT = 120.0
 
 
 async def confirm_browser_action(
@@ -235,6 +237,7 @@ async def confirm_agent_action(
     return await post_job_api(
         "/agent-actions/confirm",
         {"platform": platform, f"{platform}_user_id": platform_user_id, "code": code.upper()},
+        timeout=ACTION_CONFIRM_TIMEOUT,
     )
 
 

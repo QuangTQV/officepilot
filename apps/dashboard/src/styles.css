@@ -253,6 +253,7 @@ tr.row-muted td{opacity:.6}
 .risk-chip.risk-high,.risk-chip.risk-critical{background:#fde8e6;color:#a1302a}
 @media (max-width:720px){.catalog-detail td{display:block}.catalog-detail-grid{grid-template-columns:1fr}.catalog-table{table-layout:auto}}
 .form-grid label.inline-check{display:flex;flex-direction:row;align-items:center;justify-content:flex-start;gap:8px}
+.section-title { margin: 22px 0 10px; font-size: 1rem; }
 
 /* ---------- Vehicles panel & modals ---------- */
 .btn-with-icon{display:inline-flex;align-items:center;justify-content:center;gap:7px}

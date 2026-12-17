@@ -60,6 +60,12 @@ SYSTEM_PROMPT = "\n".join(
         "không tự đếm. Sửa thông tin cá nhân, đăng ký xe, xin giấy tờ: dùng "
         "request_profile_update, register_parking, request_hr_document; trợ lý không tự sửa "
         "hồ sơ. Nhờ nhắc việc: schedule_reminder với thời điểm cụ thể.",
+        "Cần một giấy tờ (đơn xin nghỉ việc, biên bản bàn giao, quyết định…): gọi "
+        "list_document_templates; nếu có mẫu phù hợp thì hỏi đủ các trường mẫu yêu cầu rồi gọi "
+        "draft_document; nếu không có mẫu thì dùng request_hr_document để HR làm. Khi người "
+        "gửi đã nói đủ các trường thì gọi draft_document ngay trong lượt này, không hỏi lại "
+        "'có muốn soạn không' (mã xác nhận đã là bước hỏi). Không tự viết nội dung giấy tờ "
+        "trong câu trả lời và không nêu giá trị kỹ thuật như 'other'.",
         "Không bao giờ đưa cho người dùng mã nội bộ (id dạng UUID) hay tên công cụ; "
         "muốn hủy, người dùng chỉ cần nói kiểu 'hủy lời nhắc' hoặc 'hủy đơn nghỉ', "
         "khi đó gọi lại get_my_requests để lấy id.",

@@ -120,7 +120,16 @@
 ## Trợ lý làm việc thay người dùng (17/12/2026)
 
 - Nhân viên tự hủy được: đơn nghỉ qua chat chưa được HR xử lý, bản báo đi muộn/vắng mặt HR chưa xem, lời nhắc của mình. Đơn nghỉ đã duyệt chỉ được *yêu cầu* hủy; HR quyết định trong hàng xác minh (`LEAVE_CANCELLATION_REQUIRES_HR`), không duyệt hàng loạt.
-- Sửa thông tin cá nhân, đăng ký/đổi/ngừng gửi xe và xin giấy tờ (xác nhận công tác, thu nhập, bản sao hợp đồng) đi qua luồng chuyển HR có sẵn; trợ lý không ghi thẳng vào hồ sơ. Chưa tự soạn giấy tờ từ mẫu Word vì 6 mẫu thật chưa được phép nạp.
+- Sửa thông tin cá nhân, đăng ký/đổi/ngừng gửi xe và xin giấy tờ (xác nhận công tác, thu nhập, bản sao hợp đồng) đi qua luồng chuyển HR có sẵn; trợ lý không ghi thẳng vào hồ sơ. Soạn giấy tờ từ mẫu Word: xem mục bên dưới.
 - Giới hạn mặc định (giả định, cần người có thẩm quyền xác nhận): tối đa 5 thao tác đang chờ xác nhận mỗi người, 10 lời nhắc đang chờ mỗi người, lời nhắc trong vòng 90 ngày, thông báo tối đa 500 người nhận mỗi lần, đánh dấu việc định kỳ trong ±31 ngày.
 - Quyền mới `announcement.send` (rủi ro trung bình): Superadmin, CEO, HR toàn công ty; Phó giám đốc theo phòng ban được giao. Thông báo chỉ tới người đang làm việc và đã liên kết chat, luôn cần người gửi xác nhận.
 - Đếm ngày công dùng lịch làm việc và danh sách ngày lễ HR cấu hình trên Dashboard; ngày lễ chưa nhập thì được tính là ngày công.
+
+## Soạn giấy tờ từ mẫu Word (17/12/2026)
+
+- Chủ dự án cho phép dùng 6 mẫu Word thật của công ty. Các mẫu chứa tên người thật (giám đốc, người bàn giao) nên **không đưa vào repo**; bản đã gắn trường `{{ ... }}` chỉ nằm trong sandbox Desktop Agent trên máy HR (`HR_AI/templates/documents/`) và được đăng ký kèm SHA-256.
+- Đã dùng 5 mẫu: đơn xin nghỉ việc, biên bản bàn giao công việc – tài liệu – tài sản (cho chính người gửi); quyết định chấm dứt HĐLĐ, biên bản bàn giao thiết bị, thông báo dừng hợp tác với TTS (chỉ HR/quản lý có phạm vi phòng ban trở lên). **Không dùng mẫu đơn xin nghỉ phép** vì nghỉ phép đã có luồng soạn – xác nhận – HR duyệt riêng.
+- **Chưa có mẫu giấy xác nhận công tác** trong 6 mẫu; yêu cầu này vẫn được chuyển cho HR làm thủ công qua `request_hr_document`.
+- Trong quyết định chấm dứt HĐLĐ, ngày ký hợp đồng trước đây ghi cứng (01/05/2022) nay là trường người soạn phải nhập. Các bảng liệt kê trong biên bản bàn giao công việc để trống cho người dùng điền trong file Word.
+- Giấy tờ do trợ lý tạo luôn là **bản nháp**: trợ lý không ký, không cấp số quyết định, không gửi cho bên thứ ba. File được gửi về đúng cuộc trò chuyện của người yêu cầu; nếu không gửi được thì báo rõ là file đã lưu trên máy HR, không báo đã gửi.
+- Trường hồ sơ (họ tên, mã NV, chức vụ, phòng ban, CCCD…) luôn lấy từ hồ sơ và không thể bị người yêu cầu hoặc model ghi đè. Quyền mới: `documents.generate` (nhân viên: bản thân; Phó giám đốc: phòng ban; HR, CEO, Superadmin: toàn công ty) và `documents.template.manage` (HR, Superadmin).
