@@ -7,7 +7,11 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from apps.core.app.api.dependencies import get_current_user, require_permission
+from apps.core.app.api.dependencies import (
+    DASHBOARD_ALLOWED_ROLES,
+    get_current_user,
+    require_permission,
+)
 from apps.core.app.db import get_db
 from apps.core.app.models.hr import (
     Department,
@@ -233,6 +237,7 @@ async def list_users(
             await session.execute(
                 select(User, Role.code)
                 .outerjoin(Role, Role.id == User.role_id)
+                .where(User.dashboard_username.is_not(None), Role.code.in_(DASHBOARD_ALLOWED_ROLES))
                 .order_by(User.dashboard_username)
             )
         ).all()
@@ -251,6 +256,14 @@ async def create_user(
     role = await session.get(Role, payload.role_id)
     if role is None:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Vai trò không tồn tại")
+    if role.code not in DASHBOARD_ALLOWED_ROLES:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            (
+                "Nhân viên không dùng tài khoản web; "
+                "hãy gán Discord ID trực tiếp trong hồ sơ Nhân viên."
+            ),
+        )
     if payload.employee_id is not None and await session.get(Employee, payload.employee_id) is None:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Nhân viên không tồn tại")
     target = User(
@@ -339,6 +352,11 @@ async def assign_user_role(
     role = await session.get(Role, payload.role_id)
     if target is None or role is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Không tìm thấy người dùng hoặc vai trò")
+    if target.dashboard_username is not None and role.code not in DASHBOARD_ALLOWED_ROLES:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "Tài khoản web chỉ dành cho quản trị viên, HR và quản lý.",
+        )
     if target.id == actor.id and target.role_id != role.id:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Không thể tự đổi vai trò của mình")
     old_role = await session.get(Role, target.role_id) if target.role_id else None

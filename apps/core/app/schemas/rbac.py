@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 MAX_DISCORD_SNOWFLAKE = 9_223_372_036_854_775_807
 
 
-def _parse_discord_snowflake(value: Any) -> int | None:
+def parse_discord_snowflake(value: Any) -> int | None:
     if value is None:
         return None
     if isinstance(value, bool):
@@ -66,7 +66,7 @@ class UserCreate(BaseModel):
     @field_validator("discord_user_id", mode="before")
     @classmethod
     def validate_discord_user_id(cls, value: Any) -> int | None:
-        return _parse_discord_snowflake(value)
+        return parse_discord_snowflake(value)
 
 
 class UserDiscordUpdate(BaseModel):
@@ -75,7 +75,7 @@ class UserDiscordUpdate(BaseModel):
     @field_validator("discord_user_id", mode="before")
     @classmethod
     def validate_discord_user_id(cls, value: Any) -> int | None:
-        return _parse_discord_snowflake(value)
+        return parse_discord_snowflake(value)
 
 
 class UserResponse(BaseModel):

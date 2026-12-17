@@ -23,6 +23,7 @@ from apps.core.app.models.hr import (
     EmployeeHistory,
     LeaveBalance,
     LeaveRequest,
+    Role,
     TelegramLinkCode,
     User,
     UserScopeDepartment,
@@ -41,6 +42,7 @@ from apps.core.app.schemas.employees import (
     EmployeeResponse,
     EmployeeUpdate,
 )
+from apps.core.app.schemas.rbac import UserDiscordUpdate
 from apps.core.app.schemas.telegram import TelegramLinkCodeResponse
 from apps.core.app.security.crypto import EncryptionError, decrypt_field, encrypt_field
 from apps.core.app.security.pii import (
@@ -99,20 +101,98 @@ async def create_discord_link_code(
     return await _create_employee_link_code(employee_id, "discord", session, user)
 
 
+async def _ensure_employee_chat_user(session: AsyncSession, employee: Employee) -> User:
+    linked_user = await session.scalar(select(User).where(User.employee_id == employee.id))
+    if linked_user is not None:
+        return linked_user
+    emp_role = await session.scalar(select(Role).where(Role.code == "employee"))
+    if emp_role is None:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "Thiếu vai trò nhân viên mặc định"
+        )
+    linked_user = User(
+        employee_id=employee.id,
+        role_id=emp_role.id,
+        dashboard_username=None,
+        password_hash=None,
+        is_active=(employee.status != "terminated"),
+    )
+    session.add(linked_user)
+    await session.flush()
+    return linked_user
+
+
+async def _require_privileged_identity_permission(
+    session: AsyncSession, actor: User, linked_user: User | None
+) -> None:
+    if linked_user is not None and linked_user.role_id is not None:
+        linked_role = await session.get(Role, linked_user.role_id)
+        if linked_role is not None and linked_role.code != "employee":
+            await require_permission(session, actor, "rbac.manage")
+
+
+async def _sync_employee_discord_identity(
+    session: AsyncSession,
+    actor: User,
+    employee: Employee,
+    discord_user_id: int | None,
+) -> str | None:
+    linked_user = await session.scalar(select(User).where(User.employee_id == employee.id))
+    previous = (
+        str(linked_user.discord_user_id)
+        if (linked_user is not None and linked_user.discord_user_id is not None)
+        else None
+    )
+    target_str = str(discord_user_id) if discord_user_id is not None else None
+    if previous == target_str:
+        return previous
+    await _require_privileged_identity_permission(session, actor, linked_user)
+    if discord_user_id is None:
+        if linked_user is not None:
+            linked_user.discord_user_id = None
+    else:
+        if linked_user is None:
+            linked_user = await _ensure_employee_chat_user(session, employee)
+        linked_user.discord_user_id = discord_user_id
+    await session.flush()
+    session.add(
+        EmployeeHistory(
+            employee_id=employee.id,
+            field_name="discord_user_id",
+            old_value=previous,
+            new_value=target_str,
+            changed_by=actor.id,
+        )
+    )
+    await append_audit(
+        session,
+        actor_user_id=actor.id,
+        action="employee_discord_updated",
+        object_type="employee",
+        object_id=str(employee.id),
+        metadata={"before": previous, "after": target_str},
+        ip_or_channel="dashboard",
+    )
+    return target_str
+
+
 async def _create_employee_link_code(
     employee_id: uuid.UUID,
     platform: str,
     session: AsyncSession,
     user: User,
 ) -> TelegramLinkCodeResponse:
-    await require_permission(session, user, "rbac.manage")
+    await require_permission(session, user, "hr.employee.write")
     employee = await session.get(Employee, employee_id)
     if employee is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Không tìm thấy hồ sơ nhân viên")
     if employee.status == "terminated":
         raise HTTPException(status.HTTP_409_CONFLICT, "Nhân viên đã nghỉ việc")
     linked_user = await session.scalar(select(User).where(User.employee_id == employee.id))
-    if linked_user is None or not linked_user.is_active:
+    await _require_privileged_identity_permission(session, user, linked_user)
+    if linked_user is None:
+        linked_user = await _ensure_employee_chat_user(session, employee)
+    if not linked_user.is_active:
         raise HTTPException(status.HTTP_409_CONFLICT, "Nhân viên chưa có tài khoản hoạt động")
 
     now = datetime.now(UTC)
@@ -175,11 +255,12 @@ async def _unlink_employee_identity(
     session: AsyncSession,
     user: User,
 ) -> dict[str, bool]:
-    await require_permission(session, user, "rbac.manage")
+    await require_permission(session, user, "hr.employee.write")
     employee = await session.get(Employee, employee_id)
     if employee is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Không tìm thấy hồ sơ nhân viên")
     linked_user = await session.scalar(select(User).where(User.employee_id == employee.id))
+    await _require_privileged_identity_permission(session, user, linked_user)
     identity_field = f"{platform}_user_id"
     linked = bool(linked_user and getattr(linked_user, identity_field) is not None)
     if linked_user is not None:
@@ -237,7 +318,24 @@ async def list_employees(
     if employee_status:
         query = query.where(Employee.status == employee_status)
     all_rows = list((await session.scalars(query)).all())
-    serialized = [_serialize_employee(employee) for employee in all_rows]
+    discord_by_emp: dict[uuid.UUID, str] = {}
+    if all_rows:
+        emp_ids = [row.id for row in all_rows]
+        user_rows = (
+            await session.execute(
+                select(User.employee_id, User.discord_user_id).where(
+                    User.employee_id.in_(emp_ids),
+                    User.discord_user_id.is_not(None),
+                )
+            )
+        ).all()
+        for emp_id, did in user_rows:
+            if emp_id is not None and did is not None:
+                discord_by_emp[emp_id] = str(did)
+    serialized = [
+        _serialize_employee(employee, discord_user_id=discord_by_emp.get(employee.id))
+        for employee in all_rows
+    ]
     if q and q.strip():
         needle = normalize_search_text(q)
         serialized = [
@@ -246,6 +344,7 @@ async def list_employees(
             if needle in normalize_search_text(item.full_name)
             or needle in normalize_search_text(item.employee_code)
             or (item.work_email is not None and needle in item.work_email.casefold())
+            or (item.discord_user_id is not None and needle in item.discord_user_id)
         ]
     serialized.sort(key=lambda item: (normalize_search_text(item.full_name), item.employee_code))
     total = len(serialized)
@@ -284,6 +383,9 @@ async def get_employee(
         employee_id=employee.id,
         department_id=employee.department_id,
     )
+    linked_discord = await session.scalar(
+        select(User.discord_user_id).where(User.employee_id == employee.id)
+    )
     await append_audit(
         session,
         actor_user_id=user.id,
@@ -293,7 +395,34 @@ async def get_employee(
         ip_or_channel="dashboard",
     )
     await session.commit()
-    return _serialize_employee(employee)
+    return _serialize_employee(
+        employee,
+        discord_user_id=str(linked_discord) if linked_discord is not None else None,
+    )
+
+
+@router.put("/{employee_id}/discord", response_model=EmployeeResponse)
+async def set_employee_discord(
+    employee_id: uuid.UUID,
+    payload: UserDiscordUpdate,
+    session: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> EmployeeResponse:
+    await require_permission(session, user, "hr.employee.write")
+    employee = await session.get(Employee, employee_id)
+    if employee is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Không tìm thấy hồ sơ nhân viên")
+    try:
+        synced = await _sync_employee_discord_identity(
+            session, user, employee, payload.discord_user_id
+        )
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "Discord ID đã được gán cho hồ sơ hoặc tài khoản khác"
+        ) from exc
+    return _serialize_employee(employee, discord_user_id=synced)
 
 
 @router.get("/{employee_id}/history", response_model=list[EmployeeHistoryResponse])
@@ -581,6 +710,13 @@ async def create_employee(
     session.add(employee)
     try:
         await session.flush()
+        linked_discord_str = (
+            await _sync_employee_discord_identity(
+                session, user, employee, payload.discord_user_id
+            )
+            if payload.discord_user_id is not None
+            else None
+        )
         initial_fields: dict[str, object] = {
             "employee_code": employee.employee_code,
             "full_name": employee.full_name,
@@ -626,8 +762,10 @@ async def create_employee(
         await session.commit()
     except IntegrityError as exc:
         await session.rollback()
-        raise HTTPException(status.HTTP_409_CONFLICT, "Mã nhân viên hoặc email đã tồn tại") from exc
-    return _serialize_employee(employee)
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "Mã nhân viên, email hoặc Discord ID đã tồn tại"
+        ) from exc
+    return _serialize_employee(employee, discord_user_id=linked_discord_str)
 
 
 @router.patch("/{employee_id}", response_model=EmployeeResponse)
@@ -642,6 +780,8 @@ async def update_employee(
     if employee is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Không tìm thấy hồ sơ nhân viên")
     updates = payload.model_dump(exclude_unset=True)
+    has_discord_update = "discord_user_id" in updates
+    discord_update_value = updates.pop("discord_user_id", None)
     merged_status = updates.get("status", employee.status)
     merged_termination_date = updates.get("termination_date", employee.termination_date)
     _validate_termination(merged_status, merged_termination_date)
@@ -786,13 +926,22 @@ async def update_employee(
             linked_user = await session.scalar(select(User).where(User.employee_id == employee.id))
             if linked_user is not None:
                 linked_user.is_active = False
+        if has_discord_update:
+            discord_id_str = await _sync_employee_discord_identity(
+                session, user, employee, discord_update_value
+            )
+        else:
+            linked_discord = await session.scalar(
+                select(User.discord_user_id).where(User.employee_id == employee.id)
+            )
+            discord_id_str = str(linked_discord) if linked_discord is not None else None
         await session.commit()
     except IntegrityError as exc:
         await session.rollback()
         raise HTTPException(
-            status.HTTP_409_CONFLICT, "Email đã được gán cho nhân viên khác"
+            status.HTTP_409_CONFLICT, "Email hoặc Discord ID đã được gán cho nhân viên khác"
         ) from exc
-    return _serialize_employee(employee)
+    return _serialize_employee(employee, discord_user_id=discord_id_str)
 
 
 def _require_encryption_key() -> str:
@@ -817,7 +966,9 @@ def _encrypt_optional(value: str | None, key: str) -> str | None:
         ) from exc
 
 
-def _serialize_employee(employee: Employee) -> EmployeeResponse:
+def _serialize_employee(
+    employee: Employee, *, discord_user_id: str | None = None
+) -> EmployeeResponse:
     key = get_settings().field_encryption_key.get_secret_value()
     try:
         full_name = (
@@ -871,6 +1022,7 @@ def _serialize_employee(employee: Employee) -> EmployeeResponse:
         yunatt_employee_id=employee.yunatt_employee_id,
         notion_email=employee.notion_email,
         discord_username=employee.discord_username,
+        discord_user_id=discord_user_id,
         facebook_url=employee.facebook_url,
         row_version=employee.row_version or 1,
         notes=employee.notes,
