@@ -65,25 +65,45 @@ def chat_file_error(response: httpx.Response | None) -> str:
     return "Trợ lý chưa đọc được file này. Hỗ trợ PDF, DOCX, XLSX, CSV, TXT, MD, ảnh; tối đa 20 MB."
 
 
-def ack_text(result: dict[str, Any]) -> str:
-    """Short receipt for a queued request; the answer follows in the same chat."""
-    short_id = str(result.get("id", ""))[:8]
+def ack_text(result: dict[str, Any], *, via_dm: bool = False) -> str:
+    """Short receipt for a queued request showing queue order; answer follows in chat."""
     position = result.get("queue_position")
+    tail = (
+        "Kết quả sẽ được gửi qua tin nhắn riêng (DM)."
+        if via_dm
+        else "Trợ lý sẽ trả lời tại đây."
+    )
     if isinstance(position, int) and position > 1:
+        ahead = position - 1
         return (
-            f"Đã nhận yêu cầu {short_id}, đang chờ ở vị trí {position}. Trợ lý sẽ trả lời tại đây."
+            f"Đã nhận yêu cầu. Thứ tự hàng chờ của bạn: #{position} "
+            f"(còn {ahead} yêu cầu trước bạn). {tail}"
         )
-    return f"Đã nhận yêu cầu {short_id}, trợ lý đang xử lý."
+    if isinstance(position, int) and position == 1:
+        if via_dm:
+            return (
+                "Đã nhận yêu cầu. Thứ tự hàng chờ của bạn: #1 (trợ lý đang xử lý ngay). "
+                "Kết quả sẽ được gửi qua tin nhắn riêng (DM)."
+            )
+        return "Đã nhận yêu cầu. Thứ tự hàng chờ của bạn: #1 (trợ lý đang xử lý ngay)."
+    if via_dm:
+        return "Đã nhận yêu cầu. Trợ lý đang xử lý. Kết quả sẽ được gửi qua tin nhắn riêng (DM)."
+    return "Đã nhận yêu cầu. Trợ lý đang xử lý."
 
 
 def format_job_status(data: dict[str, Any]) -> str:
     lines: list[str] = []
     running = data.get("running")
     if running:
-        lines.append(f"Đang xử lý: {str(running['id'])[:8]}.")
+        lines.append("Đang xử lý yêu cầu hiện tại của bạn.")
     for job in data.get("queued", []):
         position = job.get("queue_position")
-        lines.append(f"Đang chờ: {str(job['id'])[:8]}, vị trí {position}.")
+        if isinstance(position, int) and position > 1:
+            lines.append(f"Đang chờ: #{position} (còn {position - 1} yêu cầu trước bạn).")
+        elif isinstance(position, int):
+            lines.append(f"Đang chờ: #{position}.")
+        else:
+            lines.append("Đang chờ xử lý.")
     recent = [
         job
         for job in data.get("recent", [])

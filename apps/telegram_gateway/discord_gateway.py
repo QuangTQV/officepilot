@@ -394,7 +394,7 @@ def build_discord_client(bot_name: str = "unified") -> HRDiscordClient:
             )
         else:
             await interaction.edit_original_response(
-                content="Đang xử lý... Kết quả sẽ được gửi qua tin nhắn riêng (DM)."
+                content=ack_text(resp.json(), via_dm=True)
             )
 
     @client.event

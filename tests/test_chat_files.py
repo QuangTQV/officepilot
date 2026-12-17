@@ -30,8 +30,10 @@ def test_every_role_may_send_files_to_the_assistant():
 
 
 def test_gateway_messages():
-    assert ack_text({"id": "1234567890", "queue_position": 1}).endswith("đang xử lý.")
-    assert "vị trí 3" in ack_text({"id": "1234567890", "queue_position": 3})
+    first = ack_text({"id": "1234567890", "queue_position": 1})
+    assert "#1" in first and "12345678" not in first
+    third = ack_text({"id": "1234567890", "queue_position": 3})
+    assert "#3" in third and "2 yêu cầu trước bạn" in third and "12345678" not in third
     assert "20 MB" in chat_file_error(httpx.Response(500))
     detail = httpx.Response(422, json={"detail": "PDF có mật khẩu nên không đọc được."})
     assert chat_file_error(detail) == "PDF có mật khẩu nên không đọc được."
