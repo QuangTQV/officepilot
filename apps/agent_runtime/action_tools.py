@@ -1089,6 +1089,10 @@ async def _list_document_templates(session: AsyncSession, user: User) -> dict[st
             for row in templates
         ],
         "note": "Các trường hồ sơ (họ tên, chức vụ, phòng ban, ngày lập) được điền tự động.",
+        "next_step": (
+            "Nếu tin nhắn của người gửi đã có đủ fields_to_ask của mẫu phù hợp, gọi "
+            "draft_document ngay bây giờ với các giá trị đó; chỉ hỏi lại trường còn thiếu."
+        ),
     }
 
 
@@ -1134,12 +1138,23 @@ async def _draft_document(
         )
     except agent_actions.ActionError as exc:
         return {"error": str(exc)}
-    return _confirmation(
+    result = _confirmation(
         prepared,
-        "Chưa soạn. Đọc lại các thông tin cho người gửi kiểm tra rồi đưa nguyên văn lệnh xác "
-        "nhận. Sau khi xác nhận, file được gửi vào cuộc trò chuyện này; đây là bản nháp để HR "
-        "kiểm tra và ký.",
+        "Chưa tạo file. Chỉ báo tên mẫu và các thông tin trong 'filled_fields' để người gửi "
+        "kiểm tra; KHÔNG tự viết lại nội dung giấy (file dùng đúng câu chữ của mẫu công ty). "
+        "Đưa nguyên văn lệnh xác nhận. Sau khi xác nhận, file Word/PDF được gửi vào chính cuộc "
+        "trò chuyện này (không tự gửi cho HR); người gửi kiểm tra, ký và nộp theo quy trình.",
     )
+    result["template"] = template.name
+    result["filled_fields"] = {
+        hr_documents.field_label(template, name): value for name, value in fields.items()
+    }
+    result["profile_fields_auto"] = [
+        hr_documents.field_label(template, name)
+        for name in template.required_placeholders or []
+        if name in hr_documents.AUTO_FIELD_LABELS
+    ]
+    return result
 
 
 async def execute_action_tool(
