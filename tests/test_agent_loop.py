@@ -63,6 +63,44 @@ async def test_hr_tools_keeps_browser_tools_and_names_invalid_fields() -> None:
 
 
 @pytest.mark.asyncio
+async def test_structured_table_tool_validates_generic_nested_query_arguments() -> None:
+    valid = {
+        "dataset_id": "00000000-0000-0000-0000-000000000001",
+        "sheet": "Export 2026",
+        "filters": [{"column": "Mã", "op": "eq", "value": "A-01"}],
+        "group_by": ["Phòng ban"],
+        "aggregates": [{"op": "count", "as": "Số dòng"}],
+    }
+    assert await hr_tools.validate_tool_arguments("analyze_structured_dataset", valid) == valid
+    with pytest.raises(ValueError, match="filters"):
+        await hr_tools.validate_tool_arguments(
+            "analyze_structured_dataset",
+            {**valid, "filters": [{"column": {"unsafe": True}, "op": "eq"}]},
+        )
+
+
+def test_admin_data_tool_schema_only_exposes_confirmed_aliases() -> None:
+    from apps.core.app.models.configured_data_tool import ConfiguredDataTool
+
+    tool = ConfiguredDataTool(
+        name="attendance_lookup",
+        description="Tra cứu dữ liệu đã xuất.",
+        aliases_json={"employee_code": "Mã NV", "work_date": "Ngày"},
+        enabled=True,
+        created_by="00000000-0000-0000-0000-000000000001",
+    )
+    spec = hr_tools._configured_data_tool_spec(tool)
+    assert spec.name == "data_attendance_lookup"
+    column = spec.input_schema["properties"]["filters"]["items"]["properties"]["column"]
+    assert column["enum"] == ["employee_code", "work_date"]
+    with pytest.raises(ValueError):
+        hr_tools._validate_schema_value(
+            {"filters": [{"column": "salary", "op": "eq", "value": 1}]},
+            spec.input_schema,
+        )
+
+
+@pytest.mark.asyncio
 async def test_agent_loop_utf8_json_validation_recovery_and_events(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -538,6 +576,34 @@ async def test_browser_guide_image_is_forwarded_as_local_only_vision_input(
         if block.type == "image"
     ]
     assert guide_images == [image]
+
+
+@pytest.mark.asyncio
+async def test_force_local_keeps_mixed_sensitive_attachments_off_cloud(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    image = b"\x89PNG\r\n\x1a\nreference"
+    provider = FakeProvider(
+        [
+            ChatResponse(
+                [Block("tool_use", tool_use_id="image-1", name="browser_read", input={})],
+                "tool_use",
+            ),
+            ChatResponse([Block("text", text="Đã xử lý")], "end_turn"),
+        ]
+    )
+    gateway = _make_gateway(tmp_path, monkeypatch, provider)
+
+    await run_agent_turn(
+        gateway,
+        [ToolSpec("browser_read", "read", {})],
+        "Mở trang và phân tích tài liệu đính kèm",
+        lambda _name, _args: asyncio.sleep(0, result={"_llm_images": [image]}),
+        lambda _name, args: asyncio.sleep(0, result=args),
+        config=AgentConfig(images_allow_cloud=True, force_local=True),
+    )
+
+    assert provider.requests[1].require_local is True
 
 
 def _patch_worker(monkeypatch: pytest.MonkeyPatch, jobs: dict, users: dict, notified: list):

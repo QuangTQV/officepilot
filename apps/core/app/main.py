@@ -28,6 +28,7 @@ from apps.core.app.api.mcp import router as mcp_router
 from apps.core.app.api.operations import router as operations_router
 from apps.core.app.api.rbac import router as rbac_router
 from apps.core.app.api.recurring_tasks import router as recurring_tasks_router
+from apps.core.app.api.structured_data import router as structured_data_router
 from apps.core.app.api.telegram import router as telegram_router
 from apps.core.app.api.tool_config import router as tool_config_router
 from apps.core.app.api.verification import router as verification_router
@@ -77,6 +78,7 @@ app.include_router(desktop_router, prefix="/api/v1")
 app.include_router(discord_fast_router, prefix="/api/v1")
 app.include_router(documents_router, prefix="/api/v1")
 app.include_router(documents_gen_router, prefix="/api/v1")
+app.include_router(structured_data_router, prefix="/api/v1")
 app.include_router(employees_router, prefix="/api/v1")
 app.include_router(hr_handoffs_router, prefix="/api/v1")
 app.include_router(hr_records_router, prefix="/api/v1")

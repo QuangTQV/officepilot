@@ -382,6 +382,26 @@ async def attachment_context(session, user_id: Any, attachments: list[dict[str, 
     )
 
 
+async def attachment_requires_local(
+    session, user_id: Any, attachments: list[dict[str, Any]]
+) -> bool:
+    """Keep mixed bundles local even when a separate image policy allows cloud vision."""
+    for item in attachments[:5]:
+        file_id = str(item.get("chat_file_id") or "") if isinstance(item, dict) else ""
+        try:
+            row = await session.get(ChatFile, uuid.UUID(file_id))
+        except ValueError:
+            row = None
+        if (
+            row is not None
+            and row.user_id == user_id
+            and row.expires_at > datetime.now(UTC)
+            and row.kind == "zip"
+        ):
+            return True
+    return False
+
+
 async def _process(job_id: Any, llm: LLMGateway) -> None:
     async with SessionLocal() as session:
         job = await session.get(Job, job_id)
@@ -399,6 +419,7 @@ async def _process(job_id: Any, llm: LLMGateway) -> None:
     failed = False
     cancelled = False
     confirmation_codes: list[str] = []
+    force_local_attachments = False
     lease = asyncio.create_task(_renew_lease(job_uuid, claimed_at))
     try:
         async with asyncio.timeout(MAX_JOB_SECONDS):
@@ -415,6 +436,9 @@ async def _process(job_id: Any, llm: LLMGateway) -> None:
                 sender_context = format_sender_context(sender, message=user_message)
                 vision_policy = await get_vision_policy(init_session)
                 if job_attachments:
+                    force_local_attachments = await attachment_requires_local(
+                        init_session, user_id, job_attachments
+                    )
                     request_text = request_text[:8000] + await attachment_context(
                         init_session, user_id, job_attachments
                     )
@@ -467,6 +491,7 @@ async def _process(job_id: Any, llm: LLMGateway) -> None:
                 turn_timeout_s=get_settings().llm_timeout_s,
                 image_profile=await _image_profile(llm),
                 images_allow_cloud=vision_policy["images_allow_cloud"],
+                force_local=force_local_attachments,
             )
 
             async def _run(extra_prompt: str = "", past: list[Any] | None = None):

@@ -4,6 +4,7 @@ import io
 import os
 import uuid
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -35,6 +36,30 @@ def test_gateway_messages():
     assert "20 MB" in chat_file_error(httpx.Response(500))
     detail = httpx.Response(422, json={"detail": "PDF có mật khẩu nên không đọc được."})
     assert chat_file_error(detail) == "PDF có mật khẩu nên không đọc được."
+
+
+@pytest.mark.asyncio
+async def test_zip_attachment_forces_local_processing_only_for_owner_and_active_file():
+    from apps.workers.queue_worker import attachment_requires_local
+
+    owner_id = uuid.uuid4()
+    file_id = uuid.uuid4()
+    zip_file = SimpleNamespace(
+        user_id=owner_id,
+        expires_at=datetime.now(UTC) + timedelta(hours=1),
+        kind="zip",
+    )
+
+    class Session:
+        async def get(self, _model, requested_id):
+            return zip_file if requested_id == file_id else None
+
+    attachments = [{"chat_file_id": str(file_id)}]
+    assert await attachment_requires_local(Session(), owner_id, attachments) is True
+    assert await attachment_requires_local(Session(), uuid.uuid4(), attachments) is False
+
+    zip_file.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+    assert await attachment_requires_local(Session(), owner_id, attachments) is False
 
 
 DATABASE_URL = os.getenv("OFFICEPILOT_TEST_DATABASE_URL")

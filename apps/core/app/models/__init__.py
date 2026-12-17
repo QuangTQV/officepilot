@@ -1,5 +1,6 @@
 from apps.core.app.models.assistant import AgentSession, HrHandoff
 from apps.core.app.models.audit import AuditLog
+from apps.core.app.models.configured_data_tool import ConfiguredDataTool
 from apps.core.app.models.documents import (
     Document,
     DocumentChunk,
@@ -56,6 +57,7 @@ from apps.core.app.models.operations import (
     PrintJob,
     SystemSetting,
 )
+from apps.core.app.models.structured_data import StructuredDataset
 from apps.core.app.models.tool_config import BrowserDomainGuide, ToolReferenceDocument
 
 __all__ = [
@@ -76,6 +78,7 @@ __all__ = [
     "AssetHandover",
     "AttendanceException",
     "Company",
+    "ConfiguredDataTool",
     "DashboardSession",
     "Department",
     "DocumentTemplate",
@@ -116,4 +119,5 @@ __all__ = [
     "SystemSetting",
     "ToolReferenceDocument",
     "BrowserDomainGuide",
+    "StructuredDataset",
 ]
