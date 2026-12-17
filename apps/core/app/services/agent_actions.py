@@ -10,6 +10,7 @@ checked again. Kinds:
   here).
 * ``handoff_reply``: HR answers a request handed over to HR; the employee is notified.
 * ``announcement``: HR sends a message to every linked employee in its scope.
+* ``document``: fill a registered Word template and send the file back to the chat.
 """
 
 from __future__ import annotations
@@ -20,8 +21,10 @@ import json
 import secrets
 import uuid
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
+import httpx
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -31,6 +34,7 @@ from apps.core.app.models.assistant import HrHandoff
 from apps.core.app.models.email import VerificationItem
 from apps.core.app.models.hr import (
     AttendanceException,
+    DocumentTemplate,
     Employee,
     LeaveRequest,
     User,
@@ -38,7 +42,7 @@ from apps.core.app.models.hr import (
 )
 from apps.core.app.rbac.authorize import authorize
 from apps.core.app.security.crypto import decrypt_field, encrypt_field
-from apps.core.app.services import hr_handoffs
+from apps.core.app.services import direct_messages, hr_documents, hr_handoffs
 from apps.core.app.services.audit import append_audit
 from apps.core.app.services.leave_submissions import describe_period
 
@@ -489,10 +493,65 @@ async def _execute_announcement(
     return f"Đã xếp lịch gửi thông báo cho {len(recipients)} người; tin sẽ đến trong ít phút."
 
 
+DOCUMENT_SEND_LIMIT = 20 * 1024 * 1024
+
+
+async def _execute_document(
+    session: AsyncSession, user: User, item: AgentAction, payload: dict[str, Any]
+) -> str:
+    template = await session.get(DocumentTemplate, _uuid(payload.get("template_id")))
+    employee = await session.get(Employee, _uuid(payload.get("employee_id")))
+    if template is None or not template.is_active or employee is None:
+        raise ActionError("Mẫu giấy tờ hoặc hồ sơ không còn hiệu lực. Hãy nhắn lại.")
+    if template.sha256 != payload.get("template_sha256"):
+        raise ActionError("Mẫu giấy tờ vừa được HR thay đổi. Hãy nhắn lại để soạn theo mẫu mới.")
+    try:
+        fields = await hr_documents.check_request(
+            session, user, template, employee, dict(payload.get("fields") or {})
+        )
+        record = await hr_documents.render(
+            session, user, template, employee, fields, channel=f"{item.platform}_gateway"
+        )
+    except hr_documents.DocumentError as exc:
+        raise ActionError(str(exc)) from exc
+    path = Path(record.preview_pdf_path or record.output_docx_path)
+    caption = (
+        f"{template.name} – {employee.employee_code}. Bản nháp do trợ lý điền từ mẫu; "
+        "HR kiểm tra, ký và đóng dấu trước khi sử dụng."
+    )
+    sent = False
+    if path.is_file() and path.stat().st_size <= DOCUMENT_SEND_LIMIT and item.platform_user_id:
+        async with httpx.AsyncClient(timeout=60) as http:
+            sent = await direct_messages.send_file(
+                http,
+                item.platform or "",
+                item.platform_user_id,
+                path.name,
+                path.read_bytes(),
+                caption,
+            )
+    await append_audit(
+        session,
+        actor_user_id=user.id,
+        action="document_sent" if sent else "document_send_failed",
+        object_type="generated_document",
+        object_id=str(record.id),
+        metadata={"platform": item.platform, "file": path.suffix.lstrip(".")},
+        ip_or_channel=f"{item.platform}_gateway",
+    )
+    if sent:
+        return f"Đã soạn {template.name} và gửi file cho bạn ở tin nhắn này."
+    return (
+        f"Đã soạn {template.name} và lưu trên máy HR (thư mục HR_AI/documents) nhưng chưa gửi "
+        "được file qua chat; HR sẽ gửi giúp bạn."
+    )
+
+
 EXECUTORS = {
     "cancel_request": _execute_cancel,
     "handoff_reply": _execute_handoff_reply,
     "announcement": _execute_announcement,
+    "document": _execute_document,
 }
 
 

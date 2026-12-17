@@ -201,6 +201,14 @@ TOOL_INFO: dict[str, ToolInfo] = {
         "Gửi thông báo cho nhân viên", "hr_work",
         "Tới nhân viên đã liên kết chat trong phạm vi quyền; HR xác nhận mã trước khi gửi.",
     ),
+    "list_document_templates": ToolInfo(
+        "Xem mẫu giấy tờ Word", "self_service",
+        "Nhân viên thấy mẫu dành cho chính mình; HR thấy thêm mẫu quyết định, biên bản.",
+    ),
+    "draft_document": ToolInfo(
+        "Soạn giấy tờ từ mẫu Word", "self_service",
+        "Điền hồ sơ tự động, người gửi xác nhận mã rồi nhận file; HR kiểm tra và ký.",
+    ),
 }
 
 RISK_ORDER = {"low": 0, "medium": 1, "high": 2, "critical": 3}

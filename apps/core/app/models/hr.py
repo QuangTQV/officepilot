@@ -621,6 +621,7 @@ class DocumentTemplate(Timestamped, Base):
             "category IN ('contract', 'handover', 'decision', 'parking', 'other')",
             name="ck_document_templates_category",
         ),
+        CheckConstraint("audience IN ('self', 'hr')", name="ck_document_templates_audience"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -640,6 +641,16 @@ class DocumentTemplate(Timestamped, Base):
     )
     is_active: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default=text("true")
+    )
+    # Who may request it in chat: "self" (any employee, for themselves) or "hr"
+    # (official papers: only roles whose scope reaches beyond themselves).
+    audience: Mapped[str] = mapped_column(
+        String(10), nullable=False, default="hr", server_default=text("'hr'")
+    )
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Vietnamese labels for the placeholders the requester has to supply.
+    field_labels: Mapped[dict[str, str]] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
     )
     created_by: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True

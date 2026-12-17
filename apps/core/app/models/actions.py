@@ -21,7 +21,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from apps.core.app.models.base import Base
 
-ACTION_KINDS = ("cancel_request", "handoff_reply", "announcement")
+ACTION_KINDS = ("cancel_request", "handoff_reply", "announcement", "document")
 ACTION_STATUSES = ("awaiting_confirmation", "done", "failed", "cancelled", "expired")
 OUTBOX_SOURCES = ("reminder", "announcement")
 OUTBOX_STATUSES = ("scheduled", "sent", "failed", "manual", "cancelled")
