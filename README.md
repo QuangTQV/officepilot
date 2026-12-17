@@ -32,6 +32,8 @@
 | --- | --- |
 | **Hỏi đáp nhân sự** | Tra cứu số phép, hợp đồng, hồ sơ của chính người hỏi; trả lời theo quy chế, chính sách trong kho tri thức có trích dẫn nguồn. |
 | **Đánh giá câu trả lời** | Mỗi câu trả lời có nút 👍/👎; trang Tổng quan hiển thị tỷ lệ tự giải quyết, mức hài lòng, thời gian trả lời và các câu bị chê để HR xem lại. |
+| **Đi muộn, vắng mặt** | Nhân viên nhắn "mai em đi muộn 30 phút" → trợ lý soạn, người gửi bấm xác nhận, HR xem và đánh dấu trong tab riêng có tổng hợp theo tháng. Không trừ phép, không tự phạt. |
+| **Việc định kỳ HCNS** | Danh sách việc hằng ngày/tuần/tháng và theo âm lịch (mùng 1, rằm) được nhắc trong bản tin buổi sáng; nhập từ file Excel quy trình bằng `scripts/import_recurring_tasks.py`. |
 | **Nghỉ phép** | Nhân viên xin nghỉ qua chat, bấm **Xác nhận** để gửi; Gmail watcher đọc email xin nghỉ. HR duyệt từng đơn hoặc duyệt hàng loạt, hệ thống kiểm tra số dư và trùng ngày. |
 | **Chuyển cho HR** | Việc trợ lý không tự giải quyết được được chuyển cho HR kèm tóm tắt và nội dung trò chuyện; câu trả lời của HR gửi về đúng chat của người hỏi. |
 | **File và link** | Đọc PDF, Word, Excel, CSV, ảnh gửi trong chat; phân tích bảng (lọc, nhóm, tổng, trung bình…); mở link trong whitelist, đọc tiếp các trang và file được liên kết. |
@@ -239,6 +241,20 @@ Sau khi cập nhật: chạy `alembic upgrade head` (migration `0025`) và `pyth
 - **Link:** `browser_read` mở link trong whitelist, trả nội dung theo phần (`next_offset`), danh sách link trên trang (`allowed` cho biết có mở tiếp được không) và đọc được file PDF/DOCX/XLSX/CSV mà link trỏ tới (tải qua phiên Chrome, không đọc cookie). Quyền `desktop.web.operate` và whitelist vẫn áp dụng như trước.
 - **Ảnh:** lượt có ảnh dùng profile `vision`. Mặc định chỉ gửi tới model local; Superadmin có thể bật "Cho phép gửi ảnh tới model API" trong AI & nhà cung cấp → Đọc ảnh (ảnh và nội dung cuộc trò chuyện đi kèm sẽ tới nhà cung cấp đó).
 - Quyền mới `chat.files.read` (mọi vai trò) cần chạy `python scripts/seed_rbac.py`.
+
+## Đi muộn, vắng mặt và việc định kỳ HCNS
+
+- Nhân viên nhắn trợ lý, ví dụ "mai em đi muộn khoảng 30 phút", "chiều nay em về sớm", "thứ Sáu em làm từ xa". Trợ lý soạn bản ghi kèm nút Xác nhận/Hủy; chỉ sau khi người gửi xác nhận, bản ghi mới hiện ở tab **Đi muộn, vắng mặt** để HR xem (tổng hợp theo tháng, đánh dấu "Đã xem"). Không trừ phép, không tự phạt.
+- Tab **Việc định kỳ** (HR, Superadmin): thêm/sửa/tạm dừng việc hằng ngày, hằng tuần, hằng tháng hoặc theo âm lịch (mùng 1, rằm), có số ngày nhắc trước. Việc đến hạn được gom vào bản nhắc việc buổi sáng (`python -m apps.workers.hr_reminders`).
+- Nhập danh sách từ file Excel quy trình HCNS (sheet "hành chính", "nhân sự"):
+
+  ```bash
+  .venv/bin/python scripts/import_recurring_tasks.py --input "Công việc hành chính nhân sự.xlsx" --dry-run
+  .venv/bin/python scripts/import_recurring_tasks.py --input "Công việc hành chính nhân sự.xlsx"
+  ```
+
+  Việc đã có cùng tên được bỏ qua, nên chạy lại an toàn. Việc ghi "hằng tháng"/"hằng tuần" không nói ngày được đặt mặc định ngày 1/Thứ Hai và đánh dấu để HR chỉnh lại.
+- Sau khi cập nhật: `alembic upgrade head` (migration `0033`, `0034`) và `python scripts/seed_rbac.py`.
 
 ## Import, hợp đồng, vận hành và MCP
 

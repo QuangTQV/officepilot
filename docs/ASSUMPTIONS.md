@@ -94,3 +94,18 @@
 - Lượt có ảnh dùng profile LLM `vision` (thêm vào `config/llm.yaml`, mặc định cùng endpoint local; chỉnh provider/model trên Dashboard).
 - Mặc định ảnh chỉ đi tới model `local_only`. Chủ dự án yêu cầu cho phép dùng API: Superadmin bật "Cho phép gửi ảnh tới model API" (AI & nhà cung cấp → Đọc ảnh, env `LLM_IMAGES_ALLOW_CLOUD`). Khi bật, lượt có ảnh được gửi với độ nhạy `normal`, nên **ảnh và toàn bộ nội dung cuộc trò chuyện đi kèm** có thể tới nhà cung cấp đám mây dù `SENSITIVE_DATA_LOCAL_ONLY=true`. Đây là ngoại lệ có chủ đích với nguyên tắc 7; mọi lần đổi được ghi audit `llm_vision_policy_changed`.
 - Lượt không có ảnh vẫn theo chính sách dữ liệu cũ.
+
+## Đi muộn, về sớm, vắng mặt báo qua chat (17/12/2026)
+
+- Theo mong muốn của HR trong file quy trình HCNS: nhân viên nhắn trợ lý để ghi nhận đi muộn, về sớm, vắng mặt hoặc làm từ xa. Đây **không phải đơn nghỉ phép** và không trừ số dư phép.
+- Luồng giống đơn nghỉ qua chat: trợ lý soạn, chính người gửi bấm xác nhận (mã dùng một lần, 15 phút), rồi bản ghi ở trạng thái `logged` để HR xem trong tab "Đi muộn, vắng mặt" và đánh dấu "Đã xem".
+- Giới hạn mặc định (giả định, cần người có thẩm quyền xác nhận): báo lùi tối đa 31 ngày, báo trước tối đa 90 ngày, tối đa 3 bản đang chờ xác nhận mỗi người, đi muộn/về sớm tối đa 480 phút.
+- Quyền xem: nhân viên chỉ thấy của mình; Phó giám đốc và Kế toán theo phòng ban được giao; HR, CEO, Superadmin xem toàn công ty. Chỉ HR và Superadmin đánh dấu "Đã xem".
+- AI không quyết định phạt, trừ công hay chấm công chuẩn; đối soát chấm công vẫn nằm ngoài phạm vi theo đặc tả.
+
+## Việc định kỳ HCNS (17/12/2026)
+
+- Danh sách việc định kỳ lấy từ file quy trình HCNS (sheet "hành chính", "nhân sự"), nhắc trong bản nhắc việc buổi sáng cho người có quyền `tasks.recurring.manage` (mặc định HR, Superadmin).
+- Tần suất hỗ trợ: hằng ngày, hằng tuần, hằng tháng (ngày N hoặc ngày cuối tháng), theo âm lịch (mùng 1, rằm…, tính theo giờ Việt Nam), và "khi cần" (không nhắc).
+- Khi file chỉ ghi "hằng tháng"/"hằng tuần" mà không nói ngày, script import chọn mặc định ngày 1 hoặc Thứ Hai và ghi chú "Ngày nhắc do hệ thống chọn mặc định, hãy chỉnh lại nếu cần". HR chỉnh lại trên Dashboard.
+- Không xóa việc định kỳ; tạm dừng bằng cách bỏ "Đang áp dụng". Mọi thay đổi ghi audit.
