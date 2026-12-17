@@ -740,3 +740,40 @@ def test_repeated_question_drops_the_old_turn_from_history():
     kept = drop_repeated_question(history, "  tôi còn bao nhiêu NGÀY phép? ")
     assert [m.content[0].text for m in kept] == ["Cảm ơn", "Không có gì"]
     assert drop_repeated_question(history, "Câu khác") == history
+
+
+def test_saved_history_keeps_questions_and_shortens_old_tool_results() -> None:
+    from apps.agent_runtime.loop import compact_history, trim_history
+
+    passage = "Đoạn sổ tay " * 400  # ~4.800 ký tự như một lượt tra tài liệu
+    turns: list[Message] = []
+    for i in range(6):
+        turns += [
+            Message("user", [Block("text", text=f"Câu hỏi {i}")]),
+            Message(
+                "assistant",
+                [Block("tool_use", tool_use_id=f"c{i}", name="search_documents", input={})],
+            ),
+            Message("user", [Block("tool_result", tool_use_id=f"c{i}", text=passage)]),
+            Message("assistant", [Block("text", text=f"Trả lời {i} " * 50)]),
+        ]
+    short = compact_history(turns)
+    result = short[2].content[0]
+    assert len(result.text) < 600
+    assert "search_documents" in result.text and result.tool_use_id == "c0"
+    # The original messages are left untouched for the running turn.
+    assert turns[2].content[0].text == passage
+
+    kept = trim_history(turns, max_messages=40, max_chars=20_000)
+    questions = [m.content[0].text for m in kept if m.content[0].type == "text"]
+    assert "Câu hỏi 0" in questions and "Câu hỏi 5" in questions
+
+
+def test_reset_request_matches_only_whole_message() -> None:
+    from apps.workers.queue_worker import is_reset_request
+
+    assert is_reset_request("/new")
+    assert is_reset_request("  Bắt đầu lại! ")
+    assert is_reset_request("!NEW")
+    assert not is_reset_request("bắt đầu lại từ ngày 21/12 cho em nghỉ")
+    assert not is_reset_request("Quy định đi muộn thế nào?")

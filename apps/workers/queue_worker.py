@@ -66,6 +66,43 @@ async def _load_history(key: tuple[str, str, str]) -> list[Any]:
     return SESSIONS.get(key)
 
 
+async def _clear_history(key: tuple[str, str, str]) -> None:
+    SESSIONS.clear(key)
+    if not PersistentSessionStore.available():
+        return
+    try:
+        async with SessionLocal() as session:
+            await PERSISTENT_SESSIONS.clear(session, key)
+            await session.commit()
+    except Exception:
+        logger.exception("Could not clear persisted agent session")
+
+
+class _ResetDone(Exception):
+    """The message only asked to forget the conversation; nothing else to run."""
+
+
+RESET_PHRASES = {
+    "/new", "!new", "/moi", "!moi", "/reset", "!reset", "bắt đầu lại", "bat dau lai",
+    "cuộc trò chuyện mới", "cuoc tro chuyen moi", "xóa ngữ cảnh", "xoa ngu canh",
+}
+RESET_REPLY = (
+    "Đã bắt đầu cuộc trò chuyện mới, em không dùng các tin nhắn trước nữa. "
+    "Anh/chị cần em hỗ trợ gì ạ?"
+)
+FOLLOW_UP_NOTE = (
+    "\n- Đây là tin nhắn tiếp theo trong cùng cuộc trò chuyện: không chào lại, trả lời thẳng "
+    "và ngắn gọn; hiểu các từ như \"thế còn\", \"như thế\", \"cái đó\" theo các tin trước; "
+    "tài liệu đã nêu ở câu trước thì chỉ ghi tên ngắn, không lặp lại gợi ý đã đưa."
+)
+
+
+def is_reset_request(text: str) -> bool:
+    """A message that only asks to start the conversation over."""
+    cleaned = " ".join(text.casefold().strip().rstrip(" .!?").split())
+    return cleaned in RESET_PHRASES
+
+
 async def _save_history(key: tuple[str, str, str], messages: list[Any]) -> None:
     SESSIONS.save(key, messages)
     if not PersistentSessionStore.available():
@@ -537,6 +574,7 @@ async def _process(job_id: Any, llm: LLMGateway) -> None:
     response_text = ""
     failed = False
     cancelled = False
+    reset_done = False
     confirmation_codes: list[str] = []
     force_local_attachments = False
     lease = asyncio.create_task(_renew_lease(job_uuid, claimed_at))
@@ -561,7 +599,12 @@ async def _process(job_id: Any, llm: LLMGateway) -> None:
                     request_text = request_text[:8000] + await attachment_context(
                         init_session, user_id, job_attachments
                     )
+            if is_reset_request(user_message) and not job_attachments:
+                await _clear_history(session_key)
+                raise _ResetDone
             history = await _load_history(session_key)
+            if history:
+                sender_context += FOLLOW_UP_NOTE
             # Recorded by the worker, so the model cannot rewrite what HR will read.
             conversation = conversation_excerpt(history, user_message[:8000])
             history = drop_repeated_question(history, user_message)
@@ -657,6 +700,9 @@ async def _process(job_id: Any, llm: LLMGateway) -> None:
                     response_text = (
                         agent_result.text or "Xin lỗi, hệ thống chưa tạo được câu trả lời."
                     )
+    except _ResetDone:
+        reset_done = True
+        response_text = RESET_REPLY
     except Exception:
         failed = True
         logger.exception("Job failed: %s", job_uuid)
@@ -686,7 +732,12 @@ async def _process(job_id: Any, llm: LLMGateway) -> None:
         None if failed or cancelled else button_code_for(response_text, confirmation_codes)
     )
     try:
-        await _notify(delivery_job, response_text, confirm_code, feedback=not (failed or cancelled))
+        await _notify(
+            delivery_job,
+            response_text,
+            confirm_code,
+            feedback=not (failed or cancelled or reset_done),
+        )
     except Exception:
         logger.exception("Could not deliver result for job %s", job_uuid)
 

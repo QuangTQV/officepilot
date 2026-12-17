@@ -144,7 +144,8 @@ def build_bot(token: str, bot_name: str) -> tuple[Bot, Dispatcher]:
     async def help_message(message: Message) -> None:
         if await authorize_message(message, bot_name):
             await message.answer(
-                "Lệnh hiện có: /start, /help, /status, /cancel, /confirm. "
+                "Lệnh hiện có: /start, /help, /status, /cancel, /confirm, "
+                "/new (bắt đầu cuộc trò chuyện mới). "
                 "Bạn cũng có thể liên kết tài khoản bằng /link MÃ."
             )
 

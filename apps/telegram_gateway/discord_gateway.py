@@ -488,7 +488,7 @@ def build_discord_client(bot_name: str = "unified") -> HRDiscordClient:
         if command in {"!start", "!help"}:
             await message.channel.send(
                 "Dùng lệnh slash: `/link`, `/myinfo`, `/xe`, `/ask`, `/status`, `/cancel` "
-                "(hoặc gửi tin nhắn trực tiếp trong DM)."
+                "(hoặc gửi tin nhắn trực tiếp trong DM). Gõ `!new` để bắt đầu cuộc trò chuyện mới."
             )
         elif command.startswith("!confirm"):
             parts = text.split()
