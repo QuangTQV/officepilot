@@ -5,7 +5,17 @@ type Api = <T>(path: string, init?: RequestInit) => Promise<T>;
 type Component = { component: string; status: string; last_seen_at: string | null };
 type Contract = { id: string; employee_name: string; contract_no: string | null; end_date: string | null; status: string };
 
-export type WorkCounts = { verification: number | null; handoffs: number | null };
+export type WorkCounts = { verification: number | null; handoffs: number | null; attendance?: number | null };
+type Quality = {
+  days: number; questions: number; answered: number; failed: number;
+  median_seconds: number | null; p90_seconds: number | null;
+  rated_up: number; rated_down: number; satisfaction: number | null;
+  handoffs: number; self_service_rate: number | null; chat_leave_requests: number; can_review: boolean;
+};
+type RatedDown = { job_id: string; asked_at: string; platform: string; asker: string | null; employee_code: string | null; question: string; answer: string };
+
+const percent = (value: number | null) => (value === null ? "–" : `${Math.round(value * 100)}%`);
+const seconds = (value: number | null) => (value === null ? "–" : value < 60 ? `${Math.round(value)} giây` : `${(value / 60).toFixed(1)} phút`);
 
 const COMPONENT_LABELS: Record<string, string> = {
   core_api: "Core API",
@@ -53,12 +63,18 @@ export function OverviewPanel({
   const [components, setComponents] = useState<Component[] | null>(null);
   const [contracts, setContracts] = useState<Contract[] | null>(null);
   const [employees, setEmployees] = useState<number | null>(null);
+  const [quality, setQuality] = useState<Quality | null>(null);
+  const [ratedDown, setRatedDown] = useState<RatedDown[] | null>(null);
+  const showQuality = can("system.monitor") || can("hr.handoff.manage");
 
   useEffect(() => {
     if (can("system.monitor")) api<Component[]>("/system/components").then(setComponents).catch(() => setComponents(null));
     if (can("hr.contract.read")) api<Contract[]>("/contracts").then(setContracts).catch(() => setContracts(null));
     api<{ total: number }>("/employees?status=active&page=1&page_size=1").then((result) => setEmployees(result.total)).catch(() => setEmployees(null));
-  }, [api, can]);
+    if (showQuality) api<Quality>("/assistant/quality?days=30").then(setQuality).catch(() => setQuality(null));
+  }, [api, can, showQuality]);
+
+  const loadRatedDown = () => api<RatedDown[]>("/assistant/feedback?days=30").then(setRatedDown).catch(() => setRatedDown([]));
 
   const expiring = (contracts ?? [])
     .filter((item) => item.status === "active" && item.end_date)
@@ -91,6 +107,24 @@ export function OverviewPanel({
         <span className="task-body"><strong>{task.value ?? "–"}</strong><span className="task-title">{task.title}</span><small>{task.hint}</small></span>
       </button>)}
     </section>
+
+    {quality && <section className="panel quality-panel">
+      <div className="panel-head"><div><h2>Chất lượng trợ lý</h2><p className="muted">{quality.days} ngày gần nhất, tính trên các câu hỏi qua Telegram/Discord.</p></div></div>
+      <div className="quality-grid">
+        <div className="quality-stat"><strong>{quality.questions}</strong><span>Câu hỏi</span><small>{quality.failed ? `${quality.failed} lỗi hệ thống` : "Không có lỗi hệ thống"}</small></div>
+        <div className="quality-stat"><strong>{percent(quality.self_service_rate)}</strong><span>Tự giải quyết</span><small>{quality.handoffs} yêu cầu chuyển HR</small></div>
+        <div className="quality-stat"><strong>{percent(quality.satisfaction)}</strong><span>Hài lòng</span><small>👍 {quality.rated_up} · 👎 {quality.rated_down}</small></div>
+        <div className="quality-stat"><strong>{seconds(quality.median_seconds)}</strong><span>Thời gian trả lời</span><small>{quality.p90_seconds === null ? "Chưa có dữ liệu" : `9/10 câu dưới ${seconds(quality.p90_seconds)}`}</small></div>
+        <div className="quality-stat"><strong>{quality.chat_leave_requests}</strong><span>Đơn nghỉ qua chat</span><small>Đã được nhân viên xác nhận</small></div>
+      </div>
+      {quality.can_review && quality.rated_down > 0 && (ratedDown === null
+        ? <button className="secondary" onClick={loadRatedDown}>Xem {quality.rated_down} câu trả lời bị đánh giá 👎</button>
+        : <><h3 className="rated-down-title">Câu trả lời bị đánh giá 👎 — xem lại để bổ sung tài liệu hoặc chuyển HR</h3><ul className="rated-down-list">{ratedDown.map((item) => <li key={item.job_id}>
+            <div className="rated-down-meta"><strong>{item.asker ?? "Không rõ người hỏi"}</strong>{item.employee_code && <small>{item.employee_code}</small>}<small>{new Intl.DateTimeFormat("vi-VN", { dateStyle: "short", timeStyle: "short" }).format(new Date(item.asked_at))}</small></div>
+            <p className="rated-q">{item.question}</p>
+            <details><summary>Câu trả lời của trợ lý</summary><p className="rated-a">{item.answer}</p></details>
+          </li>)}{!ratedDown.length && <li className="muted">Không còn câu trả lời nào bị đánh giá 👎.</li>}</ul></>)}
+    </section>}
 
     <div className="overview-columns">
       {can("hr.contract.read") && <section className="panel">

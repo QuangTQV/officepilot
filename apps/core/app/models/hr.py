@@ -467,7 +467,8 @@ class AttendanceException(Timestamped, Base):
             name="ck_attendance_exceptions_session",
         ),
         CheckConstraint(
-            "status IN ('logged', 'acknowledged', 'cancelled')",
+            "status IN ('awaiting_confirmation', 'logged', 'acknowledged', 'cancelled', "
+            "'expired')",
             name="ck_attendance_exceptions_status",
         ),
         Index("ix_attendance_exceptions_employee_date", "employee_id", "exception_date"),
@@ -485,7 +486,7 @@ class AttendanceException(Timestamped, Base):
     )
     reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(
-        String(20), nullable=False, default="logged", server_default="logged"
+        String(30), nullable=False, default="logged", server_default="logged"
     )
     source_channel: Mapped[str] = mapped_column(
         String(30), nullable=False, default="discord", server_default="discord"
@@ -494,6 +495,19 @@ class AttendanceException(Timestamped, Base):
     created_by: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
+    platform: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    platform_user_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    confirmation_code_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    payload_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    acknowledged_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    acknowledged_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    hr_note: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class InternshipRegistration(Timestamped, Base):
@@ -701,3 +715,51 @@ class TelegramLinkCode(Base):
     )
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class RecurringTask(Base):
+    """A recurring HCNS task (gửi vé xe ngày 27, mùng 1 và ngày rằm…) for the morning digest."""
+
+    __tablename__ = "recurring_tasks"
+    __table_args__ = (
+        CheckConstraint(
+            "frequency IN ('daily', 'weekly', 'monthly', 'lunar_monthly', 'on_demand')",
+            name="ck_recurring_tasks_frequency",
+        ),
+        CheckConstraint(
+            "category IN ('hanh_chinh', 'nhan_su', 'khac')", name="ck_recurring_tasks_category"
+        ),
+        CheckConstraint(
+            "weekday IS NULL OR weekday BETWEEN 0 AND 6", name="ck_recurring_tasks_weekday"
+        ),
+        CheckConstraint(
+            "month_day IS NULL OR month_day = -1 OR month_day BETWEEN 1 AND 31",
+            name="ck_recurring_tasks_month_day",
+        ),
+        CheckConstraint("lead_days BETWEEN 0 AND 14", name="ck_recurring_tasks_lead_days"),
+        Index("ix_recurring_tasks_active", "active", "frequency"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    title: Mapped[str] = mapped_column(String(300), nullable=False)
+    category: Mapped[str] = mapped_column(
+        String(30), nullable=False, default="hanh_chinh", server_default="hanh_chinh"
+    )
+    frequency: Mapped[str] = mapped_column(String(20), nullable=False)
+    weekday: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    month_day: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    lunar_days: Mapped[list[int] | None] = mapped_column(JSONB, nullable=True)
+    lead_days: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    active: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default=text("true")
+    )
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=True
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=True
+    )

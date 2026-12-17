@@ -1,4 +1,4 @@
-"""Cancel a pending chat confirmation (MCP call, leave request, HR handoff, browser plan).
+"""Cancel a pending chat confirmation (MCP call, leave, attendance, HR handoff, browser plan).
 
 Used by the "Hủy" button under a confirmation message. Only the owner of the code can
 cancel it, and only while it is still waiting for confirmation.
@@ -17,10 +17,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from apps.core.app.db import get_db
 from apps.core.app.models.assistant import HrHandoff
 from apps.core.app.models.email import VerificationItem
-from apps.core.app.models.hr import User
+from apps.core.app.models.hr import AttendanceException, User
 from apps.core.app.models.operations import BrowserActionConfirmation, MCPToolConfirmation
 from apps.core.app.security.internal import internal_token_matches
-from apps.core.app.services import browser_confirmations, hr_handoffs, leave_submissions
+from apps.core.app.services import (
+    attendance,
+    browser_confirmations,
+    hr_handoffs,
+    leave_submissions,
+)
 from apps.core.app.services.audit import append_audit
 from apps.core.app.services.mcp_confirmations import confirmation_code_hash
 
@@ -99,6 +104,18 @@ async def _find(session: AsyncSession, user: User, payload: CancelRequest):
     )
     if row is not None:
         return "leave", row, row.status == "awaiting_confirmation"
+    row = await session.scalar(
+        select(AttendanceException)
+        .where(
+            AttendanceException.confirmation_code_hash == attendance.code_hash(code),
+            AttendanceException.created_by == user.id,
+            AttendanceException.platform == platform,
+            AttendanceException.platform_user_id == platform_user_id,
+        )
+        .with_for_update()
+    )
+    if row is not None:
+        return "attendance", row, row.status == "awaiting_confirmation"
     return None, None, False
 
 

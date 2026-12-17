@@ -11,9 +11,12 @@ from __future__ import annotations
 import csv
 import io
 import re
+import stat
 import unicodedata
+import zlib
 from dataclasses import dataclass, field
 from datetime import date, datetime
+from pathlib import PurePosixPath
 from typing import Any
 from zipfile import BadZipFile, ZipFile
 
@@ -23,9 +26,11 @@ MAX_PDF_PAGES = 300
 MAX_TABLE_ROWS = 50_000
 MAX_TABLE_COLUMNS = 200
 MAX_RESULT_ROWS = 200
-TEXT_KINDS = {"txt", "md", "csv", "docx", "xlsx", "pdf"}
+MAX_ARCHIVE_FILES = 500
+TEXT_KINDS = {"txt", "md", "csv", "docx", "xlsx", "pdf", "zip"}
 IMAGE_KINDS = {"png", "jpg", "jpeg", "webp"}
 TABLE_KINDS = {"csv", "xlsx"}
+ARCHIVE_TEXT_KINDS = {"txt", "md", "csv", "docx", "xlsx", "pdf"}
 
 
 class FileReadError(ValueError):
@@ -84,7 +89,27 @@ def _cell_text(value: Any) -> str:
     return str(value).strip()
 
 
-def _xlsx_sheets(raw: bytes, max_rows: int) -> dict[str, list[list[str]]]:
+def _xlsx_sheet_names(raw: bytes) -> list[str]:
+    _check_zip(raw)
+    from openpyxl import load_workbook
+
+    try:
+        workbook = load_workbook(io.BytesIO(raw), read_only=True, data_only=True, keep_links=False)
+    except Exception as exc:
+        raise FileReadError("Không đọc được file Excel.") from exc
+    try:
+        return [sheet.title for sheet in workbook.worksheets[:50]]
+    finally:
+        workbook.close()
+
+
+def _xlsx_sheets(
+    raw: bytes,
+    max_rows: int,
+    *,
+    preserve_empty: bool = False,
+    selected_sheet: str | None = None,
+) -> dict[str, list[list[str]]]:
     _check_zip(raw)
     from openpyxl import load_workbook
 
@@ -94,20 +119,165 @@ def _xlsx_sheets(raw: bytes, max_rows: int) -> dict[str, list[list[str]]]:
         raise FileReadError("Không đọc được file Excel.") from exc
     sheets: dict[str, list[list[str]]] = {}
     try:
-        for sheet in workbook.worksheets[:50]:
+        available = workbook.worksheets[:50]
+        if selected_sheet is not None:
+            selected = next((item for item in available if item.title == selected_sheet), None)
+            if selected is None:
+                names = ", ".join(item.title for item in available)
+                raise FileReadError(f"Không có sheet “{selected_sheet}”. Các sheet: {names}")
+            available = [selected]
+        for sheet in available:
             rows: list[list[str]] = []
-            for row in sheet.iter_rows(values_only=True):
+            pending_empty = 0
+            for row_number, row in enumerate(sheet.iter_rows(values_only=True), 1):
                 values = [_cell_text(value) for value in row[:MAX_TABLE_COLUMNS]]
                 while values and values[-1] == "":
                     values.pop()
                 if values:
+                    if preserve_empty and pending_empty:
+                        rows.extend([[] for _ in range(pending_empty)])
                     rows.append(values)
-                if len(rows) >= max_rows:
+                    pending_empty = 0
+                elif preserve_empty:
+                    pending_empty += 1
+                if row_number >= max_rows:
                     break
             sheets[sheet.title] = rows
     finally:
         workbook.close()
     return sheets
+
+
+def infer_header_row(rows: list[list[str]], scan_rows: int = 50) -> int | None:
+    """Return a likely one-based header row, or None when the layout is ambiguous."""
+    candidates: list[tuple[float, int]] = []
+    for row_index, row in enumerate(rows[:scan_rows]):
+        cells = [(index, value.strip()) for index, value in enumerate(row) if value.strip()]
+        if len(cells) < 2:
+            continue
+        labels = [value for _, value in cells]
+        if any(
+            "\n" in value or value.casefold().startswith(("http://", "https://"))
+            for value in labels
+        ):
+            continue
+        if max(map(len, labels), default=0) > 100:
+            continue
+        unique_ratio = len({_fold(value) for value in labels}) / len(labels)
+        if unique_ratio < 0.8:
+            continue
+
+        following = [item for item in rows[row_index + 1 : row_index + 11] if any(item)]
+        if len(following) < 2:
+            continue
+        minimum_cells = min(2, len(cells))
+        matching_rows = sum(
+            sum(index < len(item) and bool(item[index].strip()) for index, _ in cells)
+            >= minimum_cells
+            for item in following
+        )
+        continuity = matching_rows / len(following)
+        if continuity < 0.5:
+            continue
+
+        average_length = sum(map(len, labels)) / len(labels)
+        typed_cells = sum(
+            to_number(value) is not None or to_date(value) is not None for value in labels
+        )
+        data_like = typed_cells / len(labels)
+        score = (
+            min(len(cells), 10)
+            + unique_ratio * 2
+            + continuity * 4
+            - average_length / 20
+            - data_like * 2
+            - row_index * 0.35
+        )
+        candidates.append((score, row_index + 1))
+
+    if not candidates:
+        return None
+    candidates.sort(reverse=True)
+    best_score, best_row = candidates[0]
+    if best_score < 6 or (len(candidates) > 1 and best_score - candidates[1][0] < 0.35):
+        return None
+    return best_row
+
+
+def _archive_text(raw: bytes) -> tuple[str, dict[str, Any]]:
+    _check_zip(raw)
+    parts: list[str] = []
+    included: list[dict[str, Any]] = []
+    skipped_formats: dict[str, int] = {}
+    skipped_invalid = 0
+    truncated = False
+    try:
+        with ZipFile(io.BytesIO(raw)) as archive:
+            entries = [item for item in archive.infolist() if not item.is_dir()]
+            if len(entries) > MAX_ARCHIVE_FILES:
+                raise FileReadError(f"ZIP vượt giới hạn {MAX_ARCHIVE_FILES} file.")
+            for item in entries:
+                normalized_name = item.filename.replace("\\", "/")
+                archive_path = PurePosixPath(normalized_name)
+                mode = item.external_attr >> 16
+                if (
+                    archive_path.is_absolute()
+                    or ".." in archive_path.parts
+                    or re.match(r"^[a-zA-Z]:", normalized_name)
+                    or stat.S_ISLNK(mode)
+                ):
+                    raise FileReadError("ZIP chứa đường dẫn hoặc loại file không an toàn.")
+
+                suffix = archive_path.suffix.casefold().lstrip(".")
+                if suffix not in ARCHIVE_TEXT_KINDS:
+                    skipped_formats[suffix or "không có đuôi"] = (
+                        skipped_formats.get(suffix or "không có đuôi", 0) + 1
+                    )
+                    continue
+                if item.file_size > MAX_BYTES:
+                    skipped_invalid += 1
+                    continue
+
+                try:
+                    extracted = extract(archive.read(item), normalized_name)
+                except (FileReadError, BadZipFile, RuntimeError, OSError, zlib.error):
+                    skipped_invalid += 1
+                    continue
+                if not extracted.text.strip():
+                    skipped_invalid += 1
+                    continue
+
+                marker = f"[Archive file: {normalized_name} | type={suffix}]"
+                remaining = MAX_TEXT_CHARS - sum(len(part) + 1 for part in parts)
+                if remaining <= len(marker):
+                    truncated = True
+                    break
+                content = extracted.text[: max(0, remaining - len(marker) - 1)]
+                parts.extend((marker, content))
+                included.append(
+                    {
+                        "path": normalized_name,
+                        "kind": extracted.kind,
+                        "characters": len(content),
+                    }
+                )
+                if len(content) < len(extracted.text):
+                    truncated = True
+                    break
+    except FileReadError:
+        raise
+    except (BadZipFile, OSError, RuntimeError) as exc:
+        raise FileReadError("File ZIP không hợp lệ hoặc được mã hóa.") from exc
+
+    if not included:
+        raise FileReadError("ZIP không có tài liệu văn bản thuộc định dạng được hỗ trợ.")
+    return "\n".join(parts), {
+        "archive": True,
+        "included_files": included,
+        "skipped_formats": skipped_formats,
+        "skipped_invalid_files": skipped_invalid,
+        "truncated": truncated,
+    }
 
 
 def _csv_rows(raw: bytes, max_rows: int) -> list[list[str]]:
@@ -142,12 +312,19 @@ def extract(raw: bytes, filename: str) -> Extracted:
         text = "\n".join(" | ".join(row) for row in rows)
     elif kind == "xlsx":
         sheets = _xlsx_sheets(raw, MAX_TABLE_ROWS)
-        meta = {"sheets": {name: len(rows) for name, rows in sheets.items()}}
+        meta = {
+            "sheets": {name: sum(bool(row) for row in rows) for name, rows in sheets.items()},
+            "table_sheets": [
+                name for name, rows in sheets.items() if infer_header_row(rows) is not None
+            ],
+        }
         parts = []
         for name, rows in sheets.items():
             parts.append(f"[Sheet: {name}]")
-            parts.extend(" | ".join(row) for row in rows)
+            parts.extend(" | ".join(row) for row in rows if row)
         text = "\n".join(parts)
+    elif kind == "zip":
+        text, meta = _archive_text(raw)
     elif kind == "docx":
         _check_zip(raw)
         from docx import Document as WordDocument
@@ -190,24 +367,34 @@ def extract(raw: bytes, filename: str) -> Extracted:
 
 
 def load_table(
-    raw: bytes, filename: str, sheet: str | None = None, header_row: int = 1
+    raw: bytes, filename: str, sheet: str | None = None, header_row: int | None = None
 ) -> tuple[list[str], list[str], list[list[str]]]:
     """(sheet names, headers, data rows) of a CSV or one XLSX sheet."""
     kind = kind_of(filename)
+    scan_rows = header_row or 50
     if kind == "csv":
-        names, rows = ["csv"], _csv_rows(raw, MAX_TABLE_ROWS + header_row)
+        names, rows = ["csv"], _csv_rows(raw, MAX_TABLE_ROWS + scan_rows)
     elif kind == "xlsx":
-        sheets = _xlsx_sheets(raw, MAX_TABLE_ROWS + header_row)
-        names = list(sheets)
+        names = _xlsx_sheet_names(raw)
         if not names:
             raise FileReadError("File Excel không có sheet nào.")
         if sheet is None:
             sheet = names[0]
-        if sheet not in sheets:
-            raise FileReadError(f"Không có sheet “{sheet}”. Các sheet: {', '.join(names)}")
+        sheets = _xlsx_sheets(
+            raw,
+            MAX_TABLE_ROWS + scan_rows,
+            preserve_empty=True,
+            selected_sheet=sheet,
+        )
         rows = sheets[sheet]
     else:
         raise FileReadError("Chỉ phân tích bảng được với file XLSX hoặc CSV.")
+    if header_row is None:
+        header_row = infer_header_row(rows)
+        if header_row is None:
+            raise FileReadError(
+                "Chưa nhận diện chắc chắn được dòng tiêu đề; hãy chọn sheet và dòng tiêu đề."
+            )
     if len(rows) < header_row:
         return names, [], []
     raw_headers = rows[header_row - 1]
@@ -219,13 +406,126 @@ def load_table(
         while name in headers:
             name = f"{name}_{index + 1}"
         headers.append(name)
-    data = [row + [""] * (width - len(row)) for row in rows[header_row:]]
+    data = [
+        row + [""] * (width - len(row))
+        for row in rows[header_row:]
+        if any(value.strip() for value in row)
+    ]
     return names, headers, data
+
+
+def inspect_tables(raw: bytes, filename: str, sample_rows: int = 5) -> list[dict[str, Any]]:
+    """Inspect tabular files without assuming sheet names or column labels."""
+    kind = kind_of(filename)
+    if kind == "csv":
+        names = ["csv"]
+        rows_by_sheet = {"csv": _csv_rows(raw, MAX_TABLE_ROWS + 50)}
+    elif kind == "xlsx":
+        rows_by_sheet = _xlsx_sheets(
+            raw, MAX_TABLE_ROWS + 50, preserve_empty=True
+        )
+        names = list(rows_by_sheet)
+    else:
+        raise FileReadError("Chỉ kiểm tra cấu trúc bảng với file XLSX hoặc CSV.")
+
+    result = []
+    for name in names:
+        rows = rows_by_sheet[name]
+        header_row = infer_header_row(rows)
+        if header_row is None:
+            result.append(
+                {
+                    "sheet": name,
+                    "suggested_role": "reference",
+                    "header_row": None,
+                    "columns": [],
+                    "row_count": sum(bool(row) for row in rows),
+                    "sample_rows": [row[:MAX_TABLE_COLUMNS] for row in rows[:sample_rows]],
+                }
+            )
+            continue
+        raw_headers = rows[header_row - 1]
+        _, columns, data = load_table(raw, filename, sheet=name, header_row=header_row)
+        result.append(
+            {
+                "sheet": name,
+                "suggested_role": "table",
+                "header_row": header_row,
+                "columns": columns,
+                "row_count": len(data),
+                "sample_rows": [row[:MAX_TABLE_COLUMNS] for row in data[:sample_rows]],
+                "header_preview": raw_headers[:MAX_TABLE_COLUMNS],
+            }
+        )
+    return result
+
+
+def load_sheet_rows(raw: bytes, filename: str, sheet: str | None = None) -> list[list[str]]:
+    """Read one selected sheet while preserving source row positions and empty cells."""
+    kind = kind_of(filename)
+    if kind == "csv":
+        return _csv_rows(raw, MAX_TABLE_ROWS)
+    if kind != "xlsx":
+        raise FileReadError("Chỉ đọc dòng sheet từ file XLSX hoặc CSV.")
+    names = _xlsx_sheet_names(raw)
+    selected = sheet or (names[0] if names else None)
+    if selected is None:
+        raise FileReadError("File Excel không có sheet nào.")
+    return _xlsx_sheets(
+        raw, MAX_TABLE_ROWS, preserve_empty=True, selected_sheet=selected
+    )[selected]
 
 
 def _fold(value: str) -> str:
     text = unicodedata.normalize("NFD", value.replace("đ", "d").replace("Đ", "D"))
     return "".join(ch for ch in text if unicodedata.category(ch) != "Mn").casefold().strip()
+
+
+def search_text(
+    text: str, query: str, limit: int = 8, max_chars: int = 1200
+) -> list[dict[str, Any]]:
+    """Find local, accent-insensitive excerpts while retaining archive source paths."""
+    terms = list(dict.fromkeys(re.findall(r"[a-z0-9]+", _fold(query))))
+    if not terms:
+        return []
+    lines = text.splitlines()
+    sources: list[str | None] = []
+    current_source: str | None = None
+    for line in lines:
+        if line.startswith("[Archive file: "):
+            current_source = line.removeprefix("[Archive file: ").split(" | type=", 1)[0]
+        sources.append(current_source)
+
+    matches: list[tuple[int, int, str, str | None]] = []
+    for index, line in enumerate(lines):
+        source = sources[index]
+        window = [line]
+        for following in lines[index + 1 : index + 3]:
+            next_index = index + len(window)
+            if sources[next_index] != source:
+                break
+            window.append(following)
+        excerpt = "\n".join(part for part in window if part.strip()).strip()
+        if not excerpt:
+            continue
+        folded = _fold(excerpt)
+        score = sum(term in folded for term in terms)
+        if score:
+            matches.append((score, index, excerpt[:max_chars], source))
+
+    matches.sort(key=lambda item: (-item[0], item[1]))
+    selected: list[tuple[int, int, str, str | None]] = []
+    for match in matches:
+        if any(abs(match[1] - item[1]) <= 2 for item in selected):
+            continue
+        selected.append(match)
+        if len(selected) >= max(1, min(limit, 20)):
+            break
+    selected.sort(key=lambda item: item[1])
+    return [
+        {"line": index + 1, "source": source, "excerpt": excerpt}
+        for _score, index, excerpt, source in selected
+    ]
 
 
 NUMBER = re.compile(r"^[-+]?[\d.,\s]+$")

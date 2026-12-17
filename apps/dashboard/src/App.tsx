@@ -1,5 +1,7 @@
 import { FormEvent, useCallback, useEffect, useState } from "react";
+import { AttendancePanel } from "./AttendancePanel";
 import { HandoffsPanel } from "./HandoffsPanel";
+import { RecurringTasksPanel } from "./RecurringTasksPanel";
 import { EmailReplyPanel } from "./EmailReplyPanel";
 import { OcrSettingsPanel } from "./OcrSettingsPanel";
 import { Icon, type IconName } from "./Icons";
@@ -68,6 +70,10 @@ type VerificationProposal = { employee_code: string; start_date: string; end_dat
 type VerificationDetail = { id: string; source?: "email" | "chat"; status: string; reason_code: string; subject: string; from_address: string; received_at: string; body_text: string; proposed?: VerificationProposal | null };
 type VerificationLeaveDraft = { employee_code: string; start_date: string; end_date: string; start_session?: string; end_session?: string; previous_start_date: string; previous_end_date: string; previous_start_session?: string; previous_end_session?: string };
 type DocumentRecord = { id: string; title: string; document_no: string | null; version: string | null; status: string; source_name: string; effective_from: string | null; effective_to: string | null; created_at: string };
+type StructuredSheet = { sheet: string; role: "table" | "reference" | "ignore"; header_row: number | null; columns: string[]; row_count: number; sample_rows?: string[][] };
+type StructuredDatasetRecord = { id: string; title: string; source_name: string; file_kind: string; status: string; sheets: StructuredSheet[]; created_at: string };
+type StructuredPreview = { filename: string; sheets: StructuredSheet[] };
+type ConfiguredDataTool = { id: string; name: string; tool_name: string; description: string; enabled: boolean; aliases: Record<string, string>; dataset: StructuredDatasetRecord | null };
 type DocumentConflictRecord = { id: string; status: string; created_at: string; differences: Record<string, unknown>; document_a: { id: string; title: string; document_no: string | null; version: string | null; status: string; applies_to: string | null }; document_b: { id: string; title: string; document_no: string | null; version: string | null; status: string; applies_to: string | null } };
 type ConflictPoint = { topic: string; claim_a: string; claim_b: string; relation: string; severity: string; evidence_a: string; evidence_b: string; citation_a: string; citation_b: string };
 type DocumentConflictDetail = { id: string; status: string; differences: Record<string, unknown>; document_a: { id: string; title: string; document_no: string | null; version: string | null; effective_from: string | null; content: string; applies_to: string | null }; document_b: { id: string; title: string; document_no: string | null; version: string | null; effective_from: string | null; content: string; applies_to: string | null } };
@@ -138,7 +144,7 @@ export default function App() {
   const setNotice = useCallback((value: string) => { setNoticeState(value); if (value) setErrorState(""); }, []);
   const [tab, setTab] = useState("overview");
   const [permissionQuery, setPermissionQuery] = useState("");
-  const [workCounts, setWorkCounts] = useState<WorkCounts>({ verification: null, handoffs: null });
+  const [workCounts, setWorkCounts] = useState<WorkCounts>({ verification: null, handoffs: null, attendance: null });
   const [busy, setBusy] = useState(false);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -185,6 +191,11 @@ export default function App() {
   const [scopeUserId, setScopeUserId] = useState("");
   const [scopeDepartmentIds, setScopeDepartmentIds] = useState<string[]>([]);
   const [documents, setDocuments] = useState<DocumentRecord[]>([]);
+  const [structuredFile, setStructuredFile] = useState<File | null>(null);
+  const [structuredPreview, setStructuredPreview] = useState<StructuredPreview | null>(null);
+  const [structuredTitle, setStructuredTitle] = useState("");
+  const [structuredSheets, setStructuredSheets] = useState<StructuredSheet[]>([]);
+  const [structuredDatasets, setStructuredDatasets] = useState<StructuredDatasetRecord[]>([]);
   const [documentPreview, setDocumentPreview] = useState<{ title: string; content: string } | null>(null);
   const [documentConflicts, setDocumentConflicts] = useState<DocumentConflictRecord[]>([]);
   const [documentConflictDetail, setDocumentConflictDetail] = useState<DocumentConflictDetail | null>(null);
@@ -236,6 +247,15 @@ export default function App() {
   const [leaveAutoApproval, setLeaveAutoApproval] = useState<LeaveAutoApprovalConfig>({ enabled: false, max_days: 0, source: "default" });
   const [configurableTools, setConfigurableTools] = useState<ConfigurableTool[]>([]);
   const [toolReferences, setToolReferences] = useState<ToolReference[]>([]);
+  const [configuredDataTools, setConfiguredDataTools] = useState<ConfiguredDataTool[]>([]);
+  const [dataToolDraft, setDataToolDraft] = useState({ name: "", description: "" });
+  const [selectedDataToolId, setSelectedDataToolId] = useState("");
+  const [dataToolFile, setDataToolFile] = useState<File | null>(null);
+  const [dataToolPreview, setDataToolPreview] = useState<StructuredPreview | null>(null);
+  const [dataToolSheets, setDataToolSheets] = useState<StructuredSheet[]>([]);
+  const [dataToolTableSheet, setDataToolTableSheet] = useState("");
+  const [dataToolAliasesJson, setDataToolAliasesJson] = useState("{}");
+  const [busyDataTool, setBusyDataTool] = useState(false);
   const [workflows, setWorkflows] = useState<WorkflowDefinition[]>([]);
   const [workflowHistory, setWorkflowHistory] = useState<Record<string, { version: number; definition: WorkflowDefinition }[]>>({});
   const [workflowSteps, setWorkflowSteps] = useState<WorkflowStep[]>([]);
@@ -327,6 +347,11 @@ export default function App() {
     if (!user) return;
     if (user.permissions?.["leave.verify.resolve"]) api<unknown[]>("/verification-items").then((items) => setWorkCounts((current) => ({ ...current, verification: items.length }))).catch(() => undefined);
     if (user.permissions?.["hr.handoff.manage"]) api<unknown[]>("/hr-handoffs?state=active").then((items) => setWorkCounts((current) => ({ ...current, handoffs: items.length }))).catch(() => undefined);
+    if (user.permissions?.["attendance.exception.manage"]) {
+      const now = new Date();
+      const month = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+      api<{ items: unknown[] }>(`/attendance?month=${month}&state=pending`).then((data) => setWorkCounts((current) => ({ ...current, attendance: data.items.length }))).catch(() => undefined);
+    }
   }, [api, user]);
 
   useEffect(() => {
@@ -364,13 +389,14 @@ export default function App() {
 
   useEffect(() => {
     if (!user || tab !== "documents") return;
-    Promise.all([
+    const tasks: Promise<void>[] = [];
+    if (can("docs.conflict.decide")) tasks.push(Promise.all([
       api<DocumentRecord[]>("/documents?status=pending"),
       api<DocumentConflictRecord[]>("/documents/conflicts/list?status=open"),
-    ])
-      .then(([pendingDocuments, conflicts]) => { setDocuments(pendingDocuments); setDocumentConflicts(conflicts); })
-      .catch((cause: unknown) => setError(message(cause)));
-  }, [api, tab, user]);
+    ]).then(([pendingDocuments, conflicts]) => { setDocuments(pendingDocuments); setDocumentConflicts(conflicts); }));
+    if (can("structured_data.manage")) tasks.push(api<StructuredDatasetRecord[]>("/structured-data?status_filter=pending").then(setStructuredDatasets));
+    Promise.all(tasks).catch((cause: unknown) => setError(message(cause)));
+  }, [api, can, tab, user]);
 
   useEffect(() => {
     if (!user || tab !== "verification") return;
@@ -458,13 +484,16 @@ export default function App() {
       api<LeaveCalendar>("/tool-config/leave-calendar"),
       api<ConfigurableTool[]>("/tool-config/tools"),
       api<ToolReference[]>("/tool-config/references"),
+      api<ConfiguredDataTool[]>("/structured-data/tools"),
     ])
-      .then(([leaveConfig, gmail, calendar, tools, references]) => {
+      .then(([leaveConfig, gmail, calendar, tools, references, dataTools]) => {
         setLeaveAutoApproval(leaveConfig);
         setGmailConfig(gmail);
         setLeaveCalendar(calendar);
         setConfigurableTools(tools);
         setToolReferences(references);
+        setConfiguredDataTools(dataTools);
+        setSelectedDataToolId((current) => current || dataTools[0]?.id || "");
         setReferenceToolName((current) => current || tools[0]?.name || "");
       })
       .catch((cause: unknown) => setError(message(cause)));
@@ -561,6 +590,41 @@ export default function App() {
     } catch (cause) {
       setError(message(cause));
     }
+  }
+
+  async function previewStructuredFile() {
+    if (!structuredFile) return;
+    const body = new FormData(); body.append("file", structuredFile);
+    try {
+      const preview = await api<StructuredPreview>("/structured-data/preview", { method: "POST", body });
+      setStructuredPreview(preview);
+      setStructuredTitle(structuredFile.name.replace(/\.[^.]+$/, ""));
+      setStructuredSheets(preview.sheets.map((sheet) => ({ ...sheet, role: sheet.header_row ? "table" : "reference" })));
+      setNotice("Đã đọc cấu trúc file. Kiểm tra vai trò từng sheet trước khi đưa vào hàng chờ duyệt.");
+    } catch (cause) { setError(message(cause)); }
+  }
+
+  async function uploadStructuredFile(event: FormEvent) {
+    event.preventDefault();
+    if (!structuredFile || !structuredPreview) return;
+    const body = new FormData();
+    body.append("file", structuredFile);
+    body.append("title", structuredTitle);
+    body.append("sheet_config_json", JSON.stringify(structuredSheets.map(({ sheet, role, header_row }) => ({ sheet, role, header_row }))));
+    try {
+      await api("/structured-data", { method: "POST", body });
+      setStructuredFile(null); setStructuredPreview(null); setStructuredSheets([]);
+      setStructuredDatasets(await api<StructuredDatasetRecord[]>("/structured-data?status_filter=pending"));
+      setNotice("Đã đưa dữ liệu vào hàng chờ duyệt. Bot chỉ tra cứu sau khi admin kích hoạt.");
+    } catch (cause) { setError(message(cause)); }
+  }
+
+  async function reviewStructuredDataset(datasetId: string, status: "active" | "disputed") {
+    try {
+      await api(`/structured-data/${datasetId}/review`, { method: "PUT", body: JSON.stringify({ status }) });
+      setStructuredDatasets((rows) => rows.filter((row) => row.id !== datasetId));
+      setNotice(status === "active" ? "Đã kích hoạt nguồn dữ liệu có cấu trúc." : "Đã chuyển nguồn dữ liệu sang cần xem.");
+    } catch (cause) { setError(message(cause)); }
   }
 
   async function decideDocumentConflict(
@@ -1408,6 +1472,80 @@ export default function App() {
     } catch (cause) { setError(message(cause)); }
   }
 
+  async function createConfiguredDataTool(event: FormEvent) {
+    event.preventDefault();
+    setBusyDataTool(true);
+    try {
+      const created = await api<ConfiguredDataTool>("/structured-data/tools", {
+        method: "POST", body: JSON.stringify(dataToolDraft),
+      });
+      setDataToolDraft({ name: "", description: "" });
+      const rows = await api<ConfiguredDataTool[]>("/structured-data/tools");
+      setConfiguredDataTools(rows); setSelectedDataToolId(created.id);
+      setNotice(`Đã tạo ${created.tool_name}. Gắn một nguồn dữ liệu riêng để hoàn tất cấu hình.`);
+    } catch (cause) { setError(message(cause)); }
+    finally { setBusyDataTool(false); }
+  }
+
+  async function previewConfiguredToolData() {
+    if (!dataToolFile || !selectedDataToolId) return;
+    setBusyDataTool(true);
+    try {
+      const form = new FormData(); form.append("file", dataToolFile);
+      const preview = await api<StructuredPreview>("/structured-data/preview", { method: "POST", body: form });
+      const sheets = preview.sheets.map((sheet) => ({ ...sheet, role: (sheet.header_row ? "table" : "reference") as StructuredSheet["role"] }));
+      setDataToolPreview(preview); setDataToolSheets(sheets);
+      const table = sheets.find((sheet) => sheet.role === "table");
+      setDataToolTableSheet(table?.sheet ?? "");
+      if (table) await requestConfiguredToolMapping(table.sheet);
+      else setDataToolAliasesJson("{}");
+      setNotice("LLM đã đề xuất alias từ mô tả tool và tên cột. Hãy kiểm tra, sửa hoặc nhập mapping trước khi lưu.");
+    } catch (cause) { setError(message(cause)); }
+    finally { setBusyDataTool(false); }
+  }
+
+  async function requestConfiguredToolMapping(sheet: string) {
+    if (!dataToolFile || !selectedDataToolId) return;
+    const mapForm = new FormData(); mapForm.append("file", dataToolFile); mapForm.append("sheet", sheet);
+    const suggestion = await api<{ suggestions: { alias: string; source_column: string }[] }>(
+      `/structured-data/tools/${selectedDataToolId}/mapping-suggestion`, { method: "POST", body: mapForm },
+    );
+    setDataToolAliasesJson(JSON.stringify(Object.fromEntries(suggestion.suggestions.map((item) => [item.alias, item.source_column])), null, 2));
+  }
+
+  async function attachConfiguredToolData(event: FormEvent) {
+    event.preventDefault();
+    const tool = configuredDataTools.find((item) => item.id === selectedDataToolId);
+    if (!tool || !dataToolFile || !dataToolPreview || !window.confirm(`Gắn file ${dataToolFile.name} riêng cho ${tool.tool_name}?`)) return;
+    let aliases: Record<string, string>;
+    try { aliases = JSON.parse(dataToolAliasesJson) as Record<string, string>; }
+    catch { setError("Mapping cần là JSON dạng { alias: tên_cột_gốc }."); return; }
+    setBusyDataTool(true);
+    try {
+      const form = new FormData(); form.append("file", dataToolFile);
+      form.append("tool_id", selectedDataToolId); form.append("title", dataToolFile.name);
+      form.append("alias_mapping_json", JSON.stringify(aliases));
+      form.append("sheet_config_json", JSON.stringify(dataToolSheets.map((sheet) => ({
+        sheet: sheet.sheet,
+        role: sheet.sheet === dataToolTableSheet ? "table" : sheet.role === "table" ? "reference" : sheet.role,
+        header_row: sheet.header_row,
+      }))));
+      await api<{ id: string; status: string }>("/structured-data", { method: "POST", body: form });
+      await api(`/structured-data/tools/${selectedDataToolId}/enabled`, { method: "PUT", body: JSON.stringify({ enabled: true }) });
+      const rows = await api<ConfiguredDataTool[]>("/structured-data/tools");
+      setConfiguredDataTools(rows); setDataToolFile(null); setDataToolPreview(null); setDataToolSheets([]);
+      setNotice(`Đã kích hoạt ${tool.tool_name}; nguồn chỉ được truy cập qua tool này.`);
+    } catch (cause) { setError(message(cause)); }
+    finally { setBusyDataTool(false); }
+  }
+
+  async function toggleConfiguredDataTool(tool: ConfiguredDataTool) {
+    try {
+      await api(`/structured-data/tools/${tool.id}/enabled`, { method: "PUT", body: JSON.stringify({ enabled: !tool.enabled }) });
+      setConfiguredDataTools(await api<ConfiguredDataTool[]>("/structured-data/tools"));
+    } catch (cause) { setError(message(cause)); }
+  }
+
   async function uploadToolReference(event: FormEvent) {
     event.preventDefault();
     if (!referenceFile || !referenceToolName) return;
@@ -1659,7 +1797,9 @@ export default function App() {
     { label: "CÔNG VIỆC", items: ([
       { tab: "verification", label: "Duyệt nghỉ phép", icon: "inbox" as IconName, show: can("leave.verify.resolve"), badge: workCounts.verification },
       { tab: "handoffs", label: "Yêu cầu chuyển HR", icon: "handoff" as IconName, show: can("hr.handoff.manage"), badge: workCounts.handoffs },
-      { tab: "documents", label: "Duyệt tài liệu", icon: "document" as IconName, show: can("docs.conflict.decide") },
+      { tab: "recurring", label: "Việc định kỳ", icon: "check" as IconName, show: can("tasks.recurring.manage") },
+      { tab: "attendance", label: "Đi muộn, vắng mặt", icon: "calendar" as IconName, show: can("attendance.exception.read"), badge: workCounts.attendance },
+      { tab: "documents", label: "Tài liệu & dữ liệu", icon: "document" as IconName, show: can("docs.conflict.decide") || can("docs.upload") || can("structured_data.manage") },
       { tab: "contracts", label: "Hợp đồng", icon: "contract" as IconName, show: can("hr.contract.read") || can("contract.create") },
     ] as NavItem[]) },
     { label: "NHÂN SỰ", items: ([
@@ -1688,7 +1828,7 @@ export default function App() {
       <div className="sidebar-foot"><span className="avatar">{user.username.slice(0, 1).toUpperCase()}</span><div className="user-meta"><strong>{user.username}</strong><small>{ROLE_LABELS[user.role ?? ""] ?? user.role ?? "Quản trị"}</small></div><button className="icon-button" title="Đăng xuất" aria-label="Đăng xuất" onClick={logout}><Icon name="logout" size={17} /></button></div>
     </aside>
     <main className="main">
-      <header className="topbar"><div><p className="eyebrow">{currentGroup}</p><h1>{tab === "overview" ? "Tổng quan" : tab === "admin" ? "Trung tâm quản trị" : tab === "employees" ? "Hồ sơ nhân viên" : tab === "access" ? "Vai trò & quyền" : tab === "documents" ? "Duyệt tài liệu" : tab === "verification" ? "Xác minh nghỉ phép" : tab === "handoffs" ? "Yêu cầu chuyển HR" : tab === "desktop" ? "Tài liệu máy HR" : tab === "imports" ? "Import hồ sơ" : tab === "operations" ? "Vận hành hệ thống" : tab === "llm_config" ? "AI & nhà cung cấp" : tab === "tool_config" ? "Tự động hóa & tài liệu tool" : tab === "workflow_config" ? "Quy trình nghiệp vụ" : tab === "mcp" ? "Tích hợp MCP" : tab === "contracts" ? "Hợp đồng" : tab === "vehicles" ? "Xe & Vé gửi tháng" : tab === "assets" ? "Quản lý tài sản" : "Phòng ban"}</h1></div><div className="topbar-right"><span className="local-pill"><i /> Chạy cục bộ</span><span className="today">{new Intl.DateTimeFormat("vi-VN", { dateStyle: "medium" }).format(new Date())}</span></div></header>
+      <header className="topbar"><div><p className="eyebrow">{currentGroup}</p><h1>{tab === "overview" ? "Tổng quan" : tab === "admin" ? "Trung tâm quản trị" : tab === "employees" ? "Hồ sơ nhân viên" : tab === "access" ? "Vai trò & quyền" : tab === "documents" ? "Duyệt tài liệu" : tab === "verification" ? "Xác minh nghỉ phép" : tab === "handoffs" ? "Yêu cầu chuyển HR" : tab === "attendance" ? "Đi muộn, về sớm, vắng mặt" : tab === "recurring" ? "Việc định kỳ" : tab === "desktop" ? "Tài liệu máy HR" : tab === "imports" ? "Import hồ sơ" : tab === "operations" ? "Vận hành hệ thống" : tab === "llm_config" ? "AI & nhà cung cấp" : tab === "tool_config" ? "Tự động hóa & tài liệu tool" : tab === "workflow_config" ? "Quy trình nghiệp vụ" : tab === "mcp" ? "Tích hợp MCP" : tab === "contracts" ? "Hợp đồng" : tab === "vehicles" ? "Xe & Vé gửi tháng" : tab === "assets" ? "Quản lý tài sản" : "Phòng ban"}</h1></div><div className="topbar-right"><span className="local-pill"><i /> Chạy cục bộ</span><span className="today">{new Intl.DateTimeFormat("vi-VN", { dateStyle: "medium" }).format(new Date())}</span></div></header>
       {(error || notice) && <div role={error ? "alert" : "status"} className={error ? "flash error" : "flash success"}><span className="flash-icon">{error ? "!" : <Icon name="check" size={14} />}</span><span className="flash-text">{error || notice}</span><button aria-label="Đóng thông báo" onClick={() => { setError(""); setNotice(""); }}>×</button></div>}
       {tab === "overview" && <OverviewPanel api={api} username={user.username} can={can} counts={workCounts} onOpen={setTab} />}
       {tab === "admin" && <>
@@ -1775,6 +1915,25 @@ export default function App() {
         </div>
       </section>}
       {tab === "documents" && <section className="panel">
+        {can("structured_data.manage") && <>
+        <div className="panel-head"><div><h2>Nạp nguồn dữ liệu có cấu trúc</h2><p className="muted">XLSX/CSV được giữ nguyên làm nguồn dữ liệu. Xem trước từng sheet, chọn bảng dữ liệu, tài liệu tham chiếu hoặc bỏ qua; không nhúng ô bảng vào RAG và không tự suy diễn công thức nghiệp vụ.</p></div></div>
+        <form className="form-grid" onSubmit={structuredPreview ? uploadStructuredFile : (event) => { event.preventDefault(); void previewStructuredFile(); }}>
+          <label className="wide-field">File XLSX hoặc CSV<input type="file" accept=".xlsx,.csv" onChange={(event) => { setStructuredFile(event.target.files?.[0] ?? null); setStructuredPreview(null); }} required /></label>
+          {!structuredPreview ? <button className="primary" type="submit" disabled={!structuredFile}>Xem cấu trúc file</button> : <>
+            <label>Tên nguồn<input value={structuredTitle} onChange={(event) => setStructuredTitle(event.target.value)} required /></label>
+            {structuredSheets.map((sheet, index) => <div className="history-panel wide-field" key={sheet.sheet}>
+              <div className="panel-head"><div><h3>{sheet.sheet}</h3><p className="muted">Dòng tiêu đề gợi ý: {sheet.header_row ?? "chưa chắc chắn"} · {sheet.row_count} dòng · cột: {sheet.columns.join(" | ") || "chưa nhận diện"}</p></div>
+                <label>Vai trò<select value={sheet.role} onChange={(event) => setStructuredSheets((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, role: event.target.value as StructuredSheet["role"] } : item))}><option value="table">Bảng dữ liệu</option><option value="reference">Tham chiếu / định nghĩa</option><option value="ignore">Bỏ qua</option></select></label>
+              </div>
+              {sheet.role === "table" && <label>Dòng tiêu đề<input type="number" min={1} max={50} value={sheet.header_row ?? ""} onChange={(event) => setStructuredSheets((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, header_row: event.target.value ? Number(event.target.value) : null } : item))} /></label>}
+            </div>)}
+            <p className="muted wide-field">Sheet tham chiếu được đưa kèm kết quả để giải nghĩa mã/ký hiệu. Chỉ admin/HR có quyền mới truy vấn được nguồn đã kích hoạt; kết quả phép lọc và tổng hợp được tính bằng mã xác định.</p>
+            <div className="button-row"><button className="primary" type="submit">Lưu chờ duyệt</button><button className="secondary" type="button" onClick={() => { setStructuredPreview(null); setStructuredSheets([]); }}>Hủy xem trước</button></div>
+          </>}
+        </form>
+        <h2>Nguồn dữ liệu chờ duyệt</h2><div className="table-wrap"><table><thead><tr><th>TÊN NGUỒN</th><th>FILE</th><th>SHEET</th><th>THAO TÁC</th></tr></thead><tbody>{structuredDatasets.map((dataset) => <tr key={dataset.id}><td>{dataset.title}</td><td>{dataset.source_name}</td><td>{dataset.sheets.map((sheet) => `${sheet.sheet} (${sheet.role})`).join(", ")}</td><td className="actions"><button onClick={() => reviewStructuredDataset(dataset.id, "active")}>Kích hoạt</button><button className="danger-link" onClick={() => reviewStructuredDataset(dataset.id, "disputed")}>Cần xem</button></td></tr>)}{!structuredDatasets.length && <tr><td colSpan={4} className="empty">Không có nguồn chờ duyệt.</td></tr>}</tbody></table></div>
+        </>}
+        {can("docs.conflict.decide") && <>
         <div className="panel-head">
           <div><h2>Tài liệu chờ duyệt</h2><p className="muted">Chỉ tài liệu đã duyệt mới xuất hiện trong tra cứu HR.</p></div>
           <button className="secondary" onClick={() => Promise.all([api<DocumentRecord[]>("/documents?status=pending"), api<DocumentConflictRecord[]>("/documents/conflicts/list?status=open")]).then(([pendingDocuments, conflicts]) => { setDocuments(pendingDocuments); setDocumentConflicts(conflicts); }).catch((cause: unknown) => setError(message(cause)))}>Làm mới</button>
@@ -1792,6 +1951,7 @@ export default function App() {
             <td className="actions"><button onClick={() => api<{ title: string; content: string }>(`/documents/${document.id}`).then(setDocumentPreview).catch((cause: unknown) => setError(message(cause)))}>Xem</button><button onClick={() => reviewDocument(document.id, "active")}>Duyệt</button><button className="danger-link" onClick={() => reviewDocument(document.id, "disputed")}>Cần xem</button></td>
           </tr>)}{!documents.length && <tr><td colSpan={5} className="empty">Không có tài liệu chờ duyệt.</td></tr>}</tbody>
         </table></div>
+        </>}
       </section>}
       {tab === "contracts" && <section className="panel">
         {can("contract.create") ? <>
@@ -1906,6 +2066,25 @@ export default function App() {
           <form className="form-grid" onSubmit={saveGmailConfig}><label>Cách truy cập Gmail<select value={gmailConfig.backend} onChange={(event) => setGmailConfig({ ...gmailConfig, backend: event.target.value as GmailWatcherConfig["backend"] })}><option value="api">Gmail API (Google OAuth)</option><option value="browser">Chrome đã đăng nhập trên máy HR</option></select></label>{gmailConfig.backend === "browser" ? <label>Tài khoản Gmail trong Chrome (tùy chọn)<input type="email" value={gmailConfig.browser_account} onChange={(event) => setGmailConfig({ ...gmailConfig, browser_account: event.target.value })} placeholder="hr@congty.vn" maxLength={254} /></label> : null}<label className="wide-field"><input type="checkbox" style={{ width: "auto" }} checked={gmailConfig.send_enabled} onChange={(event) => setGmailConfig({ ...gmailConfig, send_enabled: event.target.checked })} /> Cho phép HR gửi email trả lời (luôn cần xem trước và xác nhận)</label>{gmailConfig.backend === "browser" ? <p className="notice-box wide-field">Chế độ Chrome: Desktop Agent mở Gmail trong Chrome mà HR đã tự đăng nhập (chạy với --remote-debugging-port). Email mở ra sẽ thành đã đọc; trang Gmail không có kết quả xác thực SPF/DKIM nên không bao giờ tự duyệt nghỉ phép. Trước khi bấm Gửi, agent kiểm tra người nhận đúng là người gửi email gốc. Giao diện Gmail thay đổi có thể làm chế độ này ngừng chạy.</p> : null}<label>Mailbox<input value={gmailConfig.mailbox} onChange={(event) => setGmailConfig({ ...gmailConfig, mailbox: event.target.value })} required /></label><label>Khoảng poll (giây)<input type="number" min={30} max={3600} value={gmailConfig.poll_seconds} onChange={(event) => setGmailConfig({ ...gmailConfig, poll_seconds: Number(event.target.value) })} required /></label><label className="wide-field">Gmail query<input value={gmailConfig.query} onChange={(event) => setGmailConfig({ ...gmailConfig, query: event.target.value })} maxLength={500} required /></label><p className="muted wide-field">Nguồn cấu hình: {gmailConfig.source === "database" ? "Dashboard" : "biến môi trường"}. {gmailConfig.backend === "api" ? " Cần cấp quyền Gmail read-only (và gmail.send nếu cho phép gửi) cùng nhãn phù hợp." : " Mailbox chỉ dùng cho Gmail API; Chrome dùng tài khoản đã đăng nhập."}</p><button className="primary">Lưu Gmail watcher</button></form>
         </section>
         <section className="panel">
+          <div className="panel-head"><div><h2>Data tool do admin tạo</h2><p className="muted">Tạo tool chỉ đọc để hỏi một nguồn XLSX/CSV riêng. LLM đề xuất alias từ mô tả và header; admin xác nhận mapping. Tool không thể truy vấn dataset khác hoặc thực thi code.</p></div></div>
+          <form className="form-grid" onSubmit={createConfiguredDataTool}>
+            <label>Tên nội bộ (snake_case)<input value={dataToolDraft.name} onChange={(event) => setDataToolDraft({ ...dataToolDraft, name: event.target.value })} pattern="[a-z][a-z0-9_]{1,59}" placeholder="attendance_lookup" required /></label>
+            <label className="wide-field">Tool dùng để làm gì?<textarea rows={3} minLength={10} maxLength={1000} value={dataToolDraft.description} onChange={(event) => setDataToolDraft({ ...dataToolDraft, description: event.target.value })} placeholder="Tra cứu các dòng xuất từ hệ thống chấm công theo nhân viên và ngày; không kết luận công chuẩn." required /></label>
+            <button className="primary" disabled={busyDataTool}>{busyDataTool ? "Đang lưu…" : "Tạo data tool"}</button>
+          </form>
+          <div className="table-wrap"><table><thead><tr><th>TOOL</th><th>NGUỒN RIÊNG</th><th>MAPPING ĐÃ DUYỆT</th><th>TRẠNG THÁI</th><th></th></tr></thead><tbody>{configuredDataTools.map((tool) => <tr key={tool.id}><td><code>{tool.tool_name}</code><small>{tool.description}</small></td><td>{tool.dataset?.source_name ?? "Chưa gắn"}</td><td>{Object.entries(tool.aliases).map(([alias, column]) => `${alias} → ${column}`).join(" · ") || "—"}</td><td>{tool.enabled ? "Đang bật" : "Đang tắt"} · {tool.dataset?.status ?? "chưa có dữ liệu"}</td><td className="actions"><button onClick={() => { setSelectedDataToolId(tool.id); setDataToolPreview(null); }}>Chọn</button>{tool.dataset && <button className="secondary" onClick={() => void toggleConfiguredDataTool(tool)}>{tool.enabled ? "Tắt" : "Bật lại"}</button>}</td></tr>)}{!configuredDataTools.length && <tr><td colSpan={5} className="empty">Chưa tạo data tool nào.</td></tr>}</tbody></table></div>
+          {selectedDataToolId && <form className="form-grid" onSubmit={dataToolPreview ? attachConfiguredToolData : (event) => { event.preventDefault(); void previewConfiguredToolData(); }}>
+            <label>Tool cần gắn dữ liệu<select value={selectedDataToolId} onChange={(event) => { setSelectedDataToolId(event.target.value); setDataToolPreview(null); }}>{configuredDataTools.map((tool) => <option key={tool.id} value={tool.id}>{tool.tool_name}</option>)}</select></label>
+            <label>File XLSX/CSV<input type="file" accept=".xlsx,.csv" onChange={(event) => { setDataToolFile(event.target.files?.[0] ?? null); setDataToolPreview(null); }} required /></label>
+            {!dataToolPreview ? <button className="secondary" type="submit" disabled={!dataToolFile || busyDataTool}>Xem trước và đề xuất mapping</button> : <>
+              {dataToolSheets.map((sheet) => <div className="history-panel wide-field" key={sheet.sheet}><div className="panel-head"><div><h3>{sheet.sheet}</h3><p className="muted">Header: {sheet.header_row ?? "chưa nhận diện"} · Cột: {sheet.columns.join(" | ") || "—"}</p><small>{sheet.sample_rows?.slice(0, 3).map((row) => row.join(" | ")).join(" · ")}</small></div><label>Vai trò<select value={sheet.sheet === dataToolTableSheet ? "table" : sheet.role} onChange={(event) => { const role = event.target.value as StructuredSheet["role"]; setDataToolSheets((current) => current.map((item) => item.sheet === sheet.sheet ? { ...item, role } : role === "table" && item.role === "table" ? { ...item, role: "reference" } : item)); if (role === "table") { setDataToolTableSheet(sheet.sheet); void requestConfiguredToolMapping(sheet.sheet).catch((cause: unknown) => setError(message(cause))); } else if (sheet.sheet === dataToolTableSheet) setDataToolTableSheet(""); }}><option value="table">Bảng chính</option><option value="reference">Định nghĩa / tham chiếu</option><option value="ignore">Bỏ qua</option></select></label></div></div>)}
+              <label className="wide-field">Mapping alias → tên cột gốc<textarea rows={8} value={dataToolAliasesJson} onChange={(event) => setDataToolAliasesJson(event.target.value)} spellCheck={false} /></label>
+              <p className="muted wide-field">Đối chiếu từng alias với header thật. Các dòng mẫu chỉ hiển thị trong Dashboard; không gửi giá trị hàng lên LLM khi đề xuất mapping.</p>
+              <button className="primary" type="submit" disabled={!dataToolTableSheet || busyDataTool}>Xác nhận mapping, gắn nguồn và bật tool</button>
+            </>}
+          </form>}
+        </section>
+        <section className="panel">
           <div className="panel-head"><div><h2>Tài liệu tham chiếu theo tool</h2><p className="muted">Tệp được trích văn bản, mã hóa khi lưu và chỉ được tìm trong phạm vi tool người dùng có quyền. Nội dung trích dẫn được xem là dữ liệu không tin cậy.</p></div></div>
           <form className="form-grid" onSubmit={uploadToolReference}>
             <label>Tool<select value={referenceToolName} onChange={(event) => setReferenceToolName(event.target.value)} required>{configurableTools.map((tool) => <option key={tool.name} value={tool.name}>{tool.name} · {tool.permission}</option>)}</select></label>
@@ -1924,6 +2103,8 @@ export default function App() {
         <h2>Duyệt từng tool</h2><p className="muted">Định nghĩa thay đổi sẽ tự thu hồi duyệt. Tool chỉ được đưa vào Agent Runtime khi đã bật server, cấp quyền trong ma trận RBAC và được xác nhận chỉ đọc.</p><div className="table-wrap"><table><thead><tr><th>TOOL</th><th>MÔ TẢ</th><th>QUYỀN</th><th>TRẠNG THÁI</th><th></th></tr></thead><tbody>{mcpTools.map((tool) => <tr key={tool.id}><td><code>{tool.local_name}</code></td><td>{tool.description}</td><td><code>{tool.required_permission}</code></td><td>{tool.approved ? "Đã duyệt" : "Chờ duyệt"} · {tool.enabled ? "Bật" : "Tắt"}</td><td><button onClick={() => approveMcpTool(tool, !tool.enabled)}>{tool.enabled ? "Thu hồi" : "Duyệt chỉ đọc & bật"}</button></td></tr>)}{!mcpTools.length && <tr><td colSpan={5} className="empty">Chưa khám phá tool nào.</td></tr>}</tbody></table></div>
       </section>}
       {tab === "handoffs" && <HandoffsPanel api={api} onError={setError} onNotice={setNotice} />}
+      {tab === "recurring" && <RecurringTasksPanel api={api} onError={setError} onNotice={setNotice} />}
+      {tab === "attendance" && <AttendancePanel api={api} onError={setError} onNotice={(text) => { setNotice(text); refreshWorkCounts(); }} />}
       {tab === "verification" && <section className="panel">
         <div className="panel-head"><div><h2>Đơn nghỉ cần xác minh</h2><p className="muted">Email và đơn gửi qua chat chưa đủ điều kiện tự động sẽ chờ HR đối chiếu. HR xác nhận nội dung và dữ liệu nghỉ trước khi tạo đơn.</p></div></div>
         {verificationItems.some((item) => item.source === "chat") && <div className="batch-bar"><span className="muted">Đơn qua chat đã có ngày cụ thể do chính nhân viên xác nhận. Chọn để duyệt nhiều đơn một lần; mỗi đơn vẫn được kiểm tra số dư và trùng ngày.</span><button disabled={!batchSelection.length || batchBusy} onClick={async () => {

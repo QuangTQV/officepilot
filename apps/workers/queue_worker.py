@@ -18,6 +18,7 @@ from sqlalchemy import func, select
 from apps.agent_runtime.context import format_sender_context, load_sender_context
 from apps.agent_runtime.hr_tools import available_tools, execute_hr_tool, validate_tool_arguments
 from apps.agent_runtime.loop import AgentConfig, SessionStore, run_agent_turn
+from apps.agent_runtime.relative_dates import withhold_leave_drafting
 from apps.agent_runtime.session_store import PersistentSessionStore, conversation_excerpt
 from apps.core.app.config import get_settings
 from apps.core.app.db import SessionLocal
@@ -71,7 +72,14 @@ async def _save_history(key: tuple[str, str, str], messages: list[Any]) -> None:
         logger.exception("Could not persist agent session")
 
 
-CONFIRMING_TOOLS = frozenset({"browser_operate", "submit_leave_request", "request_hr_handoff"})
+CONFIRMING_TOOLS = frozenset(
+    {
+        "browser_operate",
+        "submit_leave_request",
+        "request_hr_handoff",
+        "report_attendance_exception",
+    }
+)
 CONFIRMATION_CODE = re.compile(r"[A-HJ-NP-Z2-9]{8}")
 
 
@@ -208,6 +216,41 @@ def _buttons(platform: str, code: str) -> dict[str, Any]:
     }
 
 
+def _feedback_buttons(platform: str, job_id: Any) -> dict[str, Any]:
+    up, down = f"fb:up:{job_id.hex}", f"fb:down:{job_id.hex}"
+    if platform == "telegram":
+        return {
+            "reply_markup": {
+                "inline_keyboard": [
+                    [
+                        {"text": "👍 Hữu ích", "callback_data": up},
+                        {"text": "👎 Chưa đúng", "callback_data": down},
+                    ]
+                ]
+            }
+        }
+    return {
+        "components": [
+            {
+                "type": 1,
+                "components": [
+                    {"type": 2, "style": 2, "label": "👍 Hữu ích", "custom_id": up},
+                    {"type": 2, "style": 2, "label": "👎 Chưa đúng", "custom_id": down},
+                ],
+            }
+        ]
+    }
+
+
+def _markup(job: Job, confirm_code: str | None, feedback: bool) -> dict[str, Any]:
+    """Confirmation buttons win; otherwise a finished answer can be rated."""
+    if confirm_code:
+        return _buttons(job.platform, confirm_code)
+    if feedback and getattr(job, "id", None) is not None:
+        return _feedback_buttons(job.platform, job.id)
+    return {}
+
+
 def _resolve_notifier_token(platform: str, bot: str) -> str:
     if platform == "discord":
         unified = os.getenv("DISCORD_BOT_TOKEN", "").strip()
@@ -222,7 +265,9 @@ def _resolve_notifier_token(platform: str, bot: str) -> str:
     return os.getenv(token_name, "").strip()
 
 
-async def _notify(job: Job, text: str, confirm_code: str | None = None) -> None:
+async def _notify(
+    job: Job, text: str, confirm_code: str | None = None, *, feedback: bool = False
+) -> None:
     token = _resolve_notifier_token(job.platform, job.bot)
     if not token:
         logger.error("No notifier token configured for platform=%s bot=%s", job.platform, job.bot)
@@ -232,7 +277,7 @@ async def _notify(job: Job, text: str, confirm_code: str | None = None) -> None:
             message = {
                 "chat_id": job.chat_id,
                 "reply_to_message_id": job.message_id,
-                **(_buttons("telegram", confirm_code) if confirm_code else {}),
+                **_markup(job, confirm_code, feedback),
             }
             resp = await client.post(
                 f"https://api.telegram.org/bot{token}/sendMessage",
@@ -254,7 +299,7 @@ async def _notify(job: Job, text: str, confirm_code: str | None = None) -> None:
                         "message_id": str(job.message_id),
                         "fail_if_not_exists": False,
                     },
-                    **(_buttons("discord", confirm_code) if confirm_code else {}),
+                    **_markup(job, confirm_code, feedback),
                 },
             )
         if not resp.is_success:
@@ -337,6 +382,26 @@ async def attachment_context(session, user_id: Any, attachments: list[dict[str, 
     )
 
 
+async def attachment_requires_local(
+    session, user_id: Any, attachments: list[dict[str, Any]]
+) -> bool:
+    """Keep mixed bundles local even when a separate image policy allows cloud vision."""
+    for item in attachments[:5]:
+        file_id = str(item.get("chat_file_id") or "") if isinstance(item, dict) else ""
+        try:
+            row = await session.get(ChatFile, uuid.UUID(file_id))
+        except ValueError:
+            row = None
+        if (
+            row is not None
+            and row.user_id == user_id
+            and row.expires_at > datetime.now(UTC)
+            and row.kind == "zip"
+        ):
+            return True
+    return False
+
+
 async def _process(job_id: Any, llm: LLMGateway) -> None:
     async with SessionLocal() as session:
         job = await session.get(Job, job_id)
@@ -354,6 +419,7 @@ async def _process(job_id: Any, llm: LLMGateway) -> None:
     failed = False
     cancelled = False
     confirmation_codes: list[str] = []
+    force_local_attachments = False
     lease = asyncio.create_task(_renew_lease(job_uuid, claimed_at))
     try:
         async with asyncio.timeout(MAX_JOB_SECONDS):
@@ -362,11 +428,17 @@ async def _process(job_id: Any, llm: LLMGateway) -> None:
                 if user is None:
                     raise RuntimeError("Job owner no longer exists")
                 authorized_tools = await available_tools(init_session, user)
-                sender_context = format_sender_context(
-                    await load_sender_context(init_session, user)
+                sender = await load_sender_context(init_session, user)
+                withheld = withhold_leave_drafting(
+                    {tool.name for tool in authorized_tools}, user_message, sender.today
                 )
+                authorized_tools = [t for t in authorized_tools if t.name not in withheld]
+                sender_context = format_sender_context(sender, message=user_message)
                 vision_policy = await get_vision_policy(init_session)
                 if job_attachments:
+                    force_local_attachments = await attachment_requires_local(
+                        init_session, user_id, job_attachments
+                    )
                     request_text = request_text[:8000] + await attachment_context(
                         init_session, user_id, job_attachments
                     )
@@ -419,6 +491,7 @@ async def _process(job_id: Any, llm: LLMGateway) -> None:
                 turn_timeout_s=get_settings().llm_timeout_s,
                 image_profile=await _image_profile(llm),
                 images_allow_cloud=vision_policy["images_allow_cloud"],
+                force_local=force_local_attachments,
             )
 
             async def _run(extra_prompt: str = "", past: list[Any] | None = None):
@@ -493,7 +566,7 @@ async def _process(job_id: Any, llm: LLMGateway) -> None:
         None if failed or cancelled else button_code_for(response_text, confirmation_codes)
     )
     try:
-        await _notify(delivery_job, response_text, confirm_code)
+        await _notify(delivery_job, response_text, confirm_code, feedback=not (failed or cancelled))
     except Exception:
         logger.exception("Could not deliver result for job %s", job_uuid)
 

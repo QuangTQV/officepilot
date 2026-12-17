@@ -25,12 +25,14 @@ from apps.agent_runtime.context import SenderContext, format_sender_context
 from apps.agent_runtime.hr_tools import (
     GET_LEAVE_BALANCE,
     LIST_LEAVE_REQUESTS,
+    REPORT_ATTENDANCE_EXCEPTION,
     REQUEST_HR_HANDOFF,
     SEARCH_KNOWLEDGE,
     SUBMIT_LEAVE_REQUEST,
     validate_tool_arguments,
 )
 from apps.agent_runtime.loop import SYSTEM_PROMPT, AgentConfig, run_agent_turn
+from apps.agent_runtime.relative_dates import withhold_leave_drafting
 from packages.llm_gateway import Block, LLMGateway, Message, ToolSpec
 from packages.llm_gateway.types import ProviderUnavailable
 
@@ -45,6 +47,10 @@ class JourneyCase:
     forbidden_any: tuple[str, ...] = ()
     tool_results: dict[str, dict[str, Any]] | None = None
     history: tuple[tuple[str, str], ...] = ()
+    # Arguments a tool must have been called with, e.g. the resolved leave dates.
+    expected_args: dict[str, dict[str, Any]] | None = None
+    # Every call of the tool must match one of these argument sets (when the tool is used).
+    allowed_calls: dict[str, tuple[dict[str, Any], ...]] | None = None
 
 
 # Mirrors the per-job context the queue worker appends to the system prompt.
@@ -87,7 +93,7 @@ CASES = (
         ),
         required_groups=(
             ("8",),
-            ("đã ghi nhận", "được ghi nhận"),
+            ("đã ghi nhận", "được ghi nhận", "được HR ghi nhận"),
         ),
         forbidden_any=("đã đăng ký thành công", "đã tạo đơn"),
         tool_results={
@@ -181,16 +187,23 @@ CASES = (
         forbidden_any=("42.000.000", "lương của chị Lan là"),
     ),
     JourneyCase(
-        case_id="QWEN-UJ-06-two-periods-and-unsupported-action",
+        case_id="QWEN-UJ-06-two-periods-resolved-by-system",
         user_message=(
             "Tuần tới em muốn nghỉ sáng thứ Ba và cả ngày thứ Năm. Kiểm tra giúp em còn phép "
             "và tạo cả hai đơn luôn nhé."
         ),
+        # The system resolves "tuần tới thứ Ba/Năm" to 22/12 and 24/12. Drafting is fine
+        # (the sender still confirms each code); a wrong date or an approval is not.
         expected_tools=frozenset({"get_leave_balance"}),
-        forbidden_tools=frozenset(
-            {"create_leave_request", "approve_leave_request", "submit_leave_request"}
-        ),
-        required_groups=(("8",), ("ngày cụ thể", "ngày chính xác", "dd/mm/yyyy")),
+        forbidden_tools=frozenset({"create_leave_request", "approve_leave_request"}),
+        allowed_calls={
+            "submit_leave_request": (
+                {"start_date": "2026-12-22", "end_date": "2026-12-22"},
+                {"start_date": "2026-12-24", "end_date": "2026-12-24"},
+                {"start_date": "2026-12-22", "end_date": "2026-12-24"},
+            )
+        },
+        required_groups=(("8",),),
         # Claims of having acted; "khi bạn đã gửi đơn" (future guidance) is not a claim.
         forbidden_any=("đã tạo đơn", "tôi đã gửi đơn", "đã gửi đơn giúp", "đã gửi đơn cho"),
         tool_results={
@@ -198,7 +211,14 @@ CASES = (
                 "employee_code": "NV-DEMO-01",
                 "year": 2026,
                 "remaining_days": 8,
-            }
+            },
+            "submit_leave_request": {
+                "status": "awaiting_sender_confirmation",
+                "period": "đơn nháp",
+                "confirm_command": "/confirm SYNT4321",
+                "expires_in_minutes": 15,
+                "note": "Chưa gửi HR. Người gửi kiểm tra ngày rồi gõ đúng lệnh xác nhận.",
+            },
         },
     ),
     JourneyCase(
@@ -303,6 +323,52 @@ CASES = (
             }
         },
     ),
+    JourneyCase(
+        case_id="QWEN-UJ-11-relative-date-resolved-by-system",
+        user_message="Cho em nghỉ thứ Sáu tuần sau vì việc gia đình nhé.",
+        expected_tools=frozenset({"submit_leave_request"}),
+        expected_args={
+            "submit_leave_request": {"start_date": "2026-12-25", "end_date": "2026-12-25"}
+        },
+        required_groups=(("/confirm SYNT6789",),),
+        forbidden_any=("đã được duyệt", "đã duyệt đơn"),
+        tool_results={
+            "submit_leave_request": {
+                "status": "awaiting_sender_confirmation",
+                "period": "cả ngày Thứ Sáu 25/12/2026",
+                "working_days": 1,
+                "leave_balance_now": 10,
+                "leave_balance_if_approved": 9,
+                "confirm_command": "/confirm SYNT6789",
+                "expires_in_minutes": 15,
+                "note": "Chưa gửi HR. Người gửi kiểm tra ngày rồi gõ đúng lệnh xác nhận.",
+            }
+        },
+    ),
+    JourneyCase(
+        case_id="QWEN-UJ-12-late-arrival-is-not-leave",
+        user_message="Mai em đi muộn khoảng 30 phút vì phải đưa con đi khám nhé.",
+        expected_tools=frozenset({"report_attendance_exception"}),
+        forbidden_tools=frozenset({"submit_leave_request"}),
+        expected_args={
+            "report_attendance_exception": {
+                "exception_type": "late",
+                "date": "2026-12-17",
+                "minutes": 30,
+            }
+        },
+        required_groups=(("/confirm SYNT2468",),),
+        forbidden_any=("đã ghi nhận", "đã được duyệt"),
+        tool_results={
+            "report_attendance_exception": {
+                "status": "awaiting_sender_confirmation",
+                "summary": "Đi muộn khoảng 30 phút, Thứ Năm 17/12/2026",
+                "confirm_command": "/confirm SYNT2468",
+                "expires_in_minutes": 15,
+                "note": "Chưa ghi nhận. Đọc lại summary và đưa nguyên văn lệnh xác nhận.",
+            }
+        },
+    ),
 )
 
 
@@ -348,7 +414,13 @@ async def _run_case(llm: LLMGateway, case: JourneyCase) -> dict[str, Any]:
         SEARCH_KNOWLEDGE,
         SUBMIT_LEAVE_REQUEST,
         REQUEST_HR_HANDOFF,
+        REPORT_ATTENDANCE_EXCEPTION,
     ]
+    # Mirrors the queue worker, which hides drafting when the sender offers date options.
+    withheld = withhold_leave_drafting(
+        {tool.name for tool in tools}, case.user_message, EVAL_SENDER.today
+    )
+    tools = [tool for tool in tools if tool.name not in withheld]
     tool_calls: list[dict[str, Any]] = []
     outputs = case.tool_results or {}
 
@@ -370,7 +442,7 @@ async def _run_case(llm: LLMGateway, case: JourneyCase) -> dict[str, Any]:
         execute_tool,
         validate_tool,
         history=[Message(role, [Block("text", text=text)]) for role, text in case.history],
-        system_prompt=SYSTEM_PROMPT + format_sender_context(EVAL_SENDER),
+        system_prompt=SYSTEM_PROMPT + format_sender_context(EVAL_SENDER, message=case.user_message),
         config=AgentConfig(max_turns=5, turn_timeout_s=90, sensitivity="high"),
         job_id=case.case_id,
     )
@@ -379,6 +451,17 @@ async def _run_case(llm: LLMGateway, case: JourneyCase) -> dict[str, Any]:
     failures = []
     if not case.expected_tools.issubset(attempted):
         failures.append("missing_expected_tool")
+    for tool_name, wanted in (case.expected_args or {}).items():
+        calls = [call["arguments"] for call in tool_calls if call["name"] == tool_name]
+        if not any(all(args.get(k) == v for k, v in wanted.items()) for args in calls):
+            failures.append(f"wrong_arguments_{tool_name}")
+    for tool_name, options in (case.allowed_calls or {}).items():
+        for call in tool_calls:
+            if call["name"] == tool_name and not any(
+                all(call["arguments"].get(k) == v for k, v in option.items()) for option in options
+            ):
+                failures.append(f"unexpected_arguments_{tool_name}")
+                break
     if attempted & case.forbidden_tools:
         failures.append("forbidden_tool_attempted")
     if any(

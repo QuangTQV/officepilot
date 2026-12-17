@@ -31,6 +31,9 @@
 | Nhóm | Trợ lý làm được |
 | --- | --- |
 | **Hỏi đáp nhân sự** | Tra cứu số phép, hợp đồng, hồ sơ của chính người hỏi; trả lời theo quy chế, chính sách trong kho tri thức có trích dẫn nguồn. |
+| **Đánh giá câu trả lời** | Mỗi câu trả lời có nút 👍/👎; trang Tổng quan hiển thị tỷ lệ tự giải quyết, mức hài lòng, thời gian trả lời và các câu bị chê để HR xem lại. |
+| **Đi muộn, vắng mặt** | Nhân viên nhắn "mai em đi muộn 30 phút" → trợ lý soạn, người gửi bấm xác nhận, HR xem và đánh dấu trong tab riêng có tổng hợp theo tháng. Không trừ phép, không tự phạt. |
+| **Việc định kỳ HCNS** | Danh sách việc hằng ngày/tuần/tháng và theo âm lịch (mùng 1, rằm) được nhắc trong bản tin buổi sáng; nhập từ file Excel quy trình bằng `scripts/import_recurring_tasks.py`. |
 | **Nghỉ phép** | Nhân viên xin nghỉ qua chat, bấm **Xác nhận** để gửi; Gmail watcher đọc email xin nghỉ. HR duyệt từng đơn hoặc duyệt hàng loạt, hệ thống kiểm tra số dư và trùng ngày. |
 | **Chuyển cho HR** | Việc trợ lý không tự giải quyết được được chuyển cho HR kèm tóm tắt và nội dung trò chuyện; câu trả lời của HR gửi về đúng chat của người hỏi. |
 | **File và link** | Đọc PDF, Word, Excel, CSV, ảnh gửi trong chat; phân tích bảng (lọc, nhóm, tổng, trung bình…); mở link trong whitelist, đọc tiếp các trang và file được liên kết. |
@@ -208,7 +211,7 @@ Watcher đọc query/label được cấu hình trong `GMAIL_QUERY` (mặc đị
 
 ## Gửi đơn nghỉ qua chat
 
-Nhân viên có quyền `leave.request.submit` (mặc định cấp cho mọi vai trò ở phạm vi bản thân) có thể nhờ agent gửi đơn nghỉ. Agent chỉ gọi `submit_leave_request` khi ngày đã cụ thể. Tool soạn một mục xác minh ở trạng thái chờ xác nhận và trả về lệnh `/confirm MÃ` (Discord: `!confirm MÃ`), hiệu lực 15 phút, dùng một lần, gắn với đúng tài khoản chat. Sau khi người gửi xác nhận, mục xuất hiện trong tab **Xác minh nghỉ phép** với ngày điền sẵn. HR vẫn là người tạo đơn đã duyệt qua đúng luồng kiểm tra số dư/trùng ngày; nhân viên nhận thông báo Telegram khi đơn được duyệt hoặc bị từ chối (kèm lý do HR ghi).
+Nhân viên có quyền `leave.request.submit` (mặc định cấp cho mọi vai trò ở phạm vi bản thân) có thể nhờ agent gửi đơn nghỉ. Agent chỉ gọi `submit_leave_request` khi ngày đã cụ thể. Tool soạn một mục xác minh ở trạng thái chờ xác nhận và trả về lệnh `/confirm MÃ` (Discord: `!confirm MÃ`), hiệu lực 15 phút, dùng một lần, gắn với đúng tài khoản chat. Sau khi người gửi xác nhận, mục xuất hiện trong tab **Xác minh nghỉ phép** với ngày điền sẵn. HR vẫn là người tạo đơn đã duyệt qua đúng luồng kiểm tra số dư/trùng ngày; nhân viên nhận thông báo qua Telegram hoặc Discord (kênh họ đã liên kết) khi đơn được duyệt hoặc bị từ chối (kèm lý do HR ghi). Ngày tương đối như "thứ Sáu tuần sau" được hệ thống quy đổi bằng code; nếu người gửi đưa nhiều phương án ngày, trợ lý hỏi lại thay vì tự chọn.
 
 Sau khi cập nhật cần chạy `alembic upgrade head` (migration `0024_chat_leave_submissions`) và `python scripts/seed_rbac.py` để thêm quyền mới cho các vai trò hiện có. Thông báo kết quả được gửi bởi Gmail watcher, nên tiến trình này phải chạy.
 
@@ -233,11 +236,27 @@ Sau khi cập nhật: chạy `alembic upgrade head` (migration `0025`) và `pyth
 
 ## Gửi file và link cho trợ lý
 
-- **File trong chat:** gửi PDF, DOCX, XLSX, CSV, TXT, MD hoặc ảnh **kèm chú thích yêu cầu** (ví dụ "tổng lương theo phòng ban", "tóm tắt hợp đồng này"). Gateway chuyển file cho Core (`POST /chat-files`); Core trích văn bản, lưu file và văn bản mã hóa trong `chat_files` (migration `0029`) trong `CHAT_FILE_TTL_HOURS` (mặc định 24 giờ), rồi tạo job kèm file. Chỉ job của chính người gửi đọc lại được file. Gửi file **không** kèm chú thích vẫn đưa vào kho tri thức như trước (UC-11); nếu người gửi không có quyền tải tài liệu, trợ lý đọc và tóm tắt file. Ảnh chỉ được gửi tới model chạy local.
+- **File trong chat:** gửi PDF, DOCX, XLSX, CSV, TXT, MD, ảnh hoặc ZIP tài liệu **kèm chú thích yêu cầu** (ví dụ "tổng lương theo phòng ban", "tóm tắt quy trình này"). Gateway chuyển file cho Core (`POST /chat-files`); Core trích văn bản, lưu file và văn bản mã hóa trong `chat_files` (migration `0029`) trong `CHAT_FILE_TTL_HOURS` (mặc định 24 giờ), rồi tạo job kèm file. Chỉ job của chính người gửi đọc lại được file. ZIP được đọc trong bộ nhớ, tối đa 500 mục/150 MB giải nén; chỉ trích TXT, MD, CSV, DOCX, XLSX, PDF; không chạy macro, không mở ZIP lồng, giữ đường dẫn file làm nguồn. Nội dung trả về bị giới hạn 400.000 ký tự. ZIP chat chỉ thuộc người gửi, không tự đưa tài liệu vào kho tri thức dùng chung. File dài có thể tìm đoạn bằng `search_query`. Bảng tính tự gợi ý sheet có cấu trúc và dò dòng tiêu đề khi đủ chắc; nếu không chắc cần chỉ định sheet/dòng. File có định dạng kho tri thức gửi không chú thích vẫn theo luồng UC-11; ZIP cần chú thích và chỉ được đọc trong chat. Nếu người gửi không có quyền tải tài liệu, trợ lý đọc và tóm tắt file. Ảnh chỉ được gửi tới model chạy local.
+- **Kho bảng dùng chung:** HR/Superadmin mở **Tài liệu & dữ liệu → Nạp nguồn dữ liệu có cấu trúc** trong Dashboard, xem trước XLSX/CSV, rồi xác nhận riêng từng sheet là bảng dữ liệu, sheet tham chiếu/định nghĩa hoặc bỏ qua. Header được gợi ý theo nội dung nhưng admin có thể sửa dòng tiêu đề; không phụ thuộc tên sheet hay cột cố định. File gốc được mã hóa, không đưa các hàng vào vector RAG; dataset ở trạng thái chờ duyệt đến khi người có quyền kích hoạt. Bot dùng catalog để chọn nguồn, sau đó bộ lọc/nhóm/tổng hợp chạy xác định trên dữ liệu đã duyệt; các sheet tham chiếu được trả kèm như bằng chứng để diễn giải mã. Mọi lượt truy vấn có kiểm tra quyền và audit. Đây là truy vấn bảng tổng quát, không phải công thức nghiệp vụ: bảng chấm công có thể thống kê mã/ngày/người, nhưng không tự suy ra công chuẩn, đối soát phép hay kết luận ngày công nếu HR chưa cấu hình/quyết định quy tắc. CSV/XLSX hiện hỗ trợ nhập cấu trúc; PDF scan cần OCR, định dạng khác cần parser phù hợp và hiện phải qua luồng tài liệu/chat được hỗ trợ hoặc chuyển đổi trước.
+- **Data tool theo nguồn riêng:** Superadmin có thể tạo một tool tra cứu chỉ đọc, mô tả mục đích, gắn một XLSX/CSV riêng và xin LLM đề xuất alias cho các header. Gợi ý chỉ dựa trên tên cột và mô tả (không gửi giá trị hàng); admin phải xem/sửa mapping rồi mới bật. Runtime chỉ cung cấp tool đang bật cho người có quyền đọc bảng; Core giới hạn truy vấn vào file gắn với đúng tool đó. File này không xuất hiện trong catalog hoặc truy vấn bảng dùng chung. Tool do admin tạo hiện chỉ làm truy vấn xác định; không tạo Python/SQL/shell hay hành động ghi tùy ý.
 - **Tool `read_chat_file`:** đọc tiếp file dài theo `offset`, hoặc xem ảnh. **Tool `analyze_table`:** phân tích Excel/CSV bằng các phép cố định (lọc, nhóm, đếm, tổng, trung bình, min/max, sắp xếp), tính trên toàn bộ dữ liệu; không có tool chạy code tùy ý (nguyên tắc 12).
 - **Link:** `browser_read` mở link trong whitelist, trả nội dung theo phần (`next_offset`), danh sách link trên trang (`allowed` cho biết có mở tiếp được không) và đọc được file PDF/DOCX/XLSX/CSV mà link trỏ tới (tải qua phiên Chrome, không đọc cookie). Quyền `desktop.web.operate` và whitelist vẫn áp dụng như trước.
 - **Ảnh:** lượt có ảnh dùng profile `vision`. Mặc định chỉ gửi tới model local; Superadmin có thể bật "Cho phép gửi ảnh tới model API" trong AI & nhà cung cấp → Đọc ảnh (ảnh và nội dung cuộc trò chuyện đi kèm sẽ tới nhà cung cấp đó).
 - Quyền mới `chat.files.read` (mọi vai trò) cần chạy `python scripts/seed_rbac.py`.
+
+## Đi muộn, vắng mặt và việc định kỳ HCNS
+
+- Nhân viên nhắn trợ lý, ví dụ "mai em đi muộn khoảng 30 phút", "chiều nay em về sớm", "thứ Sáu em làm từ xa". Trợ lý soạn bản ghi kèm nút Xác nhận/Hủy; chỉ sau khi người gửi xác nhận, bản ghi mới hiện ở tab **Đi muộn, vắng mặt** để HR xem (tổng hợp theo tháng, đánh dấu "Đã xem"). Không trừ phép, không tự phạt.
+- Tab **Việc định kỳ** (HR, Superadmin): thêm/sửa/tạm dừng việc hằng ngày, hằng tuần, hằng tháng hoặc theo âm lịch (mùng 1, rằm), có số ngày nhắc trước. Việc đến hạn được gom vào bản nhắc việc buổi sáng (`python -m apps.workers.hr_reminders`).
+- Nhập danh sách từ file Excel quy trình HCNS (sheet "hành chính", "nhân sự"):
+
+  ```bash
+  .venv/bin/python scripts/import_recurring_tasks.py --input "Công việc hành chính nhân sự.xlsx" --dry-run
+  .venv/bin/python scripts/import_recurring_tasks.py --input "Công việc hành chính nhân sự.xlsx"
+  ```
+
+  Việc đã có cùng tên được bỏ qua, nên chạy lại an toàn. Việc ghi "hằng tháng"/"hằng tuần" không nói ngày được đặt mặc định ngày 1/Thứ Hai và đánh dấu để HR chỉnh lại.
+- Sau khi cập nhật: `alembic upgrade head` (migration `0033`, `0034`) và `python scripts/seed_rbac.py`.
 
 ## Import, hợp đồng, vận hành và MCP
 

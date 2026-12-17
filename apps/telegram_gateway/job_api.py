@@ -1,4 +1,5 @@
 import os
+import uuid
 from typing import Any
 
 import httpx
@@ -190,6 +191,28 @@ def format_handoff_confirmation(response: httpx.Response) -> str:
     return "Chưa chuyển được yêu cầu cho HR. Vui lòng thử lại sau."
 
 
+async def confirm_attendance(
+    platform: str, platform_user_id: int, code: str
+) -> httpx.Response | None:
+    return await post_job_api(
+        "/attendance/confirm",
+        {"platform": platform, f"{platform}_user_id": platform_user_id, "code": code.upper()},
+    )
+
+
+def format_attendance_confirmation(response: httpx.Response) -> str:
+    if response.is_success:
+        summary = str(response.json().get("summary") or "")[:200]
+        return f"Đã ghi nhận: {summary}. HR sẽ xem trong bảng theo dõi chấm công."
+    try:
+        detail = response.json().get("detail")
+    except ValueError:
+        detail = None
+    if response.status_code == 409 and isinstance(detail, str):
+        return detail
+    return "Chưa ghi nhận được. Vui lòng thử lại sau."
+
+
 def format_browser_confirmation(response: httpx.Response | None) -> str:
     if response is None:
         return "Chưa kết nối được hệ thống. Vui lòng thử lại sau."
@@ -247,10 +270,43 @@ def parse_button_data(data: str | None) -> tuple[str, str] | None:
     return (match.group(1), match.group(2)) if match else None
 
 
+def parse_feedback_data(data: str | None) -> tuple[str, str] | None:
+    """("up"|"down", job id hex) from a 👍/👎 button; anything else is ignored."""
+    import re
+
+    match = re.fullmatch(r"fb:(up|down):([0-9a-f]{32})", data or "")
+    return (match.group(1), match.group(2)) if match else None
+
+
+async def send_feedback(platform: str, platform_user_id: int, bot: str, data: str) -> str:
+    parsed = parse_feedback_data(data)
+    if parsed is None:
+        return "Không ghi nhận được phản hồi."
+    rating, job_hex = parsed
+    response = await post_job_api(
+        "/jobs/feedback",
+        {
+            "platform": platform,
+            f"{platform}_user_id": platform_user_id,
+            "bot": bot,
+            "job_id": str(uuid.UUID(hex=job_hex)),
+            "rating": rating,
+        },
+    )
+    if response is None or not response.is_success:
+        return "Chưa ghi nhận được phản hồi, bạn thử lại sau nhé."
+    if rating == "up":
+        return "Cảm ơn bạn! Phản hồi đã được ghi nhận."
+    return (
+        "Cảm ơn bạn đã báo. HR sẽ xem lại câu trả lời này. Nếu cần gấp, hãy nhắn "
+        '"chuyển HR" kèm nội dung để được hỗ trợ trực tiếp.'
+    )
+
+
 async def confirm_by_code(
     platform: str, platform_user_id: int, code: str | None, *, max_chars: int = 3500
 ) -> str:
-    """Run the same confirmation chain as /confirm: MCP, leave, handoff, then browser."""
+    """Run the confirmation chain: MCP, leave, attendance, handoff, then browser."""
     if code is None:
         return format_browser_confirmation(
             await confirm_latest_browser_action(platform, platform_user_id)
@@ -267,6 +323,9 @@ async def confirm_by_code(
     leave_response = await confirm_leave_submission(platform, platform_user_id, code)
     if leave_response is not None and leave_response.status_code != 404:
         return format_leave_confirmation(leave_response)
+    attendance_response = await confirm_attendance(platform, platform_user_id, code)
+    if attendance_response is not None and attendance_response.status_code != 404:
+        return format_attendance_confirmation(attendance_response)
     handoff_response = await confirm_hr_handoff(platform, platform_user_id, code)
     if handoff_response is not None and handoff_response.status_code != 404:
         return format_handoff_confirmation(handoff_response)
