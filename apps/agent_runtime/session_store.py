@@ -29,9 +29,9 @@ from packages.llm_gateway import Block, Message
 logger = logging.getLogger(__name__)
 
 IMAGE_PLACEHOLDER = "[Hình ảnh đã gửi trong hội thoại trước, không còn lưu.]"
-DEFAULT_TTL_MINUTES = 30
-MAX_MESSAGES = 20
-MAX_CHARS = 16_000
+DEFAULT_TTL_MINUTES = 8 * 60
+MAX_MESSAGES = 40
+MAX_CHARS = 20_000
 SessionKey = tuple[str, str, Any]
 
 
