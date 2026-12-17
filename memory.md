@@ -150,3 +150,8 @@ Cập nhật: 2026-12-15. Memory là tóm tắt trạng thái, không thay thế
 - `apps/workers/live_reply.py`: worker gửi tin "⏳ Em đang xử lý…" khi nhận job, sửa theo bước tool (`tool_status`) và chữ đang stream (giới hạn 1,2s Telegram / 1,5s Discord), mã `/confirm` chưa kiểm tra bị che khi xem trước; `_notify(..., live=)` thay tin đó bằng câu trả lời cuối kèm nút, sửa lỗi thì gửi tin mới.
 - Gateway bỏ tin "Đã nhận yêu cầu" khi job chạy ngay (`needs_ack`), vẫn gửi khi phải xếp hàng. Tắt toàn bộ bằng `LIVE_REPLY_ENABLED=false`.
 - Đã thử với Qwen qua OpenRouter (chặn lệnh Telegram, không gửi tin thật): tin đầu sau 0,1s, bước tool hiện sau ~3s.
+
+## 2026-12-17 – Sao lưu tự động và tự khởi động lại
+- `apps/workers/backup_worker.py`: luôn giữ bản `.opb` mã hóa trong `BACKUP_DIR` (chmod 600, giữ theo cài đặt Dashboard hoặc `BACKUP_RETENTION`), Drive chỉ khi có `BACKUP_DRIVE_FOLDER_ID`; lịch `BACKUP_CRON` hỗ trợ hằng ngày (`0 2 * * *`, Dashboard weekday -1); mỗi `BACKUP_DRILL_DAYS` tự khôi phục vào DB tạm (`run_restore_drill`), lưu kết quả `system_settings.backup_restore_drill`, lỗi thì tạo Incident + báo.
+- Logic khôi phục chuyển sang `apps/workers/backup_restore.py` (scripts/restore.py dùng lại). API `GET /backups/restore-drill`; tab Vận hành hiện kết quả.
+- `deploy/macos/officepilot.sh` (install/restart/status/logs/uninstall) cài LaunchAgent cho core, worker, gateway, reminders, backup, dashboard (vite preview 5174); `.env.local` cho cấu hình riêng máy. Windows thêm dịch vụ Reminders, Backup.

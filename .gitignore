@@ -17,3 +17,5 @@ hr_agent_sandbox/
 
 # Bộ model OCR tải về (file nhị phân lớn)
 config/ocr_models/
+.env.local
+backups/

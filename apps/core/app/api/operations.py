@@ -282,25 +282,26 @@ async def get_system_settings(
         values["max_concurrent_jobs"] = {**values["max_concurrent_jobs"], "source": "database"}
     if "backup_schedule" not in values:
         try:
-            parts = os.getenv("BACKUP_CRON", "0 2 * * 0").split()
-            cron_minute, cron_hour, cron_day = int(parts[0]), int(parts[1]), int(parts[4])
+            parts = os.getenv("BACKUP_CRON", "0 2 * * *").split()
+            cron_minute, cron_hour = int(parts[0]), int(parts[1])
             values["backup_schedule"] = {
-                "weekday": (cron_day - 1) % 7,
+                # -1 means every day.
+                "weekday": -1 if parts[4] == "*" else (int(parts[4]) - 1) % 7,
                 "hour": cron_hour,
                 "minute": cron_minute,
                 "source": "environment",
             }
         except (ValueError, IndexError):
-            values["backup_schedule"] = {"weekday": 6, "hour": 2, "minute": 0, "source": "default"}
+            values["backup_schedule"] = {"weekday": -1, "hour": 2, "minute": 0, "source": "default"}
     else:
         values["backup_schedule"] = (
             {**values["backup_schedule"], "source": "database"}
             if isinstance(values["backup_schedule"], dict)
-            else {"weekday": 6, "hour": 2, "minute": 0, "source": "default"}
+            else {"weekday": -1, "hour": 2, "minute": 0, "source": "default"}
         )
     if "backup_retention" not in values:
         values["backup_retention"] = {
-            "value": 8,
+            "value": int(os.getenv("BACKUP_RETENTION", "14") or 14),
             "source": "environment" if os.getenv("BACKUP_RETENTION") else "default",
         }
     else:
@@ -343,7 +344,7 @@ async def update_system_setting(
         )
         if any(
             not isinstance(v, int) or isinstance(v, bool) for v in (weekday, hour, minute)
-        ) or not (0 <= weekday <= 6 and 0 <= hour <= 23 and 0 <= minute <= 59):
+        ) or not (-1 <= weekday <= 6 and 0 <= hour <= 23 and 0 <= minute <= 59):
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Lịch sao lưu không hợp lệ")
         effective_value = {"weekday": weekday, "hour": hour, "minute": minute}
     if key == "desktop_agent_root":
@@ -381,6 +382,20 @@ async def update_system_setting(
             effective_value["path"]
         )
     return response
+
+
+@router.get("/backups/restore-drill")
+async def restore_drill_status(
+    session: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Result of the latest automatic restore test of a backup."""
+    await require_permission(session, user, "system.backup.manage")
+    setting = await session.get(SystemSetting, "backup_restore_drill")
+    await session.commit()
+    value = setting.value if setting and isinstance(setting.value, dict) else {}
+    keys = ("last_at", "ok", "ok_at", "error_code", "backup_file", "employees", "audit_rows")
+    return {key: value.get(key) for key in keys}
 
 
 @router.get("/backups")

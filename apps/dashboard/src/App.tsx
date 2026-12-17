@@ -101,6 +101,7 @@ function encodeBase64(buffer: ArrayBuffer): string {
 type ComponentState = { component: string; status: string; last_seen_at: string | null; details: Record<string, unknown> };
 type IncidentRecord = { id: string; component: string; severity: string; title: string; details: string | null; status: string; occurrence_count: number; last_seen_at: string };
 type BackupRecord = { id: string; status: string; size_bytes: number | null; error_code: string | null; started_at: string; finished_at: string | null };
+type RestoreDrill = { last_at: string | null; ok: boolean | null; ok_at: string | null; error_code: string | null; backup_file: string | null; employees: number | null; audit_rows: number | null };
 type MCPServerRecord = { id: string; name: string; transport: string; data_policy: string; enabled: boolean; status: string };
 type MCPToolRecord = { id: string; local_name: string; remote_name: string; description: string; enabled: boolean; approved: boolean; required_permission: string; risk_level: string; sensitivity: string; requires_confirmation: boolean; read_only: boolean };
 type ContractTemplateRecord = { id: string; name: string; contract_type: string; version: number; placeholders: string[]; is_active: boolean };
@@ -235,6 +236,7 @@ export default function App() {
   const [components, setComponents] = useState<ComponentState[]>([]);
   const [incidents, setIncidents] = useState<IncidentRecord[]>([]);
   const [backups, setBackups] = useState<BackupRecord[]>([]);
+  const [restoreDrill, setRestoreDrill] = useState<RestoreDrill | null>(null);
   const [sandboxRoot, setSandboxRoot] = useState("D:/HR_Agent_Box");
   const [sandboxRootInput, setSandboxRootInput] = useState("D:/HR_Agent_Box");
   const [sandboxRootSource, setSandboxRootSource] = useState<"default" | "database">("default");
@@ -276,8 +278,8 @@ export default function App() {
   const [savingLeaveAutoApproval, setSavingLeaveAutoApproval] = useState(false);
   const [uploadingToolReference, setUploadingToolReference] = useState(false);
   const [adminOverview, setAdminOverview] = useState<AdminOverview | null>(null);
-  const [backupSchedule, setBackupSchedule] = useState({ weekday: 6, hour: 2, minute: 0 });
-  const [backupRetention, setBackupRetention] = useState(8);
+  const [backupSchedule, setBackupSchedule] = useState({ weekday: -1, hour: 2, minute: 0 });
+  const [backupRetention, setBackupRetention] = useState(14);
   const [maxConcurrentJobs, setMaxConcurrentJobs] = useState(1);
   const [llmProfiles, setLlmProfiles] = useState<LLMProfile[]>([]);
   const [selectedLLMProfile, setSelectedLLMProfile] = useState("agent_main");
@@ -439,8 +441,9 @@ export default function App() {
       api<Record<string, { path?: string; source?: string; weekday?: number; hour?: number; minute?: number; value?: number }>>("/settings"),
     ]).then(([componentRows, incidentRows, backupRows, settingsMap]) => {
       setComponents(componentRows); setIncidents(incidentRows); setBackups(backupRows);
+      api<RestoreDrill>("/backups/restore-drill").then(setRestoreDrill).catch(() => setRestoreDrill(null));
       const configured = settingsMap.desktop_agent_root;
-      if (settingsMap.backup_schedule) setBackupSchedule({ weekday: settingsMap.backup_schedule.weekday ?? 6, hour: settingsMap.backup_schedule.hour ?? 2, minute: settingsMap.backup_schedule.minute ?? 0 });
+      if (settingsMap.backup_schedule) setBackupSchedule({ weekday: settingsMap.backup_schedule.weekday ?? -1, hour: settingsMap.backup_schedule.hour ?? 2, minute: settingsMap.backup_schedule.minute ?? 0 });
       if (settingsMap.backup_retention?.value) setBackupRetention(settingsMap.backup_retention.value);
       if (settingsMap.max_concurrent_jobs?.value) setMaxConcurrentJobs(settingsMap.max_concurrent_jobs.value);
       if (configured?.path) {
@@ -2052,14 +2055,15 @@ export default function App() {
         </>}
         <h2>Cấu hình worker & sao lưu</h2><p className="muted">Lịch sao lưu dùng giờ theo múi giờ hệ thống. Tăng số job tối đa yêu cầu đủ tài nguyên và provider LLM đáp ứng tải.</p>
         <form className="form-grid" onSubmit={saveOperationsConfig}>
-          <label>Ngày sao lưu hàng tuần<select value={backupSchedule.weekday} onChange={(event) => setBackupSchedule({ ...backupSchedule, weekday: Number(event.target.value) })}>{[[0,"Thứ Hai"],[1,"Thứ Ba"],[2,"Thứ Tư"],[3,"Thứ Năm"],[4,"Thứ Sáu"],[5,"Thứ Bảy"],[6,"Chủ nhật"]].map(([value,label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+          <label>Ngày sao lưu<select value={backupSchedule.weekday} onChange={(event) => setBackupSchedule({ ...backupSchedule, weekday: Number(event.target.value) })}>{[[-1,"Hằng ngày"],[0,"Thứ Hai"],[1,"Thứ Ba"],[2,"Thứ Tư"],[3,"Thứ Năm"],[4,"Thứ Sáu"],[5,"Thứ Bảy"],[6,"Chủ nhật"]].map(([value,label]) => <option key={value} value={value}>{label}</option>)}</select></label>
           <label>Giờ sao lưu<input type="time" value={`${String(backupSchedule.hour).padStart(2,"0")}:${String(backupSchedule.minute).padStart(2,"0")}`} onChange={(event) => { const [hour,minute] = event.target.value.split(":").map(Number); setBackupSchedule({ ...backupSchedule, hour, minute }); }} required /></label>
           <label>Số bản sao lưu giữ lại<input type="number" min={1} max={100} value={backupRetention} onChange={(event) => setBackupRetention(Number(event.target.value))} required /></label>
           <label>Job chạy đồng thời tối đa<input type="number" min={1} max={20} value={maxConcurrentJobs} onChange={(event) => setMaxConcurrentJobs(Number(event.target.value))} required /></label>
           <button className="primary">Lưu cấu hình vận hành</button>
         </form>
         <h2>Sự cố</h2><div className="table-wrap"><table><thead><tr><th>MỨC ĐỘ</th><th>DỊCH VỤ</th><th>SỰ CỐ</th><th>TRẠNG THÁI</th><th></th></tr></thead><tbody>{incidents.map((item) => <tr key={item.id}><td>{item.severity}</td><td>{item.component}</td><td>{item.title}<small>{item.details ?? ""}</small></td><td>{item.status} · {item.occurrence_count} lần</td><td>{item.status === "open" ? <button onClick={() => setIncidentStatus(item.id, "acknowledged")}>Đã nhận</button> : item.status === "acknowledged" ? <button onClick={() => setIncidentStatus(item.id, "resolved")}>Đã xử lý</button> : null}</td></tr>)}{!incidents.length && <tr><td colSpan={5} className="empty">Chưa ghi nhận sự cố.</td></tr>}</tbody></table></div>
-        <h2>Lịch sử sao lưu</h2><div className="table-wrap"><table><thead><tr><th>BẮT ĐẦU</th><th>TRẠNG THÁI</th><th>DUNG LƯỢNG</th><th>MÃ LỖI</th></tr></thead><tbody>{backups.map((item) => <tr key={item.id}><td>{formatTimestamp(item.started_at)}</td><td>{item.status}</td><td>{item.size_bytes ? `${Math.round(item.size_bytes / 1024 / 1024)} MB` : "—"}</td><td>{item.error_code ?? "—"}</td></tr>)}{!backups.length && <tr><td colSpan={4} className="empty">Chưa có bản sao lưu.</td></tr>}</tbody></table></div>
+        <h2>Lịch sử sao lưu</h2>
+        <p className={restoreDrill?.ok === false ? "notice error" : "muted"}>{!restoreDrill?.last_at ? "Chưa thử khôi phục bản sao lưu nào. Hệ thống tự thử sau lần sao lưu thành công tiếp theo." : restoreDrill.ok ? `Thử khôi phục tự động đạt lúc ${formatTimestamp(restoreDrill.ok_at ?? restoreDrill.last_at)}: bản ${restoreDrill.backup_file ?? ""} khôi phục đủ ${restoreDrill.employees ?? 0} hồ sơ nhân viên, ${restoreDrill.audit_rows ?? 0} dòng nhật ký.` : `Thử khôi phục lúc ${formatTimestamp(restoreDrill.last_at)} thất bại (mã lỗi: ${restoreDrill.error_code ?? "không rõ"}). Kiểm tra bản sao lưu và khóa mã hóa.`}</p><div className="table-wrap"><table><thead><tr><th>BẮT ĐẦU</th><th>TRẠNG THÁI</th><th>DUNG LƯỢNG</th><th>MÃ LỖI</th></tr></thead><tbody>{backups.map((item) => <tr key={item.id}><td>{formatTimestamp(item.started_at)}</td><td>{item.status}</td><td>{item.size_bytes ? `${Math.round(item.size_bytes / 1024 / 1024)} MB` : "—"}</td><td>{item.error_code ?? "—"}</td></tr>)}{!backups.length && <tr><td colSpan={4} className="empty">Chưa có bản sao lưu.</td></tr>}</tbody></table></div>
       </section>}
       {tab === "llm_config" && <section className="panel">
         <div className="panel-head"><div><h2>Profile chat theo tác vụ</h2><p className="muted">Mỗi profile có provider, endpoint, model, hạn mức và chính sách dữ liệu riêng. Cấu hình mới áp dụng cho yêu cầu mới; không cần khởi động lại worker.</p></div></div>
