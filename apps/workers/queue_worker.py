@@ -150,8 +150,8 @@ STALE_CODE_NOTE = (
     "cụ phù hợp để tạo mã mới, hoặc hỏi lại người gửi nếu còn thiếu thông tin."
 )
 STALE_CODE_REPLY = (
-    "Mình chưa tạo được yêu cầu xác nhận mới cho bạn. Bạn gửi lại yêu cầu giúp mình nhé "
-    "(ví dụ: “Cho tôi nghỉ ngày 21/12/2026 đến 22/12/2026 vì việc gia đình”)."
+    "Em chưa tạo được yêu cầu xác nhận mới cho anh/chị. Anh/chị gửi lại yêu cầu giúp em nhé "
+    "(ví dụ: “Cho em nghỉ ngày 21/12/2026 đến 22/12/2026 vì việc gia đình”)."
 )
 
 
@@ -477,6 +477,37 @@ def format_tables(text: str) -> str:
         out.append(line)
         i += 1
     return "\n".join(out)
+
+
+def without_tool_names(text: str) -> str:
+    """Replace internal tool names the model leaked with the plain Vietnamese label."""
+    from apps.core.app.services.tool_catalog import TOOL_INFO
+
+    names = [n for n in TOOL_INFO if "_" in n]
+    if not names:
+        return text
+    pattern = re.compile(
+        r"(\*\*|`)?\b(" + "|".join(map(re.escape, sorted(names, key=len, reverse=True)))
+        + r")\b(\*\*|`)?"
+    )
+    parts = re.split(r"(```.*?```)", text, flags=re.DOTALL)
+    for i in range(0, len(parts), 2):
+        parts[i] = pattern.sub(lambda m: f"“{TOOL_INFO[m.group(2)].label.lower()}”", parts[i])
+    return "".join(parts)
+
+
+_BAN_RE = re.compile(
+    r"(?<!các )(?<!người )(?<!những )(?<!cùng )(?<!\w)([Bb])ạn(?!\w)"
+    r"(?! bè| học| đời| trai| gái| đồng)"
+)
+
+
+def address_as_anh_chi(text: str) -> str:
+    """The bot calls people "anh/chị"; the model sometimes slips into "bạn"."""
+    parts = re.split(r"(```.*?```)", text, flags=re.DOTALL)
+    for i in range(0, len(parts), 2):
+        parts[i] = _BAN_RE.sub(lambda m: "Anh/chị" if m.group(1) == "B" else "anh/chị", parts[i])
+    return "".join(parts)
 
 
 def dedupe_repeated_lines(text: str) -> str:
@@ -986,7 +1017,9 @@ async def _process(job_id: Any, llm: LLMGateway) -> None:
             response_text = "Yêu cầu đã được dừng."
         else:
             job.status = "failed" if failed else "succeeded"
-            response_text = format_tables(dedupe_repeated_lines(response_text))
+            response_text = format_tables(
+                address_as_anh_chi(without_tool_names(dedupe_repeated_lines(response_text)))
+            )
         job.result = {"text": response_text[:16000]}
         job.error = "provider_error" if failed else None
         job.finished_at = datetime.now(UTC)

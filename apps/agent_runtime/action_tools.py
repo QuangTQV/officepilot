@@ -668,6 +668,13 @@ async def _get_my_requests(session: AsyncSession, user: User) -> dict[str, Any]:
             }
             for row in approved
         ]
+        # A handled chat request whose leave is listed as approved would otherwise show twice.
+        approved_periods = {item["period"] for item in result["approved_upcoming_leave"]}
+        result["leave_requests_sent"] = [
+            item
+            for item in result["leave_requests_sent"]
+            if not (item["status"] == "HR đã xử lý" and item["period"] in approved_periods)
+        ]
         reports = (
             await session.scalars(
                 select(AttendanceException)

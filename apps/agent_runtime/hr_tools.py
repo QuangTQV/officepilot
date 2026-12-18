@@ -1187,14 +1187,13 @@ async def _leave_email_guide(
         "email_body": draft["body"],
         "extra_note": config["extra_note"],
         "note": (
-            "Đơn được gửi bằng email theo quy trình công ty. Hệ thống đã soạn email và tự hiện "
-            "ngay dưới câu trả lời của bạn; bạn không cần viết lại email hay tiêu đề. Trả lời "
-            "ngắn 2-3 câu: khoảng nghỉ (chép đúng period, kể cả thứ trong tuần) "
-            "và số ngày công, số dư phép hiện tại và nếu được duyệt "
-            "(nếu có), rồi nhờ người gửi gửi email bên dưới tới email_to từ địa chỉ email đã "
-            "đăng ký với công ty, giữ nguyên dòng 'Mã nhân viên' và ngày nghỉ. HR sẽ xác minh "
-            "và duyệt. Không nhắc tới mã xác nhận. Không nói hệ thống đã gửi hay sẽ tự gửi "
-            "email: chính người gửi phải tự gửi."
+            "Chỉ dẫn cho trợ lý (không chép lại cho người dùng): email đã được hệ thống soạn và "
+            "tự hiện ngay dưới câu trả lời, đừng viết lại email hay tiêu đề. Viết 2-3 câu: "
+            "khoảng nghỉ (chép đúng period, kể cả thứ) và số ngày công; số dư phép hiện tại và "
+            "nếu được duyệt (nếu có); rồi dặn người dùng tự gửi email soạn sẵn bên dưới (một "
+            "email mới, không phải trả lời) tới email_to từ địa chỉ email đã đăng ký với công "
+            "ty, giữ nguyên dòng 'Mã nhân viên' và ngày nghỉ; HR sẽ xác minh và duyệt. Không "
+            "nhắc mã xác nhận. Không nói hệ thống đã gửi hay sẽ tự gửi email."
         ),
     }
     if draft["insufficient_balance"]:

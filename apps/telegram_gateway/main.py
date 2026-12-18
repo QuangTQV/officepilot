@@ -39,7 +39,7 @@ async def authorize_message(message: Message, bot_name: str, *, platform: str = 
     if message.from_user is None:
         return False
     if not allow_message(platform, message.from_user.id):
-        await message.answer("Bạn gửi tin quá nhanh. Vui lòng chờ một phút rồi thử lại.")
+        await message.answer("Anh/chị gửi tin quá nhanh. Vui lòng chờ một phút rồi thử lại.")
         return False
 
     internal_token = os.getenv("INTERNAL_TOKEN", "")
@@ -79,7 +79,7 @@ async def authorize_message(message: Message, bot_name: str, *, platform: str = 
     elif result.get("reason") == "inactive":
         await message.answer("Tài khoản hiện không hoạt động. Vui lòng liên hệ HR.")
     else:
-        await message.answer("Bạn chưa được cấp quyền sử dụng bot này.")
+        await message.answer("Anh/chị chưa được cấp quyền sử dụng bot này.")
     return False
 
 
@@ -98,7 +98,7 @@ def build_bot(token: str, bot_name: str) -> tuple[Bot, Dispatcher]:
             )
             return
         if not allow_message("telegram", message.from_user.id):
-            await message.answer("Bạn gửi tin quá nhanh. Vui lòng chờ một phút rồi thử lại.")
+            await message.answer("Anh/chị gửi tin quá nhanh. Vui lòng chờ một phút rồi thử lại.")
             return
         match = LINK_COMMAND.fullmatch(message.text.strip())
         if match is None:
@@ -147,7 +147,7 @@ def build_bot(token: str, bot_name: str) -> tuple[Bot, Dispatcher]:
             await message.answer(
                 "Lệnh hiện có: /start, /help, /status, /cancel, /confirm, "
                 "/new (bắt đầu cuộc trò chuyện mới). "
-                "Bạn cũng có thể liên kết tài khoản bằng /link MÃ."
+                "Anh/chị cũng có thể liên kết tài khoản bằng /link MÃ."
             )
 
     @router.message(Command("status"))
@@ -187,7 +187,7 @@ def build_bot(token: str, bot_name: str) -> tuple[Bot, Dispatcher]:
             await callback.answer()
             return
         if not allow_message("telegram", callback.from_user.id):
-            await callback.answer("Bạn thao tác quá nhanh, vui lòng chờ.", show_alert=True)
+            await callback.answer("Anh/chị thao tác quá nhanh, vui lòng chờ.", show_alert=True)
             return
         text = await send_feedback("telegram", callback.from_user.id, bot_name, callback.data)
         await callback.answer(text, show_alert=len(text) > 60)
@@ -204,7 +204,7 @@ def build_bot(token: str, bot_name: str) -> tuple[Bot, Dispatcher]:
             await callback.answer()
             return
         if not allow_message("telegram", callback.from_user.id):
-            await callback.answer("Bạn thao tác quá nhanh, vui lòng chờ.", show_alert=True)
+            await callback.answer("Anh/chị thao tác quá nhanh, vui lòng chờ.", show_alert=True)
             return
         action, code = parsed
         await callback.answer("Đang xử lý…")
@@ -236,7 +236,7 @@ def build_bot(token: str, bot_name: str) -> tuple[Bot, Dispatcher]:
             return
         result = response.json()
         if not result["cancelled"]:
-            await message.answer("Bạn không có yêu cầu đang chờ hoặc đang chạy.")
+            await message.answer("Anh/chị không có yêu cầu đang chờ hoặc đang chạy.")
         elif result.get("stop_requested"):
             await message.answer("Đã yêu cầu dừng job đang chạy ở bước an toàn tiếp theo.")
         else:
@@ -258,7 +258,7 @@ def build_bot(token: str, bot_name: str) -> tuple[Bot, Dispatcher]:
             await message.answer("Chưa gửi được yêu cầu vào hàng đợi. Vui lòng thử lại sau.")
         elif response.status_code == 429:
             await message.answer(
-                "Bạn đang có ba yêu cầu chờ xử lý. Hãy đợi một yêu cầu hoàn tất rồi thử lại."
+                "Anh/chị đang có ba yêu cầu chờ xử lý. Hãy đợi một yêu cầu hoàn tất rồi thử lại."
             )
         elif not response.is_success:
             await message.answer("Không thể tiếp nhận yêu cầu. Vui lòng thử lại sau.")

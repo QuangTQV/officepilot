@@ -110,14 +110,14 @@ def format_myinfo_reply(data: dict[str, Any]) -> str:
             f"{leave['entitled_days']} ngày (đã dùng {leave['used_days']})"
         )
     lines.append(f"• Xe đăng ký hoạt động: {data.get('vehicle_count', 0)}")
-    lines.append("_Tin nhắn này chỉ hiển thị riêng cho bạn._")
+    lines.append("_Tin nhắn này chỉ hiển thị riêng cho anh/chị._")
     return "\n".join(lines)[:1950]
 
 
 def format_vehicles_reply(data: dict[str, Any]) -> str:
     items = data.get("items") or []
     if not items:
-        return "Không tìm thấy xe phù hợp trong phạm vi quyền của bạn."
+        return "Không tìm thấy xe phù hợp trong phạm vi quyền của anh/chị."
     lines = [f"**Danh sách xe ({len(items)}):**"]
     for item in items:
         vtype = "Ô tô" if item.get("vehicle_type") == "car" else "Xe máy"
@@ -200,14 +200,14 @@ def build_discord_client(bot_name: str = "unified") -> HRDiscordClient:
                 )
             if reason == "inactive":
                 return False, "employee", "Tài khoản hiện không hoạt động. Vui lòng liên hệ HR."
-        return False, "employee", "Bạn chưa được cấp quyền sử dụng bot."
+        return False, "employee", "Anh/chị chưa được cấp quyền sử dụng bot."
 
     @client.tree.command(name="link", description="Liên kết tài khoản Discord với hồ sơ nhân sự")
     @app_commands.describe(code="Mã liên kết 8 ký tự cấp từ HR Dashboard")
     async def slash_link(interaction: discord.Interaction, code: str) -> None:
         if not allow_message("discord", interaction.user.id):
             await interaction.response.send_message(
-                "Bạn gửi yêu cầu quá nhanh. Vui lòng chờ một phút.", ephemeral=True
+                "Anh/chị gửi yêu cầu quá nhanh. Vui lòng chờ một phút.", ephemeral=True
             )
             return
         cleaned = code.strip().upper()
@@ -243,7 +243,7 @@ def build_discord_client(bot_name: str = "unified") -> HRDiscordClient:
     async def slash_myinfo(interaction: discord.Interaction) -> None:
         if not allow_message("discord", interaction.user.id):
             await interaction.response.send_message(
-                "Bạn gửi yêu cầu quá nhanh. Vui lòng chờ một phút.", ephemeral=True
+                "Anh/chị gửi yêu cầu quá nhanh. Vui lòng chờ một phút.", ephemeral=True
             )
             return
         resp = await _post_core(
@@ -272,7 +272,7 @@ def build_discord_client(bot_name: str = "unified") -> HRDiscordClient:
     async def slash_xe(interaction: discord.Interaction, query: str | None = None) -> None:
         if not allow_message("discord", interaction.user.id):
             await interaction.response.send_message(
-                "Bạn gửi yêu cầu quá nhanh. Vui lòng chờ một phút.", ephemeral=True
+                "Anh/chị gửi yêu cầu quá nhanh. Vui lòng chờ một phút.", ephemeral=True
             )
             return
         resp = await _post_core(
@@ -337,7 +337,7 @@ def build_discord_client(bot_name: str = "unified") -> HRDiscordClient:
             return
         result = resp.json()
         if not result["cancelled"]:
-            msg = "Bạn không có yêu cầu đang chờ hoặc đang chạy."
+            msg = "Anh/chị không có yêu cầu đang chờ hoặc đang chạy."
         elif result.get("stop_requested"):
             msg = "Đã yêu cầu dừng tác vụ đang chạy ở bước an toàn tiếp theo."
         else:
@@ -349,7 +349,7 @@ def build_discord_client(bot_name: str = "unified") -> HRDiscordClient:
     async def slash_ask(interaction: discord.Interaction, question: str) -> None:
         if not allow_message("discord", interaction.user.id):
             await interaction.response.send_message(
-                "Bạn gửi yêu cầu quá nhanh. Vui lòng chờ một phút.", ephemeral=True
+                "Anh/chị gửi yêu cầu quá nhanh. Vui lòng chờ một phút.", ephemeral=True
             )
             return
         ok, role_bot, err = await _resolve_role_bot(interaction.user.id)
@@ -386,7 +386,7 @@ def build_discord_client(bot_name: str = "unified") -> HRDiscordClient:
         elif resp.status_code == 429:
             await interaction.edit_original_response(
                 content=(
-                    "Bạn đang có ba yêu cầu chờ xử lý. "
+                    "Anh/chị đang có ba yêu cầu chờ xử lý. "
                     "Hãy đợi một yêu cầu hoàn tất rồi thử lại."
                 )
             )
@@ -406,7 +406,7 @@ def build_discord_client(bot_name: str = "unified") -> HRDiscordClient:
         custom_id = (interaction.data or {}).get("custom_id")
         if interaction.guild is None and str(custom_id or "").startswith("fb:"):
             if not allow_message("discord", interaction.user.id):
-                await interaction.response.send_message("Bạn thao tác quá nhanh, vui lòng chờ.")
+                await interaction.response.send_message("Anh/chị thao tác quá nhanh, vui lòng chờ.")
                 return
             await interaction.response.edit_message(view=None)
             text = await send_feedback("discord", interaction.user.id, bot_name, custom_id)
@@ -416,7 +416,7 @@ def build_discord_client(bot_name: str = "unified") -> HRDiscordClient:
         if parsed is None or interaction.guild is not None:
             return
         if not allow_message("discord", interaction.user.id):
-            await interaction.response.send_message("Bạn thao tác quá nhanh, vui lòng chờ.")
+            await interaction.response.send_message("Anh/chị thao tác quá nhanh, vui lòng chờ.")
             return
         action, code = parsed
         # Remove the buttons first so a second click cannot run the action twice.
@@ -449,7 +449,7 @@ def build_discord_client(bot_name: str = "unified") -> HRDiscordClient:
         elif response.status_code == 429:
             await status_msg.edit(
                 content=(
-                    "Bạn đang có ba yêu cầu chờ xử lý. "
+                    "Anh/chị đang có ba yêu cầu chờ xử lý. "
                     "Hãy đợi một yêu cầu hoàn tất rồi thử lại."
                 )
             )
@@ -471,7 +471,9 @@ def build_discord_client(bot_name: str = "unified") -> HRDiscordClient:
         if message.author.bot or not isinstance(message.channel, discord.DMChannel):
             return
         if not allow_message("discord", message.author.id):
-            await message.channel.send("Bạn gửi tin quá nhanh. Vui lòng chờ một phút rồi thử lại.")
+            await message.channel.send(
+                "Anh/chị gửi tin quá nhanh. Vui lòng chờ một phút rồi thử lại."
+            )
             return
 
         text = message.content.strip()
@@ -523,7 +525,7 @@ def build_discord_client(bot_name: str = "unified") -> HRDiscordClient:
             else:
                 result = response.json()
                 if not result["cancelled"]:
-                    await message.channel.send("Bạn không có yêu cầu đang chờ hoặc đang chạy.")
+                    await message.channel.send("Anh/chị không có yêu cầu đang chờ hoặc đang chạy.")
                 elif result.get("stop_requested"):
                     await message.channel.send(
                         "Đã yêu cầu dừng job đang chạy ở bước an toàn tiếp theo."

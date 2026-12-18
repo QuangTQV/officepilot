@@ -58,7 +58,7 @@ def chat_file_error(response: httpx.Response | None) -> str:
     if response is None:
         return "Chưa gửi được file cho trợ lý. Vui lòng thử lại sau."
     if response.status_code == 403:
-        return "Bạn chưa được cấp quyền gửi file cho trợ lý."
+        return "Anh/chị chưa được cấp quyền gửi file cho trợ lý."
     if response.status_code == 422:
         try:
             detail = response.json().get("detail")
@@ -88,16 +88,16 @@ def ack_text(result: dict[str, Any], *, via_dm: bool = False) -> str:
     if isinstance(position, int) and position > 1:
         ahead = position - 1
         return (
-            f"Đã nhận yêu cầu. Thứ tự hàng chờ của bạn: #{position} "
-            f"(còn {ahead} yêu cầu trước bạn). {tail}"
+            f"Đã nhận yêu cầu. Thứ tự hàng chờ của anh/chị: #{position} "
+            f"(còn {ahead} yêu cầu trước anh/chị). {tail}"
         )
     if isinstance(position, int) and position == 1:
         if via_dm:
             return (
-                "Đã nhận yêu cầu. Thứ tự hàng chờ của bạn: #1 (trợ lý đang xử lý ngay). "
+                "Đã nhận yêu cầu. Thứ tự hàng chờ của anh/chị: #1 (trợ lý đang xử lý ngay). "
                 "Kết quả sẽ được gửi qua tin nhắn riêng (DM)."
             )
-        return "Đã nhận yêu cầu. Thứ tự hàng chờ của bạn: #1 (trợ lý đang xử lý ngay)."
+        return "Đã nhận yêu cầu. Thứ tự hàng chờ của anh/chị: #1 (trợ lý đang xử lý ngay)."
     if via_dm:
         return "Đã nhận yêu cầu. Trợ lý đang xử lý. Kết quả sẽ được gửi qua tin nhắn riêng (DM)."
     return "Đã nhận yêu cầu. Trợ lý đang xử lý."
@@ -107,11 +107,11 @@ def format_job_status(data: dict[str, Any]) -> str:
     lines: list[str] = []
     running = data.get("running")
     if running:
-        lines.append("Đang xử lý yêu cầu hiện tại của bạn.")
+        lines.append("Đang xử lý yêu cầu hiện tại của anh/chị.")
     for job in data.get("queued", []):
         position = job.get("queue_position")
         if isinstance(position, int) and position > 1:
-            lines.append(f"Đang chờ: #{position} (còn {position - 1} yêu cầu trước bạn).")
+            lines.append(f"Đang chờ: #{position} (còn {position - 1} yêu cầu trước anh/chị).")
         elif isinstance(position, int):
             lines.append(f"Đang chờ: #{position}.")
         else:
@@ -129,7 +129,7 @@ def format_job_status(data: dict[str, Any]) -> str:
         }[job["status"]]
         lines.append(f"Gần đây: {str(job['id'])[:8]} ({label}).")
     if not lines:
-        return "Bạn không có yêu cầu đang chờ hoặc đang chạy."
+        return "Anh/chị không có yêu cầu đang chờ hoặc đang chạy."
     return "\n".join(lines[:8])
 
 
@@ -219,7 +219,7 @@ def format_handoff_confirmation(response: httpx.Response) -> str:
         label = response.json().get("category_label", "")
         return (
             f"Đã chuyển yêu cầu ({label}) cho HR kèm nội dung cuộc trò chuyện. "
-            "HR sẽ trả lời bạn qua chat."
+            "HR sẽ trả lời anh/chị qua chat."
         )
     try:
         detail = response.json().get("detail")
@@ -312,7 +312,7 @@ def format_leave_confirmation(response: httpx.Response) -> str:
         return (
             f"Đã gửi HR yêu cầu nghỉ {data.get('period', '')} "
             f"({data.get('days', '?')} ngày làm việc). "
-            "HR sẽ xác minh và duyệt; bạn sẽ nhận thông báo khi đơn được duyệt."
+            "HR sẽ xác minh và duyệt; anh/chị sẽ nhận thông báo khi đơn được duyệt."
         )
     try:
         detail = response.json().get("detail")
@@ -364,11 +364,11 @@ async def send_feedback(platform: str, platform_user_id: int, bot: str, data: st
         },
     )
     if response is None or not response.is_success:
-        return "Chưa ghi nhận được phản hồi, bạn thử lại sau nhé."
+        return "Chưa ghi nhận được phản hồi, anh/chị thử lại sau nhé."
     if rating == "up":
-        return "Cảm ơn bạn! Phản hồi đã được ghi nhận."
+        return "Cảm ơn anh/chị! Phản hồi đã được ghi nhận."
     return (
-        "Cảm ơn bạn đã báo. HR sẽ xem lại câu trả lời này. Nếu cần gấp, hãy nhắn "
+        "Cảm ơn anh/chị đã báo. HR sẽ xem lại câu trả lời này. Nếu cần gấp, hãy nhắn "
         '"chuyển HR" kèm nội dung để được hỗ trợ trực tiếp.'
     )
 
