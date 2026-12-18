@@ -219,6 +219,10 @@ TOOL_INFO: dict[str, ToolInfo] = {
         "Soạn giấy tờ từ mẫu Word", "self_service",
         "Điền hồ sơ tự động, người gửi xác nhận mã rồi nhận file; HR kiểm tra và ký.",
     ),
+    "get_usage_help": ToolInfo(
+        "Hướng dẫn sử dụng và cấu hình", "support",
+        "Từ tài liệu docs/help của dự án; mỗi vai trò chỉ thấy phần hướng dẫn của mình.",
+    ),
     "edit_spreadsheet": ToolInfo(
         "Sửa ô trong file Excel", "desktop",
         "Chỉ file trong sandbox; lưu thành file mới, không công thức; người gửi xác nhận mã.",

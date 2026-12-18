@@ -168,3 +168,8 @@ Cập nhật: 2026-12-15. Memory là tóm tắt trạng thái, không thay thế
 - Worker không đưa nội dung email cho model (chỉ hệ thống gắn), cắt email model tự viết (`without_model_email`), thử lại khi model nói/hỏi soạn đơn mà chưa gọi tool với tin nhắn có ngày (`claims_unbacked_leave_draft`) hoặc trả lời không có chữ (`is_degenerate_reply`). Một ngày chỉ nêu một buổi thì dùng buổi đó cho cả hai đầu.
 - Thử với Qwen 9B (OpenRouter): 5/5 câu xin nghỉ có ngày ra email đúng; câu không có ngày được hỏi lại.
 - Test: tests/test_leave_chat_mode.py; tests/test_leave_submissions.py ép chế độ submit.
+
+## 2026-12-18 – Tool hướng dẫn sử dụng và cấu hình
+- `get_usage_help` (action_tools.py) tra `docs/help/{nhan-vien,hcns,quan-tri}.md` qua `services/usage_help.py`: chia theo mục `## `, khớp từ có dấu (không nhầm "cấu"/"câu"), lọc hướng dẫn theo quyền (HCNS: leave.verify.resolve/hr.handoff.manage/…; quản trị: system.llm.manage/rbac.manage/system.backup.manage). Kèm cấu hình hiện tại (tên trợ lý, chế độ xin nghỉ).
+- Prompt: câu hỏi cách dùng/lệnh/cấu hình gọi get_usage_help, không web_search. Thử Qwen: liên kết Discord, lệnh Telegram/Discord, /new trả lời đúng; nhân viên hỏi cấu hình Gmail được báo không có hướng dẫn.
+- Cần giữ docs/help khớp với tính năng khi sửa menu, lệnh.
