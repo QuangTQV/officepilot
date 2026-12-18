@@ -91,14 +91,14 @@ def test_ack_text_and_status_show_queue_order_number() -> None:
 
     fifth = ack_text({"id": "0c48bd82-b251-4cab-ab5c-e3b81cc90d23", "queue_position": 5})
     assert "#5" in fifth
-    assert "4 yêu cầu trước bạn" in fifth
+    assert "4 yêu cầu trước anh/chị" in fifth
     assert "0c48bd82" not in fifth
 
     fifth_dm = ack_text(
         {"id": "0c48bd82-b251-4cab-ab5c-e3b81cc90d23", "queue_position": 5}, via_dm=True
     )
     assert "#5" in fifth_dm
-    assert "4 yêu cầu trước bạn" in fifth_dm
+    assert "4 yêu cầu trước anh/chị" in fifth_dm
     assert "(DM)" in fifth_dm
 
     status_text = format_job_status(
@@ -109,7 +109,7 @@ def test_ack_text_and_status_show_queue_order_number() -> None:
         }
     )
     assert "#5" in status_text
-    assert "4 yêu cầu trước bạn" in status_text
+    assert "4 yêu cầu trước anh/chị" in status_text
 
 
 @pytest.mark.asyncio

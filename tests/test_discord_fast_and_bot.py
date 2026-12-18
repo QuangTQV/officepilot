@@ -59,7 +59,7 @@ def test_formatters_render_profile_and_vehicles_with_private_notice() -> None:
         }
     )
     assert "NV001" in text
-    assert "chỉ hiển thị riêng cho bạn" in text
+    assert "chỉ hiển thị riêng cho anh/chị" in text
 
     vtext = format_vehicles_reply(
         {

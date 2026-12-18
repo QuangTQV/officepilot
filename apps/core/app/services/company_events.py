@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from apps.core.app.models.actions import ChatOutbox, CompanyEvent
 from apps.core.app.models.hr import Department, Employee, User
-from apps.core.app.rbac.authorize import authorize
+from apps.core.app.rbac.authorize import authorize, effective_permissions
 from apps.core.app.security.crypto import encrypt_field
 from apps.core.app.services.audit import append_audit
 
@@ -216,7 +216,8 @@ async def visible_events(
         if user.employee_id
         else None
     )
-    manager = (await authorize(session, user, MANAGE_PERMISSION, channel="agent_tool")).allowed
+    # A visibility filter, not an access decision: checked without writing a denial to audit.
+    manager = MANAGE_PERMISSION in await effective_permissions(session, user)
     if not manager:
         query = query.where(
             or_(

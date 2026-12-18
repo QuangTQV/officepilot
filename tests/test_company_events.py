@@ -83,6 +83,7 @@ async def test_events_announcements_and_birthdays_on_postgres():
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
     from apps.core.app.models.actions import ChatOutbox, CompanyEvent
+    from apps.core.app.models.audit import AuditLog
     from apps.core.app.models.hr import Department, Employee, Role, User
     from apps.core.app.rbac.seed import seed_rbac
     from apps.core.app.services import agent_actions
@@ -232,9 +233,19 @@ async def test_events_announcements_and_birthdays_on_postgres():
             channel="test",
         )
         await session.commit()
+    async with factory() as session:
+        denials_before = await session.scalar(
+            select(func.count()).select_from(AuditLog).where(AuditLog.action == "permission_denied")
+        )
     tech_view = await tool(u_intern, "list_company_events", {"keyword": tag}, base)
     sales_view = await tool(u_staff, "list_company_events", {"keyword": tag}, base + 1)
     assert len(tech_view["events"]) == 2 and len(sales_view["events"]) == 1
+    # Reading the calendar is not an access attempt: no denial lands in the audit log.
+    async with factory() as session:
+        denials_after = await session.scalar(
+            select(func.count()).select_from(AuditLog).where(AuditLog.action == "permission_denied")
+        )
+    assert denials_after == denials_before
 
     # An announcement can target a group such as interns only.
     group = await tool(

@@ -48,3 +48,19 @@ def test_telegram_renders_converted_table_as_pre():
 def test_live_preview_formats_tables():
     out = preview_text("telegram", None, "| A | B |\n|---|---|\n| 1 | 2 |")
     assert "|---" not in out and "A │ B" in out
+
+
+def test_leaked_tool_names_become_plain_labels():
+    from apps.workers.queue_worker import without_tool_names
+
+    text = "Anh/chị dùng lệnh **get_my_requests** nhé.\n```\nget_my_requests\n```"
+    out = without_tool_names(text)
+    assert "“xem yêu cầu của tôi”" in out.splitlines()[0]
+    assert "```\nget_my_requests\n```" in out  # the drafted email/code block is never touched
+
+
+def test_bot_addresses_people_as_anh_chi():
+    from apps.workers.queue_worker import address_as_anh_chi
+
+    out = address_as_anh_chi("Bạn còn 8 ngày phép. Nếu bạn cần, hỏi các bạn hoặc bạn bè.")
+    assert out == "Anh/chị còn 8 ngày phép. Nếu anh/chị cần, hỏi các bạn hoặc bạn bè."

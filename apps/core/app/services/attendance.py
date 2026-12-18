@@ -155,6 +155,28 @@ def validate_draft(
     return Draft(exception_type, day, part, count, clean_reason)
 
 
+def _leave_covers(leave: Any, day: date, draft: Draft) -> bool:
+    """Whether approved leave already covers the part of the day the report is about."""
+    if leave.start_date == leave.end_date:
+        sessions = (
+            {"am", "pm"}
+            if leave.start_session == "full" or leave.start_session != leave.end_session
+            else {leave.start_session}
+        )
+    elif day == leave.start_date:
+        sessions = {"am", "pm"} if leave.start_session == "full" else {leave.start_session}
+    elif day == leave.end_date:
+        sessions = {"am", "pm"} if leave.end_session == "full" else {leave.end_session}
+    else:
+        sessions = {"am", "pm"}
+    # Late arrival or early leave can fall in either half, so only a full day off covers it.
+    if draft.exception_type not in {"late", "early_leave"} and draft.session in ("am", "pm"):
+        needed = {draft.session}
+    else:
+        needed = {"am", "pm"}
+    return needed <= sessions
+
+
 async def prepare_exception(
     session: AsyncSession,
     user: User,
@@ -181,6 +203,40 @@ async def prepare_exception(
     )
     if not decision.allowed:
         raise AttendanceError("Bạn không có quyền báo đi muộn, về sớm hoặc vắng mặt qua trợ lý.")
+
+    from apps.core.app.services.tool_configuration import get_leave_calendar_config
+
+    calendar = await get_leave_calendar_config(session)
+    day = draft.exception_date
+    weekday = ("Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ Bảy", "Chủ Nhật")[
+        day.weekday()
+    ]
+    if day.weekday() not in set(calendar["working_days"]):
+        raise AttendanceError(
+            f"{weekday} {day:%d/%m/%Y} không phải ngày làm việc theo lịch công ty, "
+            "nên không cần báo. Nếu anh/chị muốn báo cho ngày khác, hãy nói rõ ngày."
+        )
+    if day.isoformat() in set(calendar["holidays"]):
+        raise AttendanceError(
+            f"{weekday} {day:%d/%m/%Y} là ngày nghỉ của công ty, nên không cần báo."
+        )
+
+    from apps.core.app.models.hr import LeaveRequest
+
+    covering = await session.scalar(
+        select(LeaveRequest).where(
+            LeaveRequest.employee_id == employee.id,
+            LeaveRequest.status == "approved",
+            LeaveRequest.start_date <= day,
+            LeaveRequest.end_date >= day,
+        )
+    )
+    if covering is not None and _leave_covers(covering, day, draft):
+        raise AttendanceError(
+            f"Anh/chị đã có đơn nghỉ được duyệt vào {weekday} {day:%d/%m/%Y}, nên không cần "
+            "báo đi muộn, về sớm hay vắng mặt cho ngày này. Nếu muốn đi làm lại ngày đó, "
+            "anh/chị có thể xin hủy đơn nghỉ."
+        )
 
     now = datetime.now(UTC)
     duplicate = await session.scalar(

@@ -39,6 +39,20 @@ def _draft(**overrides):
     return attendance.validate_draft(**values)
 
 
+def test_approved_leave_covers_only_the_reported_part_of_the_day():
+    from types import SimpleNamespace
+
+    day = date(2026, 12, 21)
+    full = SimpleNamespace(start_date=day, end_date=day, start_session="full", end_session="full")
+    morning = SimpleNamespace(start_date=day, end_date=day, start_session="am", end_session="am")
+    late = _draft(exception_date="2026-12-21")
+    afternoon_off = _draft(exception_type="absent", exception_date="2026-12-21", session="pm")
+    assert attendance._leave_covers(full, day, late)
+    assert not attendance._leave_covers(morning, day, late)
+    assert not attendance._leave_covers(morning, day, afternoon_off)
+    assert attendance._leave_covers(full, day, afternoon_off)
+
+
 def test_drafts_are_validated_and_described_with_the_weekday():
     late = _draft()
     assert late.reason == "tắc đường" and late.session == "full"
@@ -152,7 +166,18 @@ async def test_report_confirm_review_on_postgres():
             await session.commit()
             return result
 
-    day = today.isoformat()
+    workday = today
+    while workday.weekday() >= 5:  # the calendar's default working days are Monday-Friday
+        workday -= timedelta(days=1)
+    day = workday.isoformat()
+    saturday = today + timedelta(days=(5 - today.weekday()) % 7 or 7)
+    weekend = await tool(
+        staff.id,
+        "report_attendance_exception",
+        {"exception_type": "late", "date": saturday.isoformat(), "minutes": 20},
+        tg_id,
+    )
+    assert "không phải ngày làm việc" in weekend["error"], weekend
     drafted = await tool(
         staff.id,
         "report_attendance_exception",
@@ -185,7 +210,7 @@ async def test_report_confirm_review_on_postgres():
     app.dependency_overrides[dependencies.get_current_user] = override_user
     client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t")
     headers = {"X-Internal-Token": "t" * 40}
-    month = today.strftime("%Y-%m")
+    month = workday.strftime("%Y-%m")
     try:
 
         async def confirm(code_value, tg=tg_id):
