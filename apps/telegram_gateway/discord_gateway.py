@@ -22,7 +22,7 @@ from apps.telegram_gateway.job_api import (
     post_chat_file,
     post_document_upload,
     post_job_api,
-    send_feedback,
+    record_feedback,
 )
 from apps.telegram_gateway.rate_limit import allow_message
 
@@ -405,11 +405,21 @@ def build_discord_client(bot_name: str = "unified") -> HRDiscordClient:
             return
         custom_id = (interaction.data or {}).get("custom_id")
         if interaction.guild is None and str(custom_id or "").startswith("fb:"):
+            logger.info("Discord feedback button pressed")
             if not allow_message("discord", interaction.user.id):
                 await interaction.response.send_message("Anh/chị thao tác quá nhanh, vui lòng chờ.")
                 return
-            await interaction.response.edit_message(view=None)
-            text = await send_feedback("discord", interaction.user.id, bot_name, custom_id)
+            # Answer Discord within its 3 s limit, then record; buttons stay if it fails.
+            await interaction.response.defer()
+            authorized, role_bot, reason = await _resolve_role_bot(interaction.user.id)
+            if not authorized:
+                await interaction.followup.send(reason or "Không xác thực được tài khoản.")
+                return
+            recorded, text = await record_feedback(
+                "discord", interaction.user.id, role_bot, custom_id
+            )
+            if recorded:
+                await interaction.edit_original_response(view=None)
             await interaction.followup.send(text)
             return
         parsed = parse_button_data(custom_id)

@@ -1,3 +1,4 @@
+import logging
 import os
 import uuid
 from typing import Any
@@ -7,6 +8,7 @@ import httpx
 from dotenv import load_dotenv
 
 load_dotenv()
+logger = logging.getLogger("officepilot.gateway.job_api")
 CORE_API_URL = os.getenv("CORE_API_URL", "http://127.0.0.1:8000/api/v1").rstrip("/")
 
 
@@ -349,9 +351,16 @@ def parse_feedback_data(data: str | None) -> tuple[str, str] | None:
 
 
 async def send_feedback(platform: str, platform_user_id: int, bot: str, data: str) -> str:
+    return (await record_feedback(platform, platform_user_id, bot, data))[1]
+
+
+async def record_feedback(
+    platform: str, platform_user_id: int, bot: str, data: str
+) -> tuple[bool, str]:
+    """Send a 👍/👎 to Core; returns (recorded, text to show the user)."""
     parsed = parse_feedback_data(data)
     if parsed is None:
-        return "Không ghi nhận được phản hồi."
+        return False, "Không ghi nhận được phản hồi."
     rating, job_hex = parsed
     response = await post_job_api(
         "/jobs/feedback",
@@ -364,10 +373,16 @@ async def send_feedback(platform: str, platform_user_id: int, bot: str, data: st
         },
     )
     if response is None or not response.is_success:
-        return "Chưa ghi nhận được phản hồi, anh/chị thử lại sau nhé."
+        logger.warning(
+            "Feedback not recorded: platform=%s bot=%s status=%s",
+            platform,
+            bot,
+            None if response is None else response.status_code,
+        )
+        return False, "Chưa ghi nhận được phản hồi, anh/chị thử lại sau nhé."
     if rating == "up":
-        return "Cảm ơn anh/chị! Phản hồi đã được ghi nhận."
-    return (
+        return True, "Cảm ơn anh/chị! Phản hồi đã được ghi nhận."
+    return True, (
         "Cảm ơn anh/chị đã báo. HR sẽ xem lại câu trả lời này. Nếu cần gấp, hãy nhắn "
         '"chuyển HR" kèm nội dung để được hỗ trợ trực tiếp.'
     )

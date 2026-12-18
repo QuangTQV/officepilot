@@ -23,7 +23,7 @@ from apps.telegram_gateway.job_api import (
     post_chat_file,
     post_document_upload,
     post_job_api,
-    send_feedback,
+    record_feedback,
 )
 from apps.telegram_gateway.rate_limit import allow_message
 
@@ -189,8 +189,12 @@ def build_bot(token: str, bot_name: str) -> tuple[Bot, Dispatcher]:
         if not allow_message("telegram", callback.from_user.id):
             await callback.answer("Anh/chị thao tác quá nhanh, vui lòng chờ.", show_alert=True)
             return
-        text = await send_feedback("telegram", callback.from_user.id, bot_name, callback.data)
+        recorded, text = await record_feedback(
+            "telegram", callback.from_user.id, bot_name, callback.data
+        )
         await callback.answer(text, show_alert=len(text) > 60)
+        if not recorded:
+            return  # keep the buttons so the person can try again
         try:
             await callback.message.edit_reply_markup(reply_markup=None)
         except Exception:

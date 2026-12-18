@@ -166,3 +166,60 @@ async def test_rating_and_quality_numbers_on_postgres():
         assert actions.count("answer_feedback") >= 3
         assert "assistant_feedback_reviewed" in actions
     await engine.dispose()
+
+
+@pytest.mark.parametrize("recorded", [True, False])
+async def test_discord_rating_uses_the_senders_role_bot(monkeypatch, recorded):
+    """The Discord client runs as one "unified" bot; Core only accepts employee/executive."""
+    import discord
+
+    from apps.telegram_gateway import discord_gateway
+
+    def core(request: httpx.Request) -> httpx.Response:
+        body = request.read().decode()
+        authorized = '"bot":"employee"' in body.replace(" ", "")
+        return httpx.Response(200, json={"authorized": authorized, "reason": "role"})
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        discord_gateway.httpx,
+        "AsyncClient",
+        lambda **kw: real_client(transport=httpx.MockTransport(core), **kw),
+    )
+    sent = []
+
+    async def fake_record(platform, user_id, bot, data):
+        sent.append((platform, bot, data))
+        return recorded, "ok" if recorded else "thử lại"
+
+    monkeypatch.setattr(discord_gateway, "record_feedback", fake_record)
+    calls = []
+
+    class Response:
+        async def defer(self, **kw):
+            calls.append("defer")
+
+    class Followup:
+        async def send(self, text, **kw):
+            calls.append(("followup", text))
+
+    async def edit_original_response(**kw):
+        calls.append(("remove_buttons", kw))
+
+    job = uuid.uuid4()
+    interaction = SimpleNamespace(
+        type=discord.InteractionType.component,
+        data={"custom_id": f"fb:up:{job.hex}"},
+        guild=None,
+        user=SimpleNamespace(id=4242),
+        response=Response(),
+        followup=Followup(),
+        edit_original_response=edit_original_response,
+    )
+    client = discord_gateway.build_discord_client("unified")
+    await client.on_interaction(interaction)
+
+    assert sent == [("discord", "employee", f"fb:up:{job.hex}")]
+    assert calls[0] == "defer"
+    removed = ("remove_buttons", {"view": None}) in calls
+    assert removed is recorded  # a failed rating keeps its buttons for another try

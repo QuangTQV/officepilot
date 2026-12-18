@@ -187,3 +187,7 @@ Cập nhật: 2026-12-15. Memory là tóm tắt trạng thái, không thay thế
 - Máy Mac này giờ có máy in thật (HP LaserJet M211dw): khi thử đừng xác nhận lệnh in. Một lệnh in thử đã bị hủy giữa chừng.
 - Test: tests/test_desktop_complex_tasks.py, test_agent_loop.py (retry). Còn: model đôi khi gọi người khác là "anh/chị + tên"; đôi khi bịa file_id cho analyze_table (bị chặn bởi schema).
 
+
+## 2026-12-18 – Sửa nút 👍/👎 trên Discord
+- Discord client chạy tên bot `unified`, nhưng `/jobs/feedback` chỉ nhận `employee`/`executive` nên mọi lượt chấm trên Discord bị từ chối. Handler giờ xác định bot theo vai trò (`_resolve_role_bot`) như các nút khác, trả lời Discord bằng `defer()`, chỉ gỡ nút khi đã ghi nhận (`record_feedback` trả `(recorded, text)`); Telegram cũng giữ nút khi lỗi. Có log `Discord feedback button pressed` và cảnh báo khi Core từ chối.
+- Test: `test_discord_rating_uses_the_senders_role_bot` (tests/test_assistant_feedback.py).
