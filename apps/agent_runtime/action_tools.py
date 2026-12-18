@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import re
+import unicodedata
 import uuid
 from collections import Counter
 from datetime import date, datetime, timedelta
@@ -383,7 +384,11 @@ EDIT_SPREADSHEET = ToolSpec(
     description=(
         "Sửa giá trị một số ô trong file Excel (.xlsx) nằm trong thư mục HR_AI/workspace trên máy "
         "HR, lưu thành file MỚI (output_name, đuôi .xlsx), file gốc giữ nguyên. Không nhận công "
-        "thức (giá trị bắt đầu bằng '='). Chỉ dùng ô và giá trị người gửi nói rõ. Trả mã xác nhận."
+        "thức (giá trị bắt đầu bằng '='). Khi sửa theo người/điều kiện (\"dòng của DEMO-02\", "
+        "\"ai đi muộn từ 3 lần\"), KHÔNG tự đếm số dòng: dùng column (cột cần ghi, chữ cột hoặc "
+        "tên tiêu đề) + where {column, op, value}; hệ thống tự tìm mọi dòng thỏa điều kiện. Chỉ "
+        "dùng cell khi người gửi nói rõ địa chỉ ô. Giá trị ghi đúng nguyên văn người gửi. Trả mã "
+        "xác nhận."
     ),
     input_schema={
         "type": "object",
@@ -399,9 +404,23 @@ EDIT_SPREADSHEET = ToolSpec(
                     "properties": {
                         "sheet": {"type": "string", "minLength": 1, "maxLength": 100},
                         "cell": {"type": "string", "pattern": "^[A-Za-z]{1,3}[1-9][0-9]{0,6}$"},
+                        "column": {"type": "string", "minLength": 1, "maxLength": 100},
+                        "where": {
+                            "type": "object",
+                            "properties": {
+                                "column": {"type": "string", "minLength": 1, "maxLength": 100},
+                                "op": {
+                                    "type": "string",
+                                    "enum": ["eq", "ne", "gt", "gte", "lt", "lte", "contains"],
+                                },
+                                "value": {"type": ["string", "number"]},
+                            },
+                            "required": ["column", "op", "value"],
+                            "additionalProperties": False,
+                        },
                         "value": {"type": ["string", "number", "boolean", "null"]},
                     },
-                    "required": ["sheet", "cell", "value"],
+                    "required": ["sheet", "value"],
                     "additionalProperties": False,
                 },
             },
@@ -449,8 +468,11 @@ PRINT_DOCUMENT = ToolSpec(
     description=(
         "In một file PDF/DOCX trên máy HR (thư mục HR_AI/contracts, HR_AI/documents hoặc "
         "HR_AI/workspace). Bỏ printer_name khi người gửi không nói máy in: nếu máy HR chỉ có một "
-        "máy in thì dùng máy đó, nếu nhiều thì hỏi lại. copies từ 1 đến 5. Trả mã xác nhận; "
-        "chỉ gửi lệnh in sau khi người gửi xác nhận."
+        "máy in thì dùng máy đó, nếu nhiều thì hỏi lại. copies từ 1 đến 5. In giấy tờ đã có "
+        "(\"in biên bản/hợp đồng của X\"): tìm file bằng fs_search trước (có cả PDF và DOCX "
+        "cùng tên thì in bản PDF, không hỏi lại), chỉ soạn mới khi "
+        "không tìm thấy và người gửi muốn soạn. Trả mã xác nhận; chỉ gửi lệnh in sau khi "
+        "người gửi xác nhận."
     ),
     input_schema={
         "type": "object",
@@ -895,25 +917,41 @@ async def _count_working_days(session: AsyncSession, args: dict[str, Any]) -> di
         holidays,
     )
     skipped = []
+    counted = []
     current = start
     while current <= end:
+        label = f"{WEEKDAYS[current.weekday()]} {current:%d/%m}"
         if current in holidays:
-            skipped.append(f"{current:%d/%m} (ngày lễ)")
+            skipped.append(f"{label} (ngày lễ)")
         elif current.weekday() not in weekdays:
-            skipped.append(f"{WEEKDAYS[current.weekday()]} {current:%d/%m}")
+            skipped.append(label)
+        else:
+            counted.append(label)
         current += timedelta(days=1)
-    return {
+    result = {
         "working_days": days,
         "period": describe_period(
             start, end, args.get("start_session") or "full", args.get("end_session") or "full"
         ),
+        "counted": counted[:40],
         "not_counted": skipped[:40],
         "note": (
-            "Theo lịch làm việc và ngày lễ HR đã cấu hình; số phép thực trừ do HR chốt. Nếu "
-            "người gửi đang xin nghỉ (không chỉ hỏi số ngày), gọi submit_leave_request với "
-            "khoảng này ngay, không hỏi lại."
+            "Theo lịch làm việc và ngày lễ HR đã cấu hình; số phép thực trừ do HR chốt. Chỉ nêu "
+            "đúng các ngày trong counted/not_counted, không tự suy thêm. Nếu người gửi đang xin "
+            "nghỉ (không chỉ hỏi số ngày), gọi submit_leave_request với khoảng này ngay."
         ),
     }
+    unset_years = sorted(
+        {start.year, end.year} - {holiday.year for holiday in holidays}
+    )
+    if unset_years:
+        result["holidays_missing_for_years"] = unset_years
+        result["holiday_note"] = (
+            f"HR chưa nhập ngày lễ của năm {', '.join(map(str, unset_years))}, nên ngày lễ "
+            "trong khoảng này (nếu có) đang bị tính như ngày làm việc. Nói rõ điều này với "
+            "người gửi."
+        )
+    return result
 
 
 async def _schedule_reminder(
@@ -1488,6 +1526,137 @@ async def _prepare_desktop(
     return _confirmation(prepared, note)
 
 
+_ROW_LINE = re.compile(r"^Dòng (\d+): (.*)$")
+_CELL_PART = re.compile(r"^([A-Z]{1,3})=(.*)$", re.S)
+
+
+async def _spreadsheet_rows(source_path: str) -> dict[str, dict[int, dict[str, str]]] | None:
+    """Sheet -> row -> column -> value, read through the Desktop Agent; None if unreadable."""
+    try:
+        data = await desktop_client.desktop_call(
+            "/office/read", {"path": source_path, "max_chars": 20000}, timeout=30
+        )
+    except desktop_client.DesktopError:
+        return None
+    content = str((data or {}).get("content") or "")
+    sheets: dict[str, dict[int, dict[str, str]]] = {}
+    current: dict[int, dict[str, str]] | None = None
+    for line in content.splitlines():
+        if line.startswith("[Sheet: ") and line.endswith("]"):
+            current = sheets.setdefault(line[len("[Sheet: ") : -1], {})
+            continue
+        match = _ROW_LINE.match(line)
+        if current is None or match is None:
+            continue
+        cells: dict[str, str] = {}
+        for part in match.group(2).split(" | "):
+            cell = _CELL_PART.match(part)
+            if cell:
+                cells[cell.group(1)] = cell.group(2)
+        current[int(match.group(1))] = cells
+    return sheets or None
+
+
+def _describe_cell_edit(
+    edit: dict[str, Any], sheets: dict[str, dict[int, dict[str, str]]] | None
+) -> str:
+    """'T12!F3 (dòng 3: DEMO-02 · Lê Văn Thử; hiện: trống) → value', so the row can be checked."""
+    target = f"{edit['sheet']}!{edit['cell']}"
+    new_value = "(xóa trống)" if edit["value"] in (None, "") else str(edit["value"])
+    if sheets is None:
+        return f"{target} → {new_value}"
+    match = re.fullmatch(r"([A-Z]{1,3})(\d+)", edit["cell"])
+    if match is None:
+        return f"{target} → {new_value}"
+    column, row = match.group(1), int(match.group(2))
+    cells = sheets.get(edit["sheet"], {}).get(row, {})
+    label = " · ".join(
+        value[:40] for key, value in sorted(cells.items(), key=lambda kv: (len(kv[0]), kv[0]))
+        if key != column
+    )
+    label = " · ".join(label.split(" · ")[:2]) if label else "dòng trống"
+    current = cells.get(column)
+    now = f"hiện: {current[:40]}" if current else "hiện đang trống"
+    return f"{target} (dòng {row}: {label}; {now}) → {new_value}"
+
+
+def _fold(text: str) -> str:
+    decomposed = unicodedata.normalize("NFD", text.replace("đ", "d").replace("Đ", "D"))
+    plain = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    return " ".join(plain.casefold().split())
+
+
+def _number(text: Any) -> float | None:
+    try:
+        return float(str(text).strip().replace(",", "."))
+    except ValueError:
+        return None
+
+
+def _column_letter(rows: dict[int, dict[str, str]], column: str) -> str:
+    """A column given as its letter or as its header text in the first row."""
+    wanted = column.strip()
+    if re.fullmatch(r"[A-Za-z]{1,3}", wanted):
+        return wanted.upper()
+    if rows:
+        header = rows[min(rows)]
+        for letter, title in header.items():
+            if _fold(title) == _fold(wanted):
+                return letter
+    raise ValueError(f"Không thấy cột '{column}' trong dòng tiêu đề.")
+
+
+def _matches(cell: str | None, op: str, target: Any) -> bool:
+    if op in {"gt", "gte", "lt", "lte"}:
+        left, right = _number(cell), _number(target)
+        if left is None or right is None:
+            return False
+        return {
+            "gt": left > right,
+            "gte": left >= right,
+            "lt": left < right,
+            "lte": left <= right,
+        }[op]
+    left_num, right_num = _number(cell), _number(target)
+    if op in {"eq", "ne"} and left_num is not None and right_num is not None:
+        equal = left_num == right_num
+    else:
+        equal = _fold(cell or "") == _fold(str(target))
+    if op == "eq":
+        return equal
+    if op == "ne":
+        return not equal
+    return _fold(str(target)) in _fold(cell or "")
+
+
+def _cells_where(
+    sheets: dict[str, dict[int, dict[str, str]]], sheet: str, edit: dict[str, Any]
+) -> list[str]:
+    """The cells of one column on every data row that meets the condition, found by code."""
+    rows = sheets.get(sheet)
+    if rows is None:
+        raise ValueError(f"File không có sheet {sheet}.")
+    where = edit.get("where")
+    if not isinstance(where, dict):
+        raise ValueError("Mỗi mục cần cell, hoặc column kèm where để chọn dòng.")
+    if not edit.get("column"):
+        raise ValueError(
+            "Thiếu column: cột sẽ được ghi giá trị (chữ cột như 'F' hoặc tên tiêu đề như "
+            "'Ghi chú'); where chỉ dùng để chọn dòng."
+        )
+    target = _column_letter(rows, str(edit["column"]))
+    key = _column_letter(rows, str(where.get("column", "")))
+    header_row = min(rows) if rows else 0
+    found = [
+        f"{target}{row}"
+        for row, cells in sorted(rows.items())
+        if row != header_row and _matches(cells.get(key), str(where.get("op")), where.get("value"))
+    ]
+    if not found:
+        raise ValueError("Không có dòng nào thỏa điều kiện; kiểm tra lại cột và giá trị.")
+    return found
+
+
 async def _edit_spreadsheet(
     session: AsyncSession, user: User, args: dict[str, Any], platform, platform_user_id
 ) -> dict[str, Any]:
@@ -1495,24 +1664,52 @@ async def _edit_spreadsheet(
         output = _output_name(args.get("output_name", ""), ".xlsx")
     except ValueError as exc:
         return {"error": str(exc)}
-    edits: list[dict[str, Any]] = []
-    seen: set[tuple[str, str]] = set()
-    for edit in args.get("edits") or []:
-        cell = str(edit.get("cell", "")).upper()
-        sheet = str(edit.get("sheet", "")).strip()
+    requested = list(args.get("edits") or [])
+    for edit in requested:
         value = edit.get("value")
-        if not _CELL.fullmatch(cell) or not sheet:
-            return {"error": f"Ô không hợp lệ: {sheet}!{cell}"}
         if isinstance(value, str) and value.lstrip().startswith("="):
             return {"error": "Không nhập công thức mới vào Excel; chỉ ghi giá trị."}
-        if (sheet, cell) in seen:
-            return {"error": f"Ô {sheet}!{cell} bị sửa hai lần."}
-        seen.add((sheet, cell))
-        edits.append({"sheet": sheet, "cell": cell, "value": value})
+    needs_rows = any(not edit.get("cell") for edit in requested)
+    sheets = await _spreadsheet_rows(args["source_path"])
+    if needs_rows and sheets is None:
+        return {"error": "Chưa đọc được file Excel để tìm dòng cần sửa."}
+    edits: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for edit in requested:
+        sheet = str(edit.get("sheet", "")).strip()
+        value = edit.get("value")
+        if edit.get("cell") and edit.get("where"):
+            return {
+                "error": "Mỗi mục chỉ dùng một cách: cell (ô cụ thể) hoặc column + where "
+                "(chọn dòng theo điều kiện), không dùng cả hai."
+            }
+        if edit.get("cell"):
+            cells = [str(edit["cell"]).upper()]
+        else:
+            try:
+                cells = _cells_where(sheets or {}, sheet, edit)
+            except ValueError as exc:
+                return {"error": str(exc), "sheets": sorted(sheets or {})[:20]}
+        for cell in cells:
+            if not _CELL.fullmatch(cell) or not sheet:
+                return {"error": f"Ô không hợp lệ: {sheet}!{cell}"}
+            if (sheet, cell) in seen:
+                return {"error": f"Ô {sheet}!{cell} bị sửa hai lần."}
+            seen.add((sheet, cell))
+            edits.append({"sheet": sheet, "cell": cell, "value": value})
     if not edits:
         return {"error": "Chưa có ô nào cần sửa."}
+    if len(edits) > 50:
+        return {"error": "Một lần chỉ sửa tối đa 50 ô; hãy thu hẹp điều kiện."}
     payload = {"source_path": args["source_path"], "output_name": output, "edits": edits}
-    shown = "; ".join(f"{e['sheet']}!{e['cell']} = {e['value']}" for e in edits[:10])
+    if sheets is not None:
+        missing = sorted({e["sheet"] for e in edits} - set(sheets))
+        if missing:
+            return {
+                "error": f"File không có sheet {', '.join(missing)}.",
+                "sheets": sorted(sheets)[:20],
+            }
+    shown = "; ".join(_describe_cell_edit(e, sheets) for e in edits[:10])
     more = f" (và {len(edits) - 10} ô khác)" if len(edits) > 10 else ""
     return await _prepare_desktop(
         session,
@@ -1521,8 +1718,11 @@ async def _edit_spreadsheet(
         payload,
         f"Sửa {len(edits)} ô trong {_file_name(args['source_path'])} → file mới {output}: "
         f"{shown}{more}",
-        "Chưa sửa gì. Liệt kê các ô và giá trị để người gửi kiểm tra, đưa nguyên văn lệnh xác "
-        "nhận; sau khi xác nhận hệ thống tạo file mới, file gốc giữ nguyên.",
+        "Chưa sửa gì. Chép nguyên phần summary (mỗi ô kèm dòng của ai và giá trị hiện tại) để "
+        "người gửi kiểm tra đúng dòng, đưa nguyên văn lệnh xác nhận; sau khi xác nhận hệ thống "
+        "tạo file mới trong thư mục HR_AI/workspace, file gốc giữ nguyên. Không nói là đã sửa "
+        "trước khi người gửi xác nhận. Nếu dòng trong summary không phải dòng người gửi "
+        "muốn sửa thì soạn lại với đúng ô.",
         platform,
         platform_user_id,
     )
@@ -1562,7 +1762,9 @@ async def _transform_pdf(
         "pdf_transform",
         payload,
         f"{label} → file mới {output}",
-        "Chưa xử lý. Nêu thao tác và tên file kết quả, đưa nguyên văn lệnh xác nhận; file gốc "
+        "Chưa xử lý, không nói là đã làm. Sau khi xác nhận, file mới nằm trong thư mục "
+        "HR_AI/workspace (không phải thư mục của file gốc). Nêu thao tác và tên file kết quả, "
+        "đưa nguyên văn lệnh xác nhận; file gốc "
         "giữ nguyên.",
         platform,
         platform_user_id,
@@ -1582,6 +1784,16 @@ async def _print_document(
     session: AsyncSession, user: User, args: dict[str, Any], platform, platform_user_id
 ) -> dict[str, Any]:
     copies = int(args.get("copies") or 1)
+    path = str(args["path"])
+    if path.casefold().endswith(".docx"):
+        # A drafted document is saved as DOCX and PDF; print the PDF so the layout is fixed.
+        sibling = path[: -len(".docx")] + ".pdf"
+        try:
+            await desktop_client.desktop_call("/print/inspect", {"path": sibling}, timeout=30)
+            path = sibling
+        except desktop_client.DesktopError:
+            pass
+    args = {**args, "path": path}
     try:
         inspected = await desktop_client.desktop_call(
             "/print/inspect", {"path": args["path"]}, timeout=30
@@ -1620,8 +1832,9 @@ async def _print_document(
         "print_file",
         payload,
         f"In {copies} bản {inspected.get('name') or _file_name(args['path'])} tại máy in {printer}",
-        "Chưa in. Nêu tên file, máy in, số bản và đưa nguyên văn lệnh xác nhận. Nếu file bị sửa "
-        "sau bước này, lệnh in sẽ bị từ chối.",
+        "Chưa in, không nói là đã in. Mỗi yêu cầu in chỉ tạo một lệnh in (bản PDF), không gọi "
+        "lại cho bản DOCX cùng tên. Nêu tên file, máy in, số bản và đưa nguyên văn lệnh xác "
+        "nhận. Nếu file bị sửa sau bước này, lệnh in sẽ bị từ chối.",
         platform,
         platform_user_id,
     )

@@ -777,3 +777,44 @@ def test_reset_request_matches_only_whole_message() -> None:
     assert is_reset_request("!NEW")
     assert not is_reset_request("bắt đầu lại từ ngày 21/12 cho em nghỉ")
     assert not is_reset_request("Quy định đi muộn thế nào?")
+
+
+async def test_a_hung_model_call_is_retried_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = []
+
+    class HangsOnceProvider:
+        async def chat(self, req: ChatRequest) -> ChatResponse:
+            raise AssertionError("chat_stream should be called")
+
+        async def chat_stream(
+            self,
+            req: ChatRequest,
+            *,
+            on_text_delta: Callable[[str], Awaitable[None]] | None = None,
+        ) -> ChatResponse:
+            calls.append(1)
+            if len(calls) == 1:
+                await asyncio.sleep(5)
+            return ChatResponse([Block("text", text="Xong")], "end_turn")
+
+        async def health(self) -> HealthStatus:
+            return HealthStatus(True)
+
+        def capabilities(self) -> Capabilities:
+            return Capabilities()
+
+    gateway = _make_gateway(tmp_path, monkeypatch, HangsOnceProvider())
+
+    async def noop_val(_n: str, args: dict[str, Any]) -> dict[str, Any]:
+        return args
+
+    async def noop_exec(_n: str, _args: dict[str, Any]) -> dict[str, Any]:
+        return {}
+
+    result = await run_agent_turn(
+        gateway, [], "Chậm", noop_exec, noop_val, config=AgentConfig(turn_timeout_s=1)
+    )
+    assert result.stopped_reason == "end_turn" and result.text == "Xong"
+    assert len(calls) == 2

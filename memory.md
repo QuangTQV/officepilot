@@ -177,3 +177,13 @@ Cập nhật: 2026-12-15. Memory là tóm tắt trạng thái, không thay thế
 - `get_usage_help` (action_tools.py) tra `docs/help/{nhan-vien,hcns,quan-tri}.md` qua `services/usage_help.py`: chia theo mục `## `, khớp từ có dấu (không nhầm "cấu"/"câu"), lọc hướng dẫn theo quyền (HCNS: leave.verify.resolve/hr.handoff.manage/…; quản trị: system.llm.manage/rbac.manage/system.backup.manage). Kèm cấu hình hiện tại (tên trợ lý, chế độ xin nghỉ).
 - Prompt: câu hỏi cách dùng/lệnh/cấu hình gọi get_usage_help, không web_search. Thử Qwen: liên kết Discord, lệnh Telegram/Discord, /new trả lời đúng; nhân viên hỏi cấu hình Gmail được báo không có hướng dẫn.
 - Cần giữ docs/help khớp với tính năng khi sửa menu, lệnh.
+
+## 2026-12-18 – Thử Desktop Agent với việc nhiều bước
+- Thử qua bot thật (Qwen 9B, OpenRouter) bằng tài khoản HR thử `telegram_user_id=9100000001` (không có chat thật, đã tắt sau khi thử) và file giả trong `hr_agent_sandbox/HR_AI/workspace/demo`.
+- Sửa: `fs_search` không phân biệt dấu/dấu gạch (`fold_name` trong desktop_agent/service.py), trả `similar_files` khi không khớp đủ; đọc file thiếu trả 404, tool báo đúng lý do (`_file_tool_error`) và gợi ý file cùng tên (`_similar_files`).
+- `office_read` Excel ghi `Dòng N: A=… | F=…`; `edit_spreadsheet` nhận `column` + `where {column, op, value}` để code tự chọn dòng (`_cells_where`), summary nêu dòng của ai và giá trị hiện tại (`_describe_cell_edit`); worker giữ chính tả người gửi cho giá trị ô (`with_senders_wording`).
+- Worker luôn gắn summary và mã của bản nháp mới nhất (`with_confirmation_code`), bỏ đường dẫn máy khỏi câu trả lời (`without_internal_paths`), mỗi giấy tờ chỉ một lệnh in trong một yêu cầu (`print_key`); in DOCX đã có bản PDF cùng tên thì in PDF.
+- `count_working_days` trả `counted` và `holidays_missing_for_years` (lịch lễ 2027 chưa nhập). Agent loop gọi lại model một lần khi một lần gọi bị quá thời gian.
+- Máy Mac này giờ có máy in thật (HP LaserJet M211dw): khi thử đừng xác nhận lệnh in. Một lệnh in thử đã bị hủy giữa chừng.
+- Test: tests/test_desktop_complex_tasks.py, test_agent_loop.py (retry). Còn: model đôi khi gọi người khác là "anh/chị + tên"; đôi khi bịa file_id cho analyze_table (bị chặn bởi schema).
+

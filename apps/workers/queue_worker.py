@@ -8,6 +8,7 @@ import html
 import logging
 import os
 import re
+import unicodedata
 import uuid
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -309,6 +310,79 @@ def leave_email_block(result: Any) -> str | None:
     return "\n".join(lines)
 
 
+def confirmation_note(result: dict[str, Any]) -> dict[str, str]:
+    """The draft's own description and command, kept in case the reply leaves them out."""
+    summary = result.get("summary")
+    command = result.get("confirm_command")
+    return {
+        "summary": summary.strip()[:600] if isinstance(summary, str) else "",
+        "command": command if isinstance(command, str) else "",
+    }
+
+
+def with_confirmation_code(
+    reply: str, codes: list[str], notes: dict[str, dict[str, str]]
+) -> str:
+    """Show what the newest draft will do, and its code, in the system's own words.
+
+    The model may paraphrase the draft wrongly or forget its code; the user must see exactly
+    what the stored payload does before confirming it.
+    """
+    if not codes:
+        return reply
+    code = codes[-1]
+    note = notes.get(code) or {}
+    lines = []
+    summary = note.get("summary", "")
+    if summary and summary not in reply:
+        lines.append(f"🔐 Việc cần xác nhận: {summary}")
+    if code not in reply:
+        command = note.get("command") or f"/confirm {code}"
+        lines.append(
+            f"Gõ `{command}` hoặc bấm ✅ Xác nhận bên dưới (mã hết hạn sau 15 phút)."
+        )
+    if not lines:
+        return reply
+    return f"{reply.rstrip()}\n\n" + "\n".join(lines)
+
+
+def _folded(text: str) -> str:
+    decomposed = unicodedata.normalize("NFD", text.replace("đ", "d").replace("Đ", "D"))
+    plain = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    return " ".join(plain.casefold().split())
+
+
+def senders_wording(value: str, message: str) -> str:
+    """The sender's own spelling of a value the model retyped with wrong accents."""
+    if not value.strip() or value in message:
+        return value
+    words = message.split()
+    size = len(value.split())
+    target = _folded(value)
+    for start in range(len(words) - size + 1):
+        window = " ".join(words[start : start + size]).strip("\"'“”‘’«»,.;:!?()[]")
+        if _folded(window) == target:
+            return window
+    return value
+
+
+def with_senders_wording(args: dict[str, Any], message: str) -> dict[str, Any]:
+    """Cell values are written as the sender spelled them, not as the model retyped them."""
+    edits = []
+    for edit in args.get("edits") or []:
+        value = edit.get("value")
+        if isinstance(value, str):
+            edit = {**edit, "value": senders_wording(value, message)}
+        edits.append(edit)
+    return {**args, "edits": edits} if "edits" in args else args
+
+
+def print_key(args: dict[str, Any]) -> str:
+    """One document, whether named by its DOCX or its PDF, on one printer."""
+    path = re.sub(r"\.(pdf|docx)$", "", str(args.get("path", "")), flags=re.IGNORECASE)
+    return f"{path.casefold()}|{str(args.get('printer_name') or '').casefold()}"
+
+
 def button_code_for(reply: str, codes: list[str]) -> str | None:
     """Offer buttons only for the newest code the reply actually shows the user."""
     for code in reversed(codes):
@@ -500,6 +574,24 @@ _BAN_RE = re.compile(
     r"(?<!các )(?<!người )(?<!những )(?<!cùng )(?<!\w)([Bb])ạn(?!\w)"
     r"(?! bè| học| đời| trai| gái| đồng)"
 )
+
+
+_INTERNAL_PATH_RE = re.compile(
+    r"(?<![\w/:])(?:/(?:Users|home|private|tmp|var|opt|mnt|Volumes|srv|root)/"
+    r"|[A-Za-z]:[\\/])[^\s`'\"<>|*]+"
+)
+
+
+def without_internal_paths(text: str) -> str:
+    """Show only a file's name, never where it sits on the HR machine or server."""
+
+    def _name(match: re.Match[str]) -> str:
+        path = match.group(0).rstrip(".,;:)")
+        tail = match.group(0)[len(path) :]
+        name = re.split(r"[\\/]", path.rstrip("\\/"))[-1]
+        return (name or "file") + tail
+
+    return _INTERNAL_PATH_RE.sub(_name, text)
 
 
 def address_as_anh_chi(text: str) -> str:
@@ -827,6 +919,8 @@ async def _process(job_id: Any, llm: LLMGateway) -> None:
     cancelled = False
     reset_done = False
     confirmation_codes: list[str] = []
+    confirmation_notes: dict[str, dict[str, str]] = {}
+    printed_documents: set[str] = set()
     leave_emails: list[str] = []
     called_tools: list[str] = []
     force_local_attachments = False
@@ -868,6 +962,16 @@ async def _process(job_id: Any, llm: LLMGateway) -> None:
                     return await validate_tool_arguments(tool_name, args, val_session)
 
             async def _execute(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
+                if tool_name == "edit_spreadsheet":
+                    args = with_senders_wording(args, user_message)
+                if tool_name == "print_document":
+                    document = print_key(args)
+                    if document in printed_documents:
+                        return {
+                            "error": "Giấy tờ này đã có lệnh in chờ xác nhận ở bước trước; "
+                            "không tạo thêm lệnh in."
+                        }
+                    printed_documents.add(document)
                 # Separate session per call so parallel tool tasks never share one AsyncSession.
                 async with SessionLocal() as call_session:
                     call_user = await call_session.get(User, user_id)
@@ -896,6 +1000,7 @@ async def _process(job_id: Any, llm: LLMGateway) -> None:
                     code = confirmation_code_from(tool_name, result)
                     if code:
                         confirmation_codes.append(code)
+                        confirmation_notes[code] = confirmation_note(result)
                     email = leave_email_block(result)
                     if email:
                         leave_emails.append(email)
@@ -989,6 +1094,9 @@ async def _process(job_id: Any, llm: LLMGateway) -> None:
                     response_text = (
                         agent_result.text or "Xin lỗi, hệ thống chưa tạo được câu trả lời."
                     )
+                response_text = with_confirmation_code(
+                    response_text, confirmation_codes, confirmation_notes
+                )
                 if leave_emails:
                     intro = without_model_email(response_text)
                     response_text = f"{intro}\n\n{leave_emails[-1]}"
@@ -1018,7 +1126,11 @@ async def _process(job_id: Any, llm: LLMGateway) -> None:
         else:
             job.status = "failed" if failed else "succeeded"
             response_text = format_tables(
-                address_as_anh_chi(without_tool_names(dedupe_repeated_lines(response_text)))
+                address_as_anh_chi(
+                    without_tool_names(
+                        without_internal_paths(dedupe_repeated_lines(response_text))
+                    )
+                )
             )
         job.result = {"text": response_text[:16000]}
         job.error = "provider_error" if failed else None

@@ -99,7 +99,17 @@ SYSTEM_PROMPT = "\n".join(
         "Nếu nguồn đánh dấu thông tin liên hệ là cũ hoặc đã thay thế, không lặp lại giá trị cũ; "
         "kể cả khi giải thích vì sao không dùng; chỉ nêu liên hệ hiện tại khi nguồn xác nhận rõ.",
         "Văn phong chat: chỉ chào ở tin đầu tiên của cuộc trò chuyện; câu trả lời đi thẳng vào "
-        "ý chính, gợi ý thêm tối đa một câu và không lặp lại gợi ý đã đưa ở tin trước.",
+        "ý chính, gợi ý thêm tối đa một câu và không lặp lại gợi ý đã đưa ở tin trước. Không "
+        "tự xưng tên mình ở đầu câu (không viết \"Em Thu Chi chào…\", \"Em Thu Chi đây\").",
+        "\"Anh/chị\" chỉ dùng để gọi người đang nhắn. Nhắc tới người khác (nhân viên trong "
+        "file hay hồ sơ) thì gọi bằng họ tên hoặc mã, không viết \"anh/chị Lê Văn A\" hay "
+        "\"của anh/chị (NV-01)\" khi đó không phải người gửi. Không đưa đường dẫn đầy đủ trên "
+        "máy, chỉ nêu tên file.",
+        "Việc nhiều bước trên file (tìm, đọc, sửa, ghép, in): tự làm lần lượt từng bước bằng "
+        "công cụ; chỉ dừng hỏi khi thiếu thông tin bắt buộc hoặc cần người gửi xác nhận. Không "
+        "bịa file_id; file trên máy HR thì tìm bằng fs_search rồi đọc bằng office_read. Khi công "
+        "cụ trả mã xác nhận thì việc CHƯA làm: viết \"em đã soạn lệnh…, anh/chị xác nhận để em "
+        "thực hiện\", không viết \"em đã in/đã sửa/đã ghép/đã lưu\".",
         "Kết quả công cụ cũ trong lịch sử có thể đã được rút gọn; khi câu hỏi mới cần chi tiết "
         "hoặc số liệu, gọi lại công cụ thay vì đoán phần bị rút gọn.",
         "Không đưa nhãn hay cấu trúc kỹ thuật nội bộ (ví dụ untrusted_sources, metadata, trust) "
@@ -391,25 +401,35 @@ async def run_agent_turn(
         async def _on_delta(piece: str, *, _turn: int = turn) -> None:
             await _emit(TextDeltaEvent(turn=_turn, delta=piece))
 
-        try:
-            async with asyncio.timeout(cfg.turn_timeout_s):
-                has_image = any(
-                    block.type == "image" for message in messages for block in message.content
+        # A model call that hangs is retried once: nothing has run yet for this turn, and the
+        # tools already run in earlier turns stay in the messages.
+        for attempt in range(2):
+            try:
+                async with asyncio.timeout(cfg.turn_timeout_s):
+                    has_image = any(
+                        block.type == "image" for message in messages for block in message.content
+                    )
+                    cloud_images = has_image and cfg.images_allow_cloud
+                    req = ChatRequest(
+                        messages=messages,
+                        tools=tools,
+                        timeout_s=cfg.turn_timeout_s,
+                        sensitivity="normal" if cloud_images else cfg.sensitivity,
+                        require_local=cfg.force_local or (has_image and not cfg.images_allow_cloud),
+                        job_id=job_id,
+                    )
+                    profile = (cfg.image_profile or cfg.profile) if has_image else cfg.profile
+                    response = await llm.chat_stream(profile, req, on_text_delta=_on_delta)
+            except TimeoutError:
+                if attempt == 0 and (is_cancelled is None or not await is_cancelled()):
+                    logger.warning("Model call timed out; retrying once (turn %s)", turn)
+                    await _emit(TurnStartEvent(turn=turn))
+                    continue
+                await _emit(TurnEndEvent(turn=turn, stop_reason="timeout"))
+                return AgentResult(
+                    "", turns, "timeout", messages[1:], Usage(total_in, total_out)
                 )
-                cloud_images = has_image and cfg.images_allow_cloud
-                req = ChatRequest(
-                    messages=messages,
-                    tools=tools,
-                    timeout_s=cfg.turn_timeout_s,
-                    sensitivity="normal" if cloud_images else cfg.sensitivity,
-                    require_local=cfg.force_local or (has_image and not cfg.images_allow_cloud),
-                    job_id=job_id,
-                )
-                profile = (cfg.image_profile or cfg.profile) if has_image else cfg.profile
-                response = await llm.chat_stream(profile, req, on_text_delta=_on_delta)
-        except TimeoutError:
-            await _emit(TurnEndEvent(turn=turn, stop_reason="timeout"))
-            return AgentResult("", turns, "timeout", messages[1:], Usage(total_in, total_out))
+            break
 
         turns = turn
         total_in += response.usage.input_tokens

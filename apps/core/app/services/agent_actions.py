@@ -563,10 +563,10 @@ async def _execute_document(
         ip_or_channel=f"{item.platform}_gateway",
     )
     if sent:
-        return f"Đã soạn {template.name} và gửi file cho bạn ở tin nhắn này."
+        return f"Đã soạn {template.name} và gửi file cho anh/chị ở tin nhắn này."
     return (
         f"Đã soạn {template.name} và lưu trên máy HR (thư mục HR_AI/documents) nhưng chưa gửi "
-        "được file qua chat; HR sẽ gửi giúp bạn."
+        "được file qua chat; anh/chị lấy file trong thư mục đó hoặc nhờ HR gửi giúp."
     )
 
 

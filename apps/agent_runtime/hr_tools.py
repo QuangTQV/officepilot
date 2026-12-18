@@ -7,6 +7,7 @@ import re
 import uuid
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from pathlib import PurePosixPath
 from typing import Any
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
@@ -351,7 +352,9 @@ READ_CHAT_FILE = ToolSpec(
 ANALYZE_TABLE = ToolSpec(
     name="analyze_table",
     description=(
-        "Phân tích bảng trong file XLSX/CSV người dùng gửi; tự nhận diện dòng tiêu đề khi rõ, "
+        "Phân tích bảng trong file XLSX/CSV người dùng GỬI QUA CHAT (cần file_id từ tin nhắn; "
+        "file trên máy HR tìm được bằng fs_search thì đọc bằng office_read, không dùng công cụ "
+        "này); tự nhận diện dòng tiêu đề khi rõ, "
         "nếu mơ hồ hãy chọn sheet và header_row dựa trên metadata file. "
         "Không có phép nào thì trả về cột, "
         "kiểu dữ liệu và vài dòng mẫu; có filters/group_by/aggregates/sort thì tính trên toàn "
@@ -786,6 +789,37 @@ def _configured_data_tool_spec(tool: ConfiguredDataTool) -> ToolSpec:
             "additionalProperties": False,
         },
     )
+
+
+async def _similar_files(user: User, path: str) -> list[str]:
+    """Files whose names match a missing path's name, wherever they are in the allowed area."""
+    stem = PurePosixPath(path.replace("\\", "/")).stem
+    if not stem.strip():
+        return []
+    response = await _post_core_desktop(
+        user, "fs/search", {"query": stem, "limit": 5}, timeout=30
+    )
+    if response is None or not response.is_success:
+        return []
+    data = response.json() or {}
+    found = [str(item.get("path")) for item in data.get("results") or [] if item.get("path")]
+    return (found or [str(p) for p in data.get("similar_files") or []])[:5]
+
+
+def _file_tool_error(name: str, status_code: int) -> str:
+    """Tell the model why a file tool failed, so it picks the right next step."""
+    if status_code == 404:
+        return "Không tìm thấy file này. Dùng fs_search để tìm đúng đường dẫn."
+    if status_code == 403:
+        return "File này nằm trong vùng bị chặn hoặc loại file không được phép đọc."
+    if status_code == 400 and name == "fs_read":
+        return (
+            "fs_read chỉ đọc file văn bản thuần (txt, csv, md…) dưới 2 MB. "
+            "Với DOCX, XLSX hoặc PDF hãy dùng office_read."
+        )
+    if status_code == 400:
+        return "File nằm ngoài thư mục được phép, quá lớn hoặc không đọc được."
+    return "Desktop Agent từ chối hoặc không thực hiện được thao tác."
 
 
 async def _post_core_desktop(
@@ -1588,10 +1622,24 @@ async def execute_hr_tool(
         if response is None:
             return {"error": "Core hoặc Desktop Agent chưa được cấu hình."}
         if not response.is_success:
-            return {"error": "Desktop Agent từ chối hoặc không thực hiện được thao tác."}
+            error: dict[str, Any] = {"error": _file_tool_error(name, response.status_code)}
+            if response.status_code == 404 and name != "fs_search":
+                similar = await _similar_files(user, str(args.get("path", "")))
+                if similar:
+                    error["similar_files"] = similar
+                    error["error"] = (
+                        "Không có file ở đường dẫn này. Có thể là một trong similar_files "
+                        "(ví dụ file kết quả nằm trong HR_AI/workspace)."
+                    )
+            return error
         result = response.json()
         if name == "office_read":
             return {"untrusted_document": result}
+        if name == "fs_search" and not result.get("results"):
+            result["note"] = (
+                "Không có file nào khớp đủ mọi từ. Thử tìm bằng ít từ hơn (ví dụ chỉ mã nhân "
+                "viên hoặc một từ khóa), hoặc dùng một file trong similar_files nếu đúng ý."
+            )
         return result
 
     if name in {LIST_STRUCTURED_DATASETS.name, ANALYZE_STRUCTURED_DATASET.name}:

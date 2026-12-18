@@ -232,7 +232,8 @@ async def test_desktop_actions_run_only_the_confirmed_payload(monkeypatch):
         assert "confirm_command" in drafted, drafted
         code = drafted["confirm_command"].split()[-1]
         await session.commit()
-        assert calls == []  # nothing runs before confirmation
+        # Only the read that describes the rows runs before confirmation; nothing is written.
+        assert [endpoint for endpoint, _ in calls] == ["/office/read"]
 
         item, message = await agent_actions.confirm_action(
             session, admin, "telegram", base, code
