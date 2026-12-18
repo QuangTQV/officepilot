@@ -878,7 +878,11 @@ async def _count_working_days(session: AsyncSession, args: dict[str, Any]) -> di
             start, end, args.get("start_session") or "full", args.get("end_session") or "full"
         ),
         "not_counted": skipped[:40],
-        "note": "Theo lịch làm việc và ngày lễ HR đã cấu hình; số phép thực trừ do HR chốt.",
+        "note": (
+            "Theo lịch làm việc và ngày lễ HR đã cấu hình; số phép thực trừ do HR chốt. Nếu "
+            "người gửi đang xin nghỉ (không chỉ hỏi số ngày), gọi submit_leave_request với "
+            "khoảng này ngay, không hỏi lại."
+        ),
     }
 
 

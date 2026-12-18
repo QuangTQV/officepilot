@@ -151,3 +151,8 @@
 - Quyền mới `documents.print` (in tài liệu trên máy HR) được cấp mặc định giống `contract.print`: HR và CEO. Superadmin (quản trị kỹ thuật) không có quyền ghi file/in qua chat; đổi trong **Vai trò & quyền** nếu cần.
 - Sửa Excel và xử lý PDF luôn tạo **file mới**, không ghi đè file gốc; qua chat giới hạn 50 ô mỗi lần, không nhận công thức. In tối đa 5 bản mỗi lệnh.
 - Hệ thống chỉ biết lệnh in đã được gửi tới hàng đợi máy in, không xác nhận được giấy đã in xong; bot nói rõ điều này.
+
+## Xin nghỉ qua chat: soạn email hay gửi thẳng HR (18/12/2026)
+- Mặc định `email_guide`: theo quy trình hiện tại nhân viên gửi email xin nghỉ cho HCNS, nên bot chỉ soạn sẵn email và hướng dẫn, không tạo mục nào cho HR. Superadmin chuyển sang `submit` để bot đưa yêu cầu vào hàng chờ xác minh sau khi người gửi xác nhận mã.
+- Email soạn sẵn chỉ dùng dữ liệu hồ sơ (họ tên, mã nhân viên) và điều người gửi nói (ngày, buổi, lý do); không tự thêm bàn giao công việc hay người thay thế. Ngày tháng trong lý do bị bỏ để email luôn có đúng hai ngày cho Gmail watcher đọc.
+- Chưa cấu hình email HCNS thì email ghi người nhận là "Phòng HCNS" để nhân viên tự điền.

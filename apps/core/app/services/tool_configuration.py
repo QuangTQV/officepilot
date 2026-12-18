@@ -11,6 +11,9 @@ LEAVE_AUTO_APPROVAL_KEY = "gmail_leave_auto_approval"
 MAX_LEAVE_AUTO_APPROVAL_DAYS = 366
 GMAIL_WATCHER_CONFIG_KEY = "gmail_watcher_config"
 LEAVE_CALENDAR_KEY = "leave_calendar_config"
+LEAVE_CHAT_KEY = "leave_chat_config"
+LEAVE_CHAT_MODES = ("email_guide", "submit")
+EMAIL_PATTERN = r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$"
 WEEKDAY_CODES = {"MON": 0, "TUE": 1, "WED": 2, "THU": 3, "FRI": 4, "SAT": 5, "SUN": 6}
 
 
@@ -98,6 +101,42 @@ async def get_gmail_watcher_config(session: AsyncSession) -> dict[str, Any]:
         ),
         "source": "environment",
     }
+
+
+def _leave_chat(value: dict[str, Any], source: str) -> dict[str, Any]:
+    import re
+
+    mode = str(value.get("mode") or "email_guide")
+    email_to = str(value.get("email_to") or "").strip()
+    if email_to and not re.fullmatch(EMAIL_PATTERN, email_to):
+        email_to = ""
+    return {
+        "mode": mode if mode in LEAVE_CHAT_MODES else "email_guide",
+        "email_to": email_to,
+        "extra_note": " ".join(str(value.get("extra_note") or "").split())[:300],
+        "source": source,
+    }
+
+
+async def get_leave_chat_config(session: AsyncSession) -> dict[str, Any]:
+    """How a leave request made in chat is handled.
+
+    "email_guide" (default): the bot drafts the email and the employee sends it to HR
+    themselves, as the company process asks. "submit": the bot files the request into the
+    HR verification queue after the sender confirms a code.
+    """
+    row = await session.get(SystemSetting, LEAVE_CHAT_KEY)
+    if row is not None and isinstance(row.value, dict):
+        return _leave_chat(row.value, "database")
+    mailbox = os.getenv("GMAIL_MAILBOX", "")
+    return _leave_chat(
+        {
+            "mode": os.getenv("LEAVE_CHAT_MODE", "email_guide"),
+            "email_to": os.getenv("LEAVE_EMAIL_TO", "") or (mailbox if "@" in mailbox else ""),
+            "extra_note": os.getenv("LEAVE_EMAIL_NOTE", ""),
+        },
+        "environment",
+    )
 
 
 async def get_leave_calendar_config(

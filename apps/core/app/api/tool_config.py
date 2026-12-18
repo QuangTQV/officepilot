@@ -39,10 +39,12 @@ from apps.core.app.services.tool_configuration import (
     GMAIL_WATCHER_CONFIG_KEY,
     LEAVE_AUTO_APPROVAL_KEY,
     LEAVE_CALENDAR_KEY,
+    LEAVE_CHAT_KEY,
     MAX_LEAVE_AUTO_APPROVAL_DAYS,
     get_gmail_watcher_config,
     get_leave_auto_approval_config,
     get_leave_calendar_config,
+    get_leave_chat_config,
 )
 
 router = APIRouter(prefix="/tool-config", tags=["tool configuration"])
@@ -73,6 +75,14 @@ class GmailWatcherConfigUpdate(BaseModel):
         default="", max_length=254, pattern=r"^$|^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$"
     )
     send_enabled: bool = False
+
+
+class LeaveChatConfigUpdate(BaseModel):
+    mode: Literal["email_guide", "submit"] = "email_guide"
+    email_to: str = Field(
+        default="", max_length=254, pattern=r"^$|^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$"
+    )
+    extra_note: str = Field(default="", max_length=300)
 
 
 class LeaveCalendarUpdate(BaseModel):
@@ -317,6 +327,42 @@ async def set_gmail_config(
         object_type="system_setting",
         object_id=GMAIL_WATCHER_CONFIG_KEY,
         metadata=value,
+        ip_or_channel="dashboard",
+    )
+    await session.commit()
+    return {**value, "source": "database"}
+
+
+@router.get("/leave-chat")
+async def get_leave_chat(
+    session: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)
+) -> dict[str, Any]:
+    await _require_superadmin(session, user, "system.llm.manage")
+    return await get_leave_chat_config(session)
+
+
+@router.put("/leave-chat")
+async def set_leave_chat(
+    payload: LeaveChatConfigUpdate,
+    session: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    await _require_superadmin(session, user, "system.llm.manage")
+    value = payload.model_dump()
+    value["extra_note"] = " ".join(value["extra_note"].split())
+    row = await session.get(SystemSetting, LEAVE_CHAT_KEY)
+    if row is None:
+        session.add(SystemSetting(key=LEAVE_CHAT_KEY, value=value, updated_by=user.id))
+    else:
+        row.value = value
+        row.updated_by = user.id
+    await append_audit(
+        session,
+        actor_user_id=user.id,
+        action="leave_chat_config_changed",
+        object_type="system_setting",
+        object_id=LEAVE_CHAT_KEY,
+        metadata={"mode": value["mode"], "email_to_set": bool(value["email_to"])},
         ip_or_channel="dashboard",
     )
     await session.commit()

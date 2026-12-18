@@ -64,8 +64,9 @@ TOOL_INFO: dict[str, ToolInfo] = {
     ),
     "list_leave_requests": ToolInfo("Liệt kê đơn nghỉ", "leave", "Đơn nghỉ theo phạm vi quyền."),
     "submit_leave_request": ToolInfo(
-        "Gửi đơn nghỉ qua chat", "leave",
-        "Tạo bản nháp; người gửi xác nhận rồi HR duyệt. AI không duyệt đơn.",
+        "Xin nghỉ qua chat", "leave",
+        "Mặc định soạn email để nhân viên tự gửi HCNS; hoặc gửi vào hàng chờ HR sau khi "
+        "người gửi xác nhận. AI không duyệt đơn.",
         "Lịch làm việc, ngày lễ và giới hạn nghỉ", "tool_config",
     ),
     "report_attendance_exception": ToolInfo(
