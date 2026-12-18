@@ -134,6 +134,8 @@ async def test_email_mode_creates_nothing_for_hr(monkeypatch):
         )
         assert result["status"] == "email_draft_ready", result
         assert result["email_to"] == "hcns@congty.vn"
+        assert result["period"].endswith(start.strftime("%d/%m/%Y"))
+        assert "Thứ" in result["period"] or "Chủ Nhật" in result["period"]
         assert "confirm_command" not in result
         assert f"Mã nhân viên: E{tag}" in result["email_body"]
         after = await session.scalar(select(func.count()).select_from(VerificationItem))

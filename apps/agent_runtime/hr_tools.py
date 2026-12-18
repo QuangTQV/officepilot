@@ -52,6 +52,7 @@ from apps.core.app.services.audit import append_audit
 from apps.core.app.services.hr_handoffs import HandoffError, prepare_handoff
 from apps.core.app.services.leave_submissions import (
     LeaveSubmissionError,
+    describe_period,
     prepare_leave_email,
     prepare_leave_submission,
 )
@@ -1173,6 +1174,9 @@ async def _leave_email_guide(
     remaining = draft["remaining_days"]
     result: dict[str, Any] = {
         "status": "email_draft_ready",
+        "period": describe_period(
+            start, end, args.get("start_session") or "full", args.get("end_session") or "full"
+        ),
         "working_days": draft["days"],
         "leave_balance_now": remaining,
         "leave_balance_if_approved": (
@@ -1185,10 +1189,12 @@ async def _leave_email_guide(
         "note": (
             "Đơn được gửi bằng email theo quy trình công ty. Hệ thống đã soạn email và tự hiện "
             "ngay dưới câu trả lời của bạn; bạn không cần viết lại email hay tiêu đề. Trả lời "
-            "ngắn 2-3 câu: khoảng nghỉ và số ngày công, số dư phép hiện tại và nếu được duyệt "
+            "ngắn 2-3 câu: khoảng nghỉ (chép đúng period, kể cả thứ trong tuần) "
+            "và số ngày công, số dư phép hiện tại và nếu được duyệt "
             "(nếu có), rồi nhờ người gửi gửi email bên dưới tới email_to từ địa chỉ email đã "
             "đăng ký với công ty, giữ nguyên dòng 'Mã nhân viên' và ngày nghỉ. HR sẽ xác minh "
-            "và duyệt. Không nhắc tới mã xác nhận."
+            "và duyệt. Không nhắc tới mã xác nhận. Không nói hệ thống đã gửi hay sẽ tự gửi "
+            "email: chính người gửi phải tự gửi."
         ),
     }
     if draft["insufficient_balance"]:
