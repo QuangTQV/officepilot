@@ -293,7 +293,7 @@ Ngoài tra cứu, trợ lý còn làm được các việc sau trong chat. Việ
 | Sự kiện & nghỉ lễ công ty | HR: "Thông báo nghỉ Tết từ 05/02 đến 11/02/2027"; nhân viên: "Tết nghỉ mấy ngày?" | `announce_company_event`, `list_company_events` (lưu lịch sử, ngày nghỉ không tính ngày công) |
 | Thông báo theo nhóm | "Gửi link đăng ký project cho các bạn thực tập" | `send_announcement` với `employee_group` (lọc theo loại quan hệ lao động, cấp, chức vụ) |
 | Soạn giấy tờ từ mẫu Word | "Em muốn làm đơn xin nghỉ việc từ 31/12", "Soạn biên bản bàn giao thiết bị cho NV012" | `list_document_templates`, `draft_document` (quyền mới `documents.generate`) |
-| File trên máy HR | "Sửa ô B5 sheet Tháng12 trong file chấm công thành 22", "Ghép 2 file PDF hợp đồng này", "Xoay file scan 90 độ" | `edit_spreadsheet`, `transform_pdf` (luôn tạo file mới trong `HR_AI/workspace`, file gốc giữ nguyên) |
+| File trên máy HR | "Ai đi muộn từ 3 lần trở lên trong file chấm công? Ghi 'Cần nhắc nhở' vào cột Ghi chú", "Ghép hợp đồng và phụ lục của DEMO-02 thành một file", "Tách trang cuối rồi xoay ngang" | `fs_search` (không phân biệt dấu, gợi ý file gần giống), `office_read` (Excel kèm số dòng và chữ cột, PDF scan qua OCR), `edit_spreadsheet` (chọn dòng theo điều kiện do code tính, câu xác nhận nêu dòng của ai và giá trị hiện tại), `transform_pdf`; luôn tạo file mới trong `HR_AI/workspace`, file gốc giữ nguyên |
 | In tài liệu | "Máy HR có máy in nào?", "In hợp đồng của A 2 bản" | `list_printers`, `print_document` (PDF/DOCX trong thư mục hợp đồng, giấy tờ, workspace; kiểm tra lại hash file trước khi in) |
 
 - Hủy đơn nghỉ **đã duyệt** không bao giờ do trợ lý tự làm: yêu cầu được đưa vào tab **Duyệt nghỉ phép** để HR quyết định (không duyệt hàng loạt được).

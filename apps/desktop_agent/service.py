@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+import unicodedata
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -321,6 +322,8 @@ async def read_file(
 ) -> dict[str, object]:
     _auth(x_internal_token)
     path = _path(payload.path)
+    if not path.exists():
+        raise HTTPException(404, "File not found")
     if not path.is_file() or path.stat().st_size > 2_000_000:
         raise HTTPException(400, "File is missing or exceeds the 2 MB text limit")
     try:
@@ -335,6 +338,16 @@ async def read_file(
     }
 
 
+_NAME_SEPARATORS = re.compile(r"[\s_\-.,()\[\]*?]+")
+
+
+def fold_name(text: str) -> str:
+    """Accent-, case- and separator-insensitive form, so "hợp đồng" finds hop_dong.pdf."""
+    decomposed = unicodedata.normalize("NFD", text.replace("đ", "d").replace("Đ", "D"))
+    plain = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    return _NAME_SEPARATORS.sub(" ", plain.casefold()).strip()
+
+
 @app.post("/fs/search")
 async def search_files(
     payload: SearchRequest, x_internal_token: str | None = Header(default=None)
@@ -347,10 +360,11 @@ async def search_files(
         ext.casefold() if ext.startswith(".") else f".{ext.casefold()}"
         for ext in payload.extensions
     }
-    terms = payload.query.casefold().split()
+    terms = fold_name(payload.query).split()
     if not terms:
         raise HTTPException(422, "Search query must include a non-space character")
     results = []
+    near: list[tuple[int, str]] = []
     scanned = 0
     for directory, dirnames, filenames in os.walk(root, followlinks=False):
         dirnames[:] = [
@@ -368,7 +382,12 @@ async def search_files(
                 stat = path.stat()
             except OSError:
                 continue
-            name_match = all(term in filename.casefold() for term in terms)
+            relative_name = fold_name(str(path.relative_to(root)))
+            name_match = all(term in relative_name for term in terms)
+            if not name_match:
+                hits = sum(term in relative_name for term in terms)
+                if hits:
+                    near.append((hits, str(path)))
             content_match = False
             snippet = ""
             if (
@@ -383,9 +402,12 @@ async def search_files(
                     content = path.read_text(encoding="utf-8").casefold()
                 except (UnicodeDecodeError, OSError):
                     content = ""
-                content_match = all(term in content for term in terms)
+                content_match = all(term in fold_name(content) for term in terms)
                 if content_match:
-                    match_at = min(content.find(term) for term in terms)
+                    positions = [
+                        content.find(word) for word in payload.query.casefold().split()
+                    ]
+                    match_at = min((pos for pos in positions if pos >= 0), default=0)
                     snippet = content[max(0, match_at - 100) : match_at + 300]
             if not name_match and not content_match:
                 continue
@@ -400,7 +422,11 @@ async def search_files(
             )
             if len(results) >= payload.limit:
                 return {"ok": True, "results": results}
-    return {"ok": True, "results": results}
+    if results:
+        return {"ok": True, "results": results}
+    # Nothing matched every word: offer the files that matched the most words instead.
+    near.sort(key=lambda item: -item[0])
+    return {"ok": True, "results": [], "similar_files": [path for _, path in near[:10]]}
 
 
 @app.post("/office/read")
@@ -409,6 +435,8 @@ async def read_office(
 ) -> dict[str, object]:
     _auth(x_internal_token)
     path = _path(payload.path)
+    if not path.exists():
+        raise HTTPException(404, "File not found")
     if not path.is_file() or path.stat().st_size > 20_000_000:
         raise HTTPException(400, "Office/PDF file is missing or exceeds the 20 MB limit")
     extension = path.suffix.casefold()
@@ -435,13 +463,23 @@ async def read_office(
             workbook = load_workbook(path, read_only=True, data_only=False, keep_links=False)
             sections = []
             cell_count = 0
+            from openpyxl.utils import get_column_letter
+
+            sections.append(
+                "Mỗi dòng ghi số dòng Excel và địa chỉ cột (A, B, …); ô trống được bỏ qua. "
+                "Dùng đúng số dòng và chữ cột này khi sửa ô."
+            )
             for sheet in workbook.worksheets:
                 sections.append(f"[Sheet: {sheet.title}]")
-                for row in sheet.iter_rows():
-                    values = [str(cell.value) for cell in row if cell.value is not None]
+                for row_number, row in enumerate(sheet.iter_rows(values_only=True), start=1):
+                    values = [
+                        f"{get_column_letter(column)}={value}"
+                        for column, value in enumerate(row, start=1)
+                        if value is not None and str(value).strip() != ""
+                    ]
                     cell_count += len(values)
                     if values:
-                        sections.append(" | ".join(values))
+                        sections.append(f"Dòng {row_number}: " + " | ".join(values))
                     if cell_count >= 10000:
                         sections.append("[Đã giới hạn 10.000 ô]")
                         break
