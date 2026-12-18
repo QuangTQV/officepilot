@@ -33,7 +33,7 @@
 | Nhóm | Trợ lý làm được |
 | --- | --- |
 | **Hỏi đáp nhân sự** | Tra cứu số phép, hợp đồng, hồ sơ của chính người hỏi; trả lời theo quy chế, chính sách trong kho tri thức có trích dẫn nguồn. |
-| **Trò chuyện tự nhiên** | Bot "Em Thu Chi HR" nhớ ngữ cảnh trong 8 giờ (gõ `/new` để bắt đầu lại); gửi ngay một tin "đang xử lý", hiện bước đang làm và chữ đang viết rồi thay bằng câu trả lời cuối. |
+| **Trò chuyện tự nhiên** | Bot "Em Thu Chi HR" nhớ ngữ cảnh trong 8 giờ (gõ `/new` để bắt đầu lại); gửi ngay một tin "đang xử lý", hiện bước đang làm và chữ đang viết rồi thay bằng câu trả lời cuối. Bảng markdown (Telegram/Discord không hiển thị được) tự chuyển thành khối căn cột nếu hẹp, hoặc danh sách từng dòng nếu rộng. |
 | **Đánh giá câu trả lời** | Mỗi câu trả lời có nút 👍/👎; trang Tổng quan hiển thị tỷ lệ tự giải quyết, mức hài lòng, thời gian trả lời và các câu bị chê để HR xem lại. |
 | **Đi muộn, vắng mặt** | Nhân viên nhắn "mai em đi muộn 30 phút" → trợ lý soạn, người gửi bấm xác nhận, HR xem và đánh dấu trong tab riêng có tổng hợp theo tháng. Không trừ phép, không tự phạt. |
 | **Việc định kỳ HCNS** | Danh sách việc hằng ngày/tuần/tháng và theo âm lịch (mùng 1, rằm) được nhắc trong bản tin buổi sáng; nhập từ file Excel quy trình bằng `scripts/import_recurring_tasks.py`. |

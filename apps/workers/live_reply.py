@@ -72,6 +72,9 @@ def preview_text(platform: str, status: str | None, draft: str) -> str:
     """What the placeholder shows right now: the draft so far, else the current step."""
     draft = _CODE_IN_DRAFT.sub(lambda m: m.group(1) + "…", draft.strip())
     if draft:
+        from apps.workers.queue_worker import format_tables
+
+        draft = format_tables(draft)
         limit = _PREVIEW_CHARS.get(platform, 1800)
         if len(draft) > limit:
             draft = draft[:limit].rstrip() + " …"

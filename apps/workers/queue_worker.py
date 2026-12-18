@@ -396,6 +396,89 @@ _FENCE_RE = re.compile(r"^```([^\n`]*)$", re.MULTILINE)
 _STRUCTURAL_MD_RE = re.compile(r"^[\|\s:\-]+$")
 
 
+_TABLE_SEPARATOR_RE = re.compile(r"^\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?$")
+TABLE_CODE_WIDTH = 42
+_EMPTY_CELLS = {"", "-", "–", "—", "N/A", "n/a"}
+
+
+def _table_cells(line: str) -> list[str]:
+    body = line.strip()
+    if body.startswith("|"):
+        body = body[1:]
+    if body.endswith("|"):
+        body = body[:-1]
+    cells = []
+    for cell in body.split("|"):
+        cell = cell.strip().replace("**", "").replace("__", "").replace("`", "")
+        cells.append(" ".join(cell.split()))
+    return cells
+
+
+def _render_table(header: list[str], rows: list[list[str]]) -> str:
+    columns = max([len(header), *(len(row) for row in rows)])
+    header = header + [""] * (columns - len(header))
+    rows = [row + [""] * (columns - len(row)) for row in rows]
+    widths = [max(len(r[i]) for r in [header, *rows]) for i in range(columns)]
+    if sum(widths) + 3 * (columns - 1) <= TABLE_CODE_WIDTH:
+        def line(cells: list[str]) -> str:
+            return " │ ".join(c.ljust(widths[i]) for i, c in enumerate(cells)).rstrip()
+
+        rule = "─┼─".join("─" * w for w in widths)
+        return "\n".join(["```", line(header), rule, *(line(r) for r in rows), "```"])
+    items = []
+    for row in rows:
+        title = row[0] or "—"
+        if columns == 2:
+            value = "" if row[1] in _EMPTY_CELLS else row[1]
+            items.append(f"• **{title}**: {value}" if value else f"• **{title}**")
+            continue
+        details = [
+            f"   ◦ {header[i]}: {row[i]}" if header[i] else f"   ◦ {row[i]}"
+            for i in range(1, columns)
+            if row[i] not in _EMPTY_CELLS
+        ]
+        items.append("\n".join([f"• **{title}**", *details]))
+    return "\n".join(items)
+
+
+def format_tables(text: str) -> str:
+    """Rewrite markdown tables, which Telegram and Discord cannot render.
+
+    Narrow tables become an aligned code block; wide ones a list, one row per item.
+    Code blocks are left untouched.
+    """
+    lines = text.splitlines()
+    out: list[str] = []
+    in_fence = False
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if line.strip().startswith("```"):
+            in_fence = not in_fence
+            out.append(line)
+            i += 1
+            continue
+        if (
+            not in_fence
+            and line.strip().startswith("|")
+            and i + 1 < len(lines)
+            and _TABLE_SEPARATOR_RE.fullmatch(lines[i + 1].strip())
+        ):
+            header = _table_cells(line)
+            j = i + 2
+            rows: list[list[str]] = []
+            while j < len(lines) and lines[j].strip().startswith("|"):
+                rows.append(_table_cells(lines[j]))
+                j += 1
+            if rows:
+                out.append(_render_table(header, rows))
+                i = j
+                continue
+        out.append(line)
+        i += 1
+    return "\n".join(out)
+
+
 def dedupe_repeated_lines(text: str) -> str:
     """Collapse consecutive identical non-empty lines outside code blocks."""
     out: list[str] = []
@@ -903,7 +986,7 @@ async def _process(job_id: Any, llm: LLMGateway) -> None:
             response_text = "Yêu cầu đã được dừng."
         else:
             job.status = "failed" if failed else "succeeded"
-            response_text = dedupe_repeated_lines(response_text)
+            response_text = format_tables(dedupe_repeated_lines(response_text))
         job.result = {"text": response_text[:16000]}
         job.error = "provider_error" if failed else None
         job.finished_at = datetime.now(UTC)
