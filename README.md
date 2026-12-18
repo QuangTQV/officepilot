@@ -33,16 +33,19 @@
 | Nhóm | Trợ lý làm được |
 | --- | --- |
 | **Hỏi đáp nhân sự** | Tra cứu số phép, hợp đồng, hồ sơ của chính người hỏi; trả lời theo quy chế, chính sách trong kho tri thức có trích dẫn nguồn. |
+| **Trò chuyện tự nhiên** | Bot "Em Thu Chi HR" nhớ ngữ cảnh trong 8 giờ (gõ `/new` để bắt đầu lại); gửi ngay một tin "đang xử lý", hiện bước đang làm và chữ đang viết rồi thay bằng câu trả lời cuối. |
 | **Đánh giá câu trả lời** | Mỗi câu trả lời có nút 👍/👎; trang Tổng quan hiển thị tỷ lệ tự giải quyết, mức hài lòng, thời gian trả lời và các câu bị chê để HR xem lại. |
 | **Đi muộn, vắng mặt** | Nhân viên nhắn "mai em đi muộn 30 phút" → trợ lý soạn, người gửi bấm xác nhận, HR xem và đánh dấu trong tab riêng có tổng hợp theo tháng. Không trừ phép, không tự phạt. |
 | **Việc định kỳ HCNS** | Danh sách việc hằng ngày/tuần/tháng và theo âm lịch (mùng 1, rằm) được nhắc trong bản tin buổi sáng; nhập từ file Excel quy trình bằng `scripts/import_recurring_tasks.py`. |
-| **Nghỉ phép** | Nhân viên xin nghỉ qua chat, bấm **Xác nhận** để gửi; Gmail watcher đọc email xin nghỉ. HR duyệt từng đơn hoặc duyệt hàng loạt, hệ thống kiểm tra số dư và trùng ngày. |
+| **Nghỉ phép** | Nhân viên nhắn bot xin nghỉ: mặc định bot kiểm tra ngày, số dư rồi soạn sẵn email để nhân viên tự gửi HCNS; hoặc (tùy cấu hình) gửi thẳng vào hàng chờ HR sau khi bấm **Xác nhận**. Gmail watcher đọc email xin nghỉ. HR duyệt từng đơn hoặc hàng loạt, hệ thống kiểm tra số dư và trùng ngày. |
 | **Chuyển cho HR** | Việc trợ lý không tự giải quyết được được chuyển cho HR kèm tóm tắt và nội dung trò chuyện; câu trả lời của HR gửi về đúng chat của người hỏi. |
 | **File và link** | Đọc PDF, Word, Excel, CSV, ảnh gửi trong chat; phân tích bảng (lọc, nhóm, tổng, trung bình…); mở link trong whitelist, đọc tiếp các trang và file được liên kết. |
-| **Văn phòng** | Desktop Agent trên máy HR: đọc/sửa XLSX trên bản sao, gộp/xoay/trích PDF, OCR bản scan, tạo hợp đồng từ mẫu DOCX và xuất PDF, in có xác nhận. |
+| **Giấy tờ, sự kiện** | Soạn đơn, biên bản, quyết định từ mẫu Word của công ty và gửi file về chat; HR đăng sự kiện, nghỉ lễ và thông báo cho cả công ty, phòng ban hoặc nhóm. |
+| **Văn phòng** | Desktop Agent trên máy HR: đọc/sửa XLSX trên bản sao, gộp/xoay/trích PDF, OCR bản scan, tạo hợp đồng từ mẫu DOCX và xuất PDF, in có xác nhận. Sửa Excel, xử lý PDF và in làm được ngay trong chat. |
 | **Trình duyệt** | Điền và gửi biểu mẫu web nhiều bước sau khi người dùng xác nhận; dùng phiên Chrome đã đăng nhập mà không đọc cookie hay mật khẩu. |
 | **Chủ động nhắc việc** | Bản tin buổi sáng (hợp đồng sắp hết hạn, đơn chờ quá hạn) và báo cáo tuần cho lãnh đạo, theo đúng phạm vi quyền của từng người. |
-| **Quản trị** | Phân quyền theo vai trò và phạm vi phòng ban, chọn model AI cho từng tác vụ, MCP (mặc định tắt), giám sát dịch vụ, sao lưu mã hóa. |
+| **Quản trị** | Phân quyền theo vai trò và phạm vi phòng ban, chọn model AI cho từng tác vụ, danh mục tool, MCP (mặc định tắt), giám sát dịch vụ. |
+| **Vận hành** | Sao lưu mã hóa hằng ngày, tự thử khôi phục mỗi tuần; các tiến trình chạy thành dịch vụ tự khởi động lại, ngừng hoạt động thì báo Superadmin/CEO. |
 
 ## Giao diện
 
@@ -210,6 +213,8 @@ Không commit `.env`, token, khóa mã hóa hoặc dữ liệu nhân sự. Xem [
 
 Watcher đọc query/label được cấu hình trong `GMAIL_QUERY` (mặc định `label:HR-AI is:unread`), cần `GOOGLE_OAUTH_CLIENT_FILE`, `GOOGLE_OAUTH_TOKEN_FILE` và `FIELD_ENCRYPTION_KEY`. Khởi chạy bằng `python -m apps.workers.gmail_watcher`. Mặc định thư nghỉ vào hàng HR xác minh. HR có thể mở email, nhập mã nhân viên, ngày và buổi nghỉ đã đối chiếu để tạo, hủy hoặc thay thế đơn nghỉ; hệ thống kiểm tra đơn cũ duy nhất, nhân viên active, số dư và trùng buổi trong transaction. Email trùng không tạo đơn lần hai. Khi Superadmin bật `GMAIL_SEND_ENABLED=true` và token OAuth có scope `gmail.send`, HR có quyền `email.send` trả lời người gửi ngay trong chi tiết email: Dashboard điền sẵn nội dung theo lý do cần xác minh, HR sửa, xem trước rồi bấm xác nhận gửi. Người nhận luôn là người gửi email gốc, trong cùng luồng thư; lịch sử nằm trong bảng `outgoing_emails`. Superadmin có thể bật/tắt tự động duyệt và đặt giới hạn số ngày trong tab **Cấu hình AI & tool**; Dashboard lưu cấu hình vào DB và ưu tiên hơn `GMAIL_LEAVE_AUTO_APPROVE_ENABLED`/`GMAIL_LEAVE_AUTO_APPROVE_MAX_DAYS`. Mặc định tắt. Watcher chỉ tự duyệt khi có mã nhân viên và đúng hai ngày tường minh, người gửi khớp email đã đăng ký, xác thực SPF/DKIM hoặc DMARC đạt, nhân viên active, đủ phép và không trùng kỳ. Email mơ hồ hoặc không đạt mọi điều kiện vẫn cần HR; luồng này không dùng LLM để đoán dữ liệu. Lịch làm việc cấu hình qua `WORKING_DAYS` và `HR_HOLIDAYS`.
 
+Thư đọc được tự động cần một dòng `Mã nhân viên: <mã>` và đúng hai ngày (`dd/mm/yyyy`); email do bot soạn ở chế độ xin nghỉ `email_guide` luôn theo định dạng này. Nên tạo bộ lọc Gmail tự gắn nhãn `HR-AI` cho thư có "xin nghỉ" trong tiêu đề. Trên macOS, watcher chỉ được `deploy/macos/officepilot.sh install` cài khi `.env` hoặc `.env.local` có `GOOGLE_OAUTH_TOKEN_FILE`.
+
 **Không muốn dùng Google OAuth?** Superadmin chọn **Chrome đã đăng nhập trên máy HR** trong Vận hành → Gmail. Cách dùng:
 1. Trên máy HR, mở Chrome với `--remote-debugging-port=9222` (nên dùng một profile riêng cho HR), rồi tự đăng nhập Gmail.
 2. Đặt `CHROME_CDP_URL=http://127.0.0.1:9222` và chạy Desktop Agent (`python scripts/run_desktop_agent.py`); Core/worker cần `DESKTOP_AGENT_URL` và `DESKTOP_AGENT_TOKEN`.
@@ -218,7 +223,7 @@ Watcher đọc query/label được cấu hình trong `GMAIL_QUERY` (mặc đị
 
 Đơn được duyệt/hủy sẽ được thông báo qua Telegram Employee Bot nếu nhân viên có liên kết đang hoạt động. Cấu hình `TELEGRAM_EMP_BOT_TOKEN`; lỗi gửi được retry tối đa 3 lần. Chưa liên kết bot sẽ hiển thị trạng thái cần báo thủ công trên hồ sơ nhân viên.
 
-## Gửi đơn nghỉ qua chat
+## Xin nghỉ qua chat
 
 Nhân viên có quyền `leave.request.submit` (mặc định cấp cho mọi vai trò ở phạm vi bản thân) có thể nhắn bot xin nghỉ. Agent chỉ gọi `submit_leave_request` khi ngày đã cụ thể. Superadmin chọn cách xử lý tại **Trung tâm quản trị → Tự động hóa → Xin nghỉ qua chat** (hoặc `LEAVE_CHAT_MODE`):
 
@@ -287,13 +292,16 @@ Ngoài tra cứu, trợ lý còn làm được các việc sau trong chat. Việ
 | Sự kiện & nghỉ lễ công ty | HR: "Thông báo nghỉ Tết từ 05/02 đến 11/02/2027"; nhân viên: "Tết nghỉ mấy ngày?" | `announce_company_event`, `list_company_events` (lưu lịch sử, ngày nghỉ không tính ngày công) |
 | Thông báo theo nhóm | "Gửi link đăng ký project cho các bạn thực tập" | `send_announcement` với `employee_group` (lọc theo loại quan hệ lao động, cấp, chức vụ) |
 | Soạn giấy tờ từ mẫu Word | "Em muốn làm đơn xin nghỉ việc từ 31/12", "Soạn biên bản bàn giao thiết bị cho NV012" | `list_document_templates`, `draft_document` (quyền mới `documents.generate`) |
+| File trên máy HR | "Sửa ô B5 sheet Tháng12 trong file chấm công thành 22", "Ghép 2 file PDF hợp đồng này", "Xoay file scan 90 độ" | `edit_spreadsheet`, `transform_pdf` (luôn tạo file mới trong `HR_AI/workspace`, file gốc giữ nguyên) |
+| In tài liệu | "Máy HR có máy in nào?", "In hợp đồng của A 2 bản" | `list_printers`, `print_document` (PDF/DOCX trong thư mục hợp đồng, giấy tờ, workspace; kiểm tra lại hash file trước khi in) |
 
 - Hủy đơn nghỉ **đã duyệt** không bao giờ do trợ lý tự làm: yêu cầu được đưa vào tab **Duyệt nghỉ phép** để HR quyết định (không duyệt hàng loạt được).
 - Lời nhắc và thông báo nằm trong hàng đợi `chat_outbox`, worker gửi mỗi 30 giây, thử lại tối đa 3 lần; không gửi được thì đánh dấu `manual`, không báo là đã gửi.
 - Danh sách đầy đủ, quyền và mức rủi ro của từng tool: Trung tâm quản trị → **Danh mục tool**.
 - **Soạn giấy tờ:** HR tải mẫu `.docx` trong tab **Mẫu giấy tờ** (quyền `documents.template.manage`). Trong file, trường cần điền viết `{{ ten_truong }}`; các trường hồ sơ (`full_name`, `employee_code`, `position`, `department`, `national_id`, `today`, `today_day/month/year`, `company_*`…) được điền tự động, trường khác trợ lý hỏi người yêu cầu theo nhãn HR đặt. Mẫu "cho chính mình" (đơn xin nghỉ việc, biên bản bàn giao công việc) mọi nhân viên dùng được; mẫu "HR" (quyết định, biên bản bàn giao thiết bị, thông báo dừng hợp tác TTS) chỉ người có phạm vi phòng ban/toàn công ty. Sau khi người gửi xác nhận, Core điền đúng mẫu đã kiểm tra SHA-256, lưu DOCX (và PDF nếu có LibreOffice) vào `HR_AI/documents/` và gửi file vào cuộc trò chuyện. Đây là bản nháp; HR kiểm tra, ký và đóng dấu.
 - **Sự kiện & nghỉ lễ:** tab **Sự kiện & nghỉ lễ** (quyền `announcement.send`) để thêm, xem lịch sử và hủy. Ngày nghỉ của cả công ty tự được loại khỏi ngày công khi đếm phép (cộng với ngày lễ cấu hình ở Trung tâm quản trị). Bản nhắc buổi sáng của HR có thêm **sinh nhật nhân viên** trong `HR_REMINDER_BIRTHDAY_DAYS` ngày tới (mặc định 3; `-1` để tắt).
-- Sau khi cập nhật: `alembic upgrade head` (migration `0039`) và `python scripts/seed_rbac.py`.
+- **File và in trên máy HR:** cần Desktop Agent đang chạy (`DESKTOP_AGENT_URL`, `DESKTOP_AGENT_TOKEN`). Mặc định HR và CEO có quyền (`desktop.files.write`, `desktop.office.process`, `documents.print`). In dùng máy in Windows (pywin32 + SumatraPDF) hoặc CUPS trên macOS/Linux; bot chỉ báo đã gửi lệnh in, không khẳng định giấy đã in xong.
+- Sau khi cập nhật: `alembic upgrade head` (migration `0040`) và `python scripts/seed_rbac.py`.
 
 ## Import, hợp đồng, vận hành và MCP
 
