@@ -29,6 +29,7 @@ _PREVIEW_CHARS = {"telegram": 3500, "discord": 1800}
 
 # Tools that only draft something must not sound as if it was already sent.
 TOOL_STATUS = {
+    "get_usage_help": "đang xem hướng dẫn sử dụng",
     "edit_spreadsheet": "đang chuẩn bị sửa file Excel",
     "transform_pdf": "đang chuẩn bị xử lý PDF",
     "list_printers": "đang xem danh sách máy in",

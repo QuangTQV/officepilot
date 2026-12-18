@@ -20,6 +20,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from apps.core.app.config import get_settings
 from apps.core.app.models.actions import ChatOutbox, RecurringTaskCompletion
 from apps.core.app.models.assistant import HrHandoff
 from apps.core.app.models.email import VerificationItem
@@ -34,7 +35,7 @@ from apps.core.app.models.hr import (
     User,
     UserScopeDepartment,
 )
-from apps.core.app.rbac.authorize import authorize
+from apps.core.app.rbac.authorize import authorize, effective_permissions
 from apps.core.app.security.crypto import decrypt_field
 from apps.core.app.services import (
     agent_actions,
@@ -44,12 +45,16 @@ from apps.core.app.services import (
     desktop_client,
     hr_documents,
     hr_handoffs,
+    usage_help,
 )
 from apps.core.app.services.audit import append_audit
 from apps.core.app.services.leave_calendar import count_workdays
 from apps.core.app.services.leave_submissions import describe_period
 from apps.core.app.services.recurring_tasks import WEEKDAYS, describe_rule, occurs_on
-from apps.core.app.services.tool_configuration import get_leave_calendar_config
+from apps.core.app.services.tool_configuration import (
+    get_leave_calendar_config,
+    get_leave_chat_config,
+)
 from packages.llm_gateway import ToolSpec
 
 _DATE = {"type": "string", "minLength": 10, "maxLength": 10}
@@ -356,6 +361,22 @@ DRAFT_DOCUMENT = ToolSpec(
         "additionalProperties": False,
     },
 )
+GET_USAGE_HELP = ToolSpec(
+    name="get_usage_help",
+    description=(
+        "Tra hướng dẫn sử dụng trợ lý này, Dashboard và cách cấu hình hệ thống (liên kết "
+        "tài khoản, các lệnh của trợ lý trên Telegram/Discord, xin nghỉ, đi muộn, giấy tờ, "
+        "duyệt đơn, Gmail, sao lưu, quyền…). "
+        "Dùng khi người hỏi muốn biết làm thế nào, bấm ở đâu, cấu hình gì; không dùng cho "
+        "quy chế, chính sách công ty (dùng search_knowledge)."
+    ),
+    input_schema={
+        "type": "object",
+        "properties": {"question": {"type": "string", "minLength": 2, "maxLength": 300}},
+        "required": ["question"],
+        "additionalProperties": False,
+    },
+)
 _OUTPUT_NAME = {"type": "string", "minLength": 5, "maxLength": 120}
 EDIT_SPREADSHEET = ToolSpec(
     name="edit_spreadsheet",
@@ -465,6 +486,7 @@ ACTION_TOOLS = [
     TRANSFORM_PDF,
     LIST_PRINTERS,
     PRINT_DOCUMENT,
+    GET_USAGE_HELP,
 ]
 ACTION_TOOL_PERMISSIONS = {
     "get_my_requests": "hr.handoff.request",
@@ -489,6 +511,7 @@ ACTION_TOOL_PERMISSIONS = {
     "transform_pdf": "desktop.files.write",
     "list_printers": "documents.print",
     "print_document": "documents.print",
+    "get_usage_help": "hr.handoff.request",
 }
 ACTION_CONFIRMING_TOOLS = frozenset(
     {
@@ -1597,6 +1620,31 @@ async def _print_document(
     )
 
 
+async def _get_usage_help(
+    session: AsyncSession, user: User, args: dict[str, Any]
+) -> dict[str, Any]:
+    granted = set(await effective_permissions(session, user))
+    found = usage_help.search(str(args.get("question") or ""), granted)
+    leave = await get_leave_chat_config(session)
+    found["current_settings"] = {
+        "assistant_name": get_settings().assistant_name,
+        "leave_in_chat": (
+            "soạn email để nhân viên tự gửi HCNS"
+            if leave["mode"] == "email_guide"
+            else "gửi yêu cầu vào hàng chờ HR sau khi nhân viên xác nhận mã"
+        ),
+        "leave_email_to": leave["email_to"] or None,
+    }
+    found["note"] = (
+        "Trả lời ngắn gọn theo đúng các mục hướng dẫn và current_settings, giữ nguyên tên "
+        "menu, nút, lệnh. Hướng dẫn chỉ gồm phần người hỏi được dùng; nếu không có mục phù "
+        "hợp thì nói chưa có hướng dẫn cho việc đó (có thể gợi ý từ topics) và đề nghị liên "
+        "hệ Phòng HCNS hoặc quản trị viên. Không bịa menu, lệnh hay cấu hình không có trong "
+        "hướng dẫn; không đưa giá trị bí mật."
+    )
+    return found
+
+
 async def execute_action_tool(
     session: AsyncSession,
     user: User,
@@ -1655,6 +1703,8 @@ async def execute_action_tool(
         return await _list_printers()
     if name == PRINT_DOCUMENT.name:
         return await _print_document(session, user, args, platform, platform_user_id)
+    if name == GET_USAGE_HELP.name:
+        return await _get_usage_help(session, user, args)
     return {"error": "Không có công cụ này."}
 
 
