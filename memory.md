@@ -161,3 +161,10 @@ Cập nhật: 2026-12-15. Memory là tóm tắt trạng thái, không thay thế
 - Quyền mới `documents.print` (HR, CEO; giống `contract.print`). Desktop Agent in được qua CUPS trên macOS/Linux; thư mục `HR_AI/documents` được phép in.
 - `deploy/macos/officepilot.sh` cài thêm dịch vụ `desktop` (scripts/run_desktop_agent.py).
 - Test: tests/test_desktop_chat_actions.py (validation, CUPS giả lập, luồng xác nhận trên PostgreSQL). Chưa thử máy in thật (máy Mac này không có máy in) và chưa thử trên Windows.
+
+## 2026-12-18 – Xin nghỉ qua chat có hai chế độ
+- `get_leave_chat_config` (tool_configuration.py, key `leave_chat_config`, env `LEAVE_CHAT_MODE`/`LEAVE_EMAIL_TO`/`LEAVE_EMAIL_NOTE`); API GET/PUT `/tool-config/leave-chat`; Dashboard: Tự động hóa → Xin nghỉ qua chat.
+- `email_guide` (mặc định): `submit_leave_request` gọi `prepare_leave_email` (leave_submissions.py) trả `status=email_draft_ready`; worker gắn nguyên văn email bằng `leave_email_block`, `telegram_html` giờ hiển thị khối ``` thành <pre>. `submit`: luồng mã xác nhận cũ.
+- Worker không đưa nội dung email cho model (chỉ hệ thống gắn), cắt email model tự viết (`without_model_email`), thử lại khi model nói/hỏi soạn đơn mà chưa gọi tool với tin nhắn có ngày (`claims_unbacked_leave_draft`) hoặc trả lời không có chữ (`is_degenerate_reply`). Một ngày chỉ nêu một buổi thì dùng buổi đó cho cả hai đầu.
+- Thử với Qwen 9B (OpenRouter): 5/5 câu xin nghỉ có ngày ra email đúng; câu không có ngày được hỏi lại.
+- Test: tests/test_leave_chat_mode.py; tests/test_leave_submissions.py ép chế độ submit.

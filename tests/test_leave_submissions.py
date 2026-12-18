@@ -24,6 +24,12 @@ def secrets_and_stubs(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(ls, "get_leave_calendar_config", AsyncMock(return_value=CALENDAR))
     monkeypatch.setattr(ls, "append_audit", AsyncMock())
     monkeypatch.setattr(ls, "authorize", AsyncMock(return_value=SimpleNamespace(allowed=True)))
+    # These tests cover the "submit" mode; the default drafts an email instead.
+    monkeypatch.setattr(
+        hr_tools,
+        "get_leave_chat_config",
+        AsyncMock(return_value={"mode": "submit", "email_to": "", "extra_note": ""}),
+    )
     yield
     get_settings.cache_clear()
 

@@ -111,6 +111,7 @@ type AssetRecord = { id: string; asset_code: string; company_id: string | null; 
 type LeaveAutoApprovalConfig = { enabled: boolean; max_days: number; source: "database" | "environment" | "default" };
 type GmailWatcherConfig = { query: string; mailbox: string; poll_seconds: number; backend: "api" | "browser"; browser_account: string; send_enabled: boolean; source: string };
 type LeaveCalendar = { working_days: number[]; holidays: string[]; source: string };
+type LeaveChatConfig = { mode: "email_guide" | "submit"; email_to: string; extra_note: string; source: string };
 type BrowserPolicy = { domains: string[]; actions: Array<"read" | "fill" | "select" | "click" | "press" | "submit">; source: string };
 type BrowserDomainGuide = { domain: string; instructions: string; has_image: boolean; image_sha256: string | null; image_bytes: number | null; created_at: string; updated_at: string };
 type ConfigurableTool = { name: string; description: string; permission: string; reference_count: number };
@@ -290,6 +291,7 @@ export default function App() {
   const [agentPrompt, setAgentPrompt] = useState("");
   const [agentPromptSource, setAgentPromptSource] = useState("built_in");
   const [imagesAllowCloud, setImagesAllowCloud] = useState(false);
+  const [leaveChat, setLeaveChat] = useState<LeaveChatConfig>({ mode: "email_guide", email_to: "", extra_note: "", source: "environment" });
   const [gmailConfig, setGmailConfig] = useState<GmailWatcherConfig>({ query: "label:HR-AI is:unread", mailbox: "me", poll_seconds: 120, backend: "api", browser_account: "", send_enabled: false, source: "environment" });
   const [leaveCalendar, setLeaveCalendar] = useState<LeaveCalendar>({ working_days: [0,1,2,3,4], holidays: [], source: "environment" });
   const [embeddingProfile, setEmbeddingProfile] = useState<EmbeddingProfile | null>(null);
@@ -499,8 +501,10 @@ export default function App() {
       api<ConfigurableTool[]>("/tool-config/tools"),
       api<ToolReference[]>("/tool-config/references"),
       api<ConfiguredDataTool[]>("/structured-data/tools"),
+      api<LeaveChatConfig>("/tool-config/leave-chat"),
     ])
-      .then(([leaveConfig, gmail, calendar, tools, references, dataTools]) => {
+      .then(([leaveConfig, gmail, calendar, tools, references, dataTools, chatLeave]) => {
+        setLeaveChat(chatLeave);
         setLeaveAutoApproval(leaveConfig);
         setGmailConfig(gmail);
         setLeaveCalendar(calendar);
@@ -1483,6 +1487,14 @@ export default function App() {
     } catch (cause) { setError(message(cause)); }
   }
 
+  async function saveLeaveChat(event: FormEvent) {
+    event.preventDefault();
+    try {
+      setLeaveChat(await api<LeaveChatConfig>("/tool-config/leave-chat", { method: "PUT", body: JSON.stringify({ mode: leaveChat.mode, email_to: leaveChat.email_to.trim(), extra_note: leaveChat.extra_note.trim() }) }));
+      setNotice("Đã lưu cách xử lý đơn nghỉ qua chat.");
+    } catch (cause) { setError(message(cause)); }
+  }
+
   async function saveGmailConfig(event: FormEvent) {
     event.preventDefault();
     try {
@@ -2108,6 +2120,10 @@ export default function App() {
         <section className="panel">
           <div className="panel-head"><div><h2>Lịch làm việc & ngày lễ</h2><p className="muted">Được dùng khi tính số ngày nghỉ cho HR xác minh và tự động duyệt.</p></div></div>
           <form className="form-grid" onSubmit={saveLeaveCalendar}><fieldset className="wide-field"><legend>Ngày làm việc</legend><div className="weekday-options">{[[0,"Thứ Hai"],[1,"Thứ Ba"],[2,"Thứ Tư"],[3,"Thứ Năm"],[4,"Thứ Sáu"],[5,"Thứ Bảy"],[6,"Chủ nhật"]].map(([day,label]) => <label key={day}><input type="checkbox" checked={leaveCalendar.working_days.includes(Number(day))} onChange={(event) => setLeaveCalendar({ ...leaveCalendar, working_days: event.target.checked ? [...leaveCalendar.working_days, Number(day)].sort() : leaveCalendar.working_days.filter((value) => value !== Number(day)) })} /> {label}</label>)}</div></fieldset><label className="wide-field">Ngày lễ (YYYY-MM-DD, phân cách bằng dấu phẩy)<input value={leaveCalendar.holidays.join(", ")} onChange={(event) => setLeaveCalendar({ ...leaveCalendar, holidays: event.target.value.split(",") })} placeholder="2027-01-01, 2027-04-30" /></label><p className="muted wide-field">Nguồn hiện tại: {leaveCalendar.source === "database" ? "Dashboard" : "biến môi trường"}.</p><button className="primary">Lưu lịch phép</button></form>
+        </section>
+        <section className="panel">
+          <div className="panel-head"><div><h2>Xin nghỉ qua chat</h2><p className="muted">Khi nhân viên nhắn bot xin nghỉ, bot làm gì.</p></div></div>
+          <form className="form-grid" onSubmit={saveLeaveChat}><label className="wide-field">Cách xử lý<select value={leaveChat.mode} onChange={(event) => setLeaveChat({ ...leaveChat, mode: event.target.value as LeaveChatConfig["mode"] })}><option value="email_guide">Soạn sẵn email và hướng dẫn để nhân viên tự gửi HCNS (mặc định)</option><option value="submit">Gửi yêu cầu thẳng vào hàng chờ xác minh của HR (nhân viên xác nhận mã)</option></select></label>{leaveChat.mode === "email_guide" ? <><label>Email nhận đơn của HCNS<input type="email" value={leaveChat.email_to} onChange={(event) => setLeaveChat({ ...leaveChat, email_to: event.target.value })} placeholder="hcns@congty.vn" maxLength={254} /></label><label className="wide-field">Lưu ý thêm cho nhân viên (tùy chọn)<input value={leaveChat.extra_note} onChange={(event) => setLeaveChat({ ...leaveChat, extra_note: event.target.value })} placeholder="Ví dụ: CC quản lý trực tiếp khi gửi email" maxLength={300} /></label><p className="muted wide-field">Bot kiểm tra ngày nghỉ, ngày công và số dư phép rồi soạn email có dòng "Mã nhân viên" và hai ngày nghỉ, đúng định dạng Gmail watcher đọc được. Bot không gửi gì; nhân viên tự gửi từ email đã đăng ký.</p></> : <p className="muted wide-field">Bot soạn đơn, nhân viên bấm Xác nhận thì đơn vào tab Xác minh nghỉ phép để HR duyệt.</p>}<p className="muted wide-field">Nguồn cấu hình: {leaveChat.source === "database" ? "Dashboard" : "biến môi trường"}.</p><button className="primary">Lưu</button></form>
         </section>
         <section className="panel">
           <div className="panel-head"><div><h2>Kết nối Gmail watcher</h2><p className="muted">OAuth credential vẫn nằm ngoài Dashboard; các tham số truy vấn và tần suất poll được lưu trong DB.</p></div></div>

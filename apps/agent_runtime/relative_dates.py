@@ -146,6 +146,12 @@ def relative_date_lines(text: str, today: date) -> list[str]:
 DATE_DRAFTING_TOOLS = frozenset({"submit_leave_request", "report_attendance_exception"})
 
 
+def mentions_a_date(text: str, today: date) -> bool:
+    """The message names at least one concrete or relative day."""
+    sample = text[:2000]
+    return bool(_EXPLICIT_DATE.search(sample) or resolve_relative_dates(sample, today, limit=1))
+
+
 def withhold_leave_drafting(tool_names: set[str], message: str, today: date) -> set[str]:
     """Tools to hide for this message: the model picked a date itself when offered options."""
     drafting = tool_names & DATE_DRAFTING_TOOLS

@@ -220,7 +220,12 @@ Watcher đọc query/label được cấu hình trong `GMAIL_QUERY` (mặc đị
 
 ## Gửi đơn nghỉ qua chat
 
-Nhân viên có quyền `leave.request.submit` (mặc định cấp cho mọi vai trò ở phạm vi bản thân) có thể nhờ agent gửi đơn nghỉ. Agent chỉ gọi `submit_leave_request` khi ngày đã cụ thể. Tool soạn một mục xác minh ở trạng thái chờ xác nhận và trả về lệnh `/confirm MÃ` (Discord: `!confirm MÃ`), hiệu lực 15 phút, dùng một lần, gắn với đúng tài khoản chat. Sau khi người gửi xác nhận, mục xuất hiện trong tab **Xác minh nghỉ phép** với ngày điền sẵn. HR vẫn là người tạo đơn đã duyệt qua đúng luồng kiểm tra số dư/trùng ngày; nhân viên nhận thông báo qua Telegram hoặc Discord (kênh họ đã liên kết) khi đơn được duyệt hoặc bị từ chối (kèm lý do HR ghi). Ngày tương đối như "thứ Sáu tuần sau" được hệ thống quy đổi bằng code; nếu người gửi đưa nhiều phương án ngày, trợ lý hỏi lại thay vì tự chọn.
+Nhân viên có quyền `leave.request.submit` (mặc định cấp cho mọi vai trò ở phạm vi bản thân) có thể nhắn bot xin nghỉ. Agent chỉ gọi `submit_leave_request` khi ngày đã cụ thể. Superadmin chọn cách xử lý tại **Trung tâm quản trị → Tự động hóa → Xin nghỉ qua chat** (hoặc `LEAVE_CHAT_MODE`):
+
+- **`email_guide` (mặc định):** bot kiểm tra ngày, ngày công, trùng đơn và số dư phép rồi gắn nguyên văn một email soạn sẵn (người nhận `LEAVE_EMAIL_TO`, tiêu đề, nội dung) vào cuối câu trả lời để nhân viên tự gửi Phòng HCNS từ email đã đăng ký. Nội dung có dòng `Mã nhân viên:` và đúng hai ngày nên Gmail watcher đọc được. Bot không lưu hay gửi gì; `LEAVE_EMAIL_NOTE` thêm một lưu ý tùy chọn (ví dụ CC quản lý).
+- **`submit`:** tool soạn một mục xác minh ở trạng thái chờ xác nhận và trả về lệnh `/confirm MÃ` (Discord: `!confirm MÃ`), hiệu lực 15 phút, dùng một lần, gắn với đúng tài khoản chat. Sau khi người gửi xác nhận, mục xuất hiện trong tab **Xác minh nghỉ phép** với ngày điền sẵn.
+
+Ở cả hai chế độ, HR vẫn là người tạo đơn đã duyệt qua đúng luồng kiểm tra số dư/trùng ngày; nhân viên nhận thông báo qua Telegram hoặc Discord (kênh họ đã liên kết) khi đơn được duyệt hoặc bị từ chối (kèm lý do HR ghi). Ngày tương đối như "thứ Sáu tuần sau" được hệ thống quy đổi bằng code; nếu người gửi đưa nhiều phương án ngày, trợ lý hỏi lại thay vì tự chọn.
 
 Sau khi cập nhật cần chạy `alembic upgrade head` (migration `0024_chat_leave_submissions`) và `python scripts/seed_rbac.py` để thêm quyền mới cho các vai trò hiện có. Thông báo kết quả được gửi bởi Gmail watcher, nên tiến trình này phải chạy.
 

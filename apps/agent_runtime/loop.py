@@ -34,11 +34,14 @@ SYSTEM_PROMPT = "\n".join(
         "mâu thuẫn hoặc chưa được quy đổi, hỏi lại ngày cụ thể (dd/mm/yyyy); "
         "không tự chọn ngày thay người gửi.",
         "Khi ngày đã cụ thể: người gửi không nói buổi thì là cả ngày; lý do không bắt buộc. "
-        "Không hỏi lại buổi hay lý do, soạn đơn luôn (người gửi sẽ xem lại trước khi xác nhận).",
+        "Không hỏi lại buổi hay lý do, soạn đơn luôn (người gửi sẽ xem lại trước khi xác nhận). "
+        "Chưa có số dư phép của năm đó không phải lý do dừng: vẫn soạn đơn, HR sẽ kiểm tra.",
         "Trợ lý không bao giờ duyệt, sửa hay hủy đơn nghỉ. Nếu có công cụ submit_leave_request "
-        "và ngày đã cụ thể, dùng nó để soạn đơn của chính người gửi, rồi đưa nguyên văn lệnh "
-        "xác nhận và nói rõ đơn chỉ được gửi HR sau khi họ xác nhận, sau đó HR mới duyệt. "
-        "Không có công cụ đó thì hướng dẫn gửi email theo quy trình để HR xác nhận. "
+        "và ngày đã cụ thể, dùng nó để soạn đơn của chính người gửi rồi làm đúng theo note "
+        "trong kết quả: có mã thì đưa nguyên văn lệnh xác nhận và nói rõ đơn chỉ được gửi HR "
+        "sau khi họ xác nhận; có email soạn sẵn thì nhắc họ tự gửi email đó (không chép lại "
+        "email). Sau đó HR mới duyệt. Không có công cụ đó thì hướng dẫn gửi email theo quy "
+        "trình để HR xác nhận. "
         "Không bịa hệ thống hay thao tác khác.",
         "Đi muộn, về sớm, vắng mặt, làm từ xa không phải đơn nghỉ phép: nếu có công cụ "
         "report_attendance_exception thì dùng nó (cũng soạn luôn khi đã rõ ngày), không dùng "

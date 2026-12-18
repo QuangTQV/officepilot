@@ -52,8 +52,10 @@ from apps.core.app.services.audit import append_audit
 from apps.core.app.services.hr_handoffs import HandoffError, prepare_handoff
 from apps.core.app.services.leave_submissions import (
     LeaveSubmissionError,
+    prepare_leave_email,
     prepare_leave_submission,
 )
+from apps.core.app.services.tool_configuration import get_leave_chat_config
 from packages.llm_gateway import ToolSpec
 
 SEARCH_EMPLOYEES = ToolSpec(
@@ -501,9 +503,10 @@ BROWSER_OPERATE = ToolSpec(
 SUBMIT_LEAVE_REQUEST = ToolSpec(
     name="submit_leave_request",
     description=(
-        "Soạn yêu cầu nghỉ phép của chính người gửi để gửi HR. Chỉ gọi khi ngày nghỉ đã cụ "
-        "thể và không mâu thuẫn. Công cụ chưa gửi ngay: nó trả về mã; người gửi phải tự gõ "
-        "lệnh xác nhận kèm mã. Sau đó HR xác minh và duyệt; trợ lý không duyệt đơn."
+        "Soạn đơn nghỉ phép của chính người gửi. Chỉ gọi khi ngày nghỉ đã cụ thể và không "
+        "mâu thuẫn. Tùy cấu hình công ty, công cụ trả về email soạn sẵn để người gửi tự gửi "
+        "Phòng HCNS, hoặc mã xác nhận để gửi yêu cầu vào hàng chờ HR; làm theo trường note "
+        "trong kết quả. HR xác minh và duyệt; trợ lý không duyệt đơn."
     ),
     input_schema={
         "type": "object",
@@ -1144,6 +1147,55 @@ async def _allowed_employee(
     return decision.allowed
 
 
+async def _leave_email_guide(
+    session: AsyncSession,
+    employee: Employee,
+    args: dict[str, Any],
+    start: date,
+    end: date,
+    today: date,
+    config: dict[str, Any],
+) -> dict[str, Any]:
+    try:
+        draft = await prepare_leave_email(
+            session,
+            employee,
+            start=start,
+            end=end,
+            start_session=args.get("start_session") or "full",
+            end_session=args.get("end_session") or "full",
+            reason=args.get("reason"),
+            today=today,
+            email_to=config["email_to"],
+        )
+    except LeaveSubmissionError as exc:
+        return {"error": str(exc)}
+    remaining = draft["remaining_days"]
+    result: dict[str, Any] = {
+        "status": "email_draft_ready",
+        "working_days": draft["days"],
+        "leave_balance_now": remaining,
+        "leave_balance_if_approved": (
+            None if remaining is None else round(float(remaining) - float(draft["days"]), 2)
+        ),
+        "email_to": draft["email_to"] or "Phòng HCNS",
+        "email_subject": draft["subject"],
+        "email_body": draft["body"],
+        "extra_note": config["extra_note"],
+        "note": (
+            "Đơn được gửi bằng email theo quy trình công ty. Hệ thống đã soạn email và tự hiện "
+            "ngay dưới câu trả lời của bạn; bạn không cần viết lại email hay tiêu đề. Trả lời "
+            "ngắn 2-3 câu: khoảng nghỉ và số ngày công, số dư phép hiện tại và nếu được duyệt "
+            "(nếu có), rồi nhờ người gửi gửi email bên dưới tới email_to từ địa chỉ email đã "
+            "đăng ký với công ty, giữ nguyên dòng 'Mã nhân viên' và ngày nghỉ. HR sẽ xác minh "
+            "và duyệt. Không nhắc tới mã xác nhận."
+        ),
+    }
+    if draft["insufficient_balance"]:
+        result["warning"] = "Số dư phép hiện tại thấp hơn số ngày xin nghỉ; HR sẽ xem xét."
+    return result
+
+
 async def _submit_leave_request(
     session: AsyncSession,
     user: User,
@@ -1162,6 +1214,17 @@ async def _submit_leave_request(
         end = date.fromisoformat(args["end_date"])
     except ValueError:
         return {"error": "Ngày phải theo định dạng YYYY-MM-DD; hãy hỏi lại người gửi."}
+    today = datetime.now(ZoneInfo(os.getenv("TZ", "Asia/Ho_Chi_Minh"))).date()
+    if start == end:
+        # One day with one half named ("chiều thứ Sáu"): the model often fills only one side.
+        sessions = {args.get("start_session") or "full", args.get("end_session") or "full"}
+        halves = sessions - {"full"}
+        if len(halves) == 1:
+            args = {**args, "start_session": halves.pop()}
+            args["end_session"] = args["start_session"]
+    config = await get_leave_chat_config(session)
+    if config["mode"] == "email_guide":
+        return await _leave_email_guide(session, employee, args, start, end, today, config)
     if not platform or not platform_user_id:
         return {"error": "Chỉ gửi được đơn nghỉ từ Telegram hoặc Discord đã liên kết."}
     try:
@@ -1176,7 +1239,7 @@ async def _submit_leave_request(
             reason=args.get("reason"),
             platform=platform,
             platform_user_id=platform_user_id,
-            today=datetime.now(ZoneInfo(os.getenv("TZ", "Asia/Ho_Chi_Minh"))).date(),
+            today=today,
         )
     except LeaveSubmissionError as exc:
         return {"error": str(exc)}
@@ -1840,7 +1903,10 @@ async def execute_hr_tool(
             return {
                 "employee": _employee_display_name(employee),
                 "year": year,
-                "message": "Chưa có dữ liệu phép.",
+                "message": (
+                    "HR chưa nhập số dư phép năm này. Nếu người gửi đang xin nghỉ, vẫn gọi "
+                    "submit_leave_request ngay; HR sẽ kiểm tra số dư khi duyệt."
+                ),
             }
         approved = (
             await session.scalars(

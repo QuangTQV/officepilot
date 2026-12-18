@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import re
 import secrets
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -148,6 +149,102 @@ def describe_period(start: date, end: date, start_session: str, end_session: str
     )
 
 
+async def _check_period(
+    session: AsyncSession,
+    employee: Employee,
+    start: date,
+    end: date,
+    start_session: str,
+    end_session: str,
+    today: date,
+) -> float:
+    """Working days of a valid period that no approved leave of the employee overlaps."""
+    calendar = await get_leave_calendar_config(session)
+    days = validate_period(start, end, start_session, end_session, today, calendar)
+    approved = (
+        await session.scalars(
+            select(LeaveRequest).where(
+                LeaveRequest.employee_id == employee.id,
+                LeaveRequest.status == "approved",
+                LeaveRequest.start_date <= end,
+                LeaveRequest.end_date >= start,
+            )
+        )
+    ).all()
+    if any(_overlaps(row, start, end, start_session, end_session, calendar) for row in approved):
+        raise LeaveSubmissionError("Bạn đã có đơn nghỉ được duyệt trùng khoảng thời gian này.")
+    return days
+
+
+async def _remaining(session: AsyncSession, employee: Employee, year: int):
+    balance = await session.scalar(
+        select(LeaveBalance).where(
+            LeaveBalance.employee_id == employee.id, LeaveBalance.year == year
+        )
+    )
+    return balance.remaining_days if balance else None
+
+
+# Must stay readable by the Gmail watcher's strict parser: one "Mã nhân viên: X" line and
+# exactly two dates in the body.
+_DATE_LIKE = re.compile(r"\b(\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}(?:/\d{2,4})?)\b")
+_SESSION = {"am": "buổi sáng", "pm": "buổi chiều"}
+
+
+def _session_note(start_session: str, end_session: str, single_day: bool) -> str:
+    if single_day:
+        part = _SESSION.get(start_session) or _SESSION.get(end_session)
+        return f" ({part})" if part else ""
+    notes = []
+    if start_session in _SESSION:
+        notes.append(f"ngày đầu nghỉ {_SESSION[start_session]}")
+    if end_session in _SESSION:
+        notes.append(f"ngày cuối nghỉ {_SESSION[end_session]}")
+    return f" ({', '.join(notes)})" if notes else ""
+
+
+async def prepare_leave_email(
+    session: AsyncSession,
+    employee: Employee,
+    *,
+    start: date,
+    end: date,
+    start_session: str,
+    end_session: str,
+    reason: str | None,
+    today: date,
+    email_to: str,
+) -> dict[str, Any]:
+    """A leave email the employee sends to HR themselves; nothing is stored or sent."""
+    days = await _check_period(session, employee, start, end, start_session, end_session, today)
+    remaining = await _remaining(session, employee, start.year)
+    first, last = start.strftime("%d/%m/%Y"), end.strftime("%d/%m/%Y")
+    clean_reason = _DATE_LIKE.sub("", " ".join((reason or "").split()))
+    clean_reason = " ".join(clean_reason.split()).strip(" ,.;-")[:300]
+    days_text = f"{days:g}".replace(".", ",")
+    lines = [
+        "Kính gửi Phòng Hành chính – Nhân sự,",
+        "",
+        f"Em là {employee.full_name}.",
+        f"Mã nhân viên: {employee.employee_code}",
+        f"Em xin nghỉ phép từ ngày {first} đến ngày {last}"
+        f"{_session_note(start_session, end_session, start == end)}, "
+        f"tổng cộng {days_text} ngày công.",
+    ]
+    if clean_reason:
+        lines.append(f"Lý do: {clean_reason}.")
+    lines += ["", "Em xin cảm ơn.", "Trân trọng,", employee.full_name]
+    period = first if start == end else f"{first} – {last}"
+    return {
+        "days": days,
+        "remaining_days": remaining,
+        "insufficient_balance": remaining is not None and float(remaining) < float(days),
+        "email_to": email_to,
+        "subject": f"Xin nghỉ phép – {employee.full_name} ({employee.employee_code}) – {period}",
+        "body": "\n".join(lines),
+    }
+
+
 async def prepare_leave_submission(
     session: AsyncSession,
     user: User,
@@ -167,21 +264,7 @@ async def prepare_leave_submission(
     expected = user.telegram_user_id if platform == "telegram" else user.discord_user_id
     if expected != platform_user_id:
         raise LeaveSubmissionError("Tài khoản chat không khớp với người gửi.")
-    calendar = await get_leave_calendar_config(session)
-    days = validate_period(start, end, start_session, end_session, today, calendar)
-
-    approved = (
-        await session.scalars(
-            select(LeaveRequest).where(
-                LeaveRequest.employee_id == employee.id,
-                LeaveRequest.status == "approved",
-                LeaveRequest.start_date <= end,
-                LeaveRequest.end_date >= start,
-            )
-        )
-    ).all()
-    if any(_overlaps(row, start, end, start_session, end_session, calendar) for row in approved):
-        raise LeaveSubmissionError("Bạn đã có đơn nghỉ được duyệt trùng khoảng thời gian này.")
+    days = await _check_period(session, employee, start, end, start_session, end_session, today)
 
     waiting = (
         await session.scalars(
@@ -204,12 +287,7 @@ async def prepare_leave_submission(
                 "Đã có yêu cầu nghỉ cùng ngày đang chờ xác nhận hoặc HR xử lý."
             )
 
-    balance = await session.scalar(
-        select(LeaveBalance).where(
-            LeaveBalance.employee_id == employee.id, LeaveBalance.year == start.year
-        )
-    )
-    remaining = balance.remaining_days if balance else None
+    remaining = await _remaining(session, employee, start.year)
 
     key = get_settings().field_encryption_key.get_secret_value()
     if not key:

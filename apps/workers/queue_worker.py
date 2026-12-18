@@ -9,7 +9,7 @@ import logging
 import os
 import re
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -30,7 +30,7 @@ from apps.agent_runtime.loop import (
     TurnStartEvent,
     run_agent_turn,
 )
-from apps.agent_runtime.relative_dates import withhold_leave_drafting
+from apps.agent_runtime.relative_dates import mentions_a_date, withhold_leave_drafting
 from apps.agent_runtime.session_store import PersistentSessionStore, conversation_excerpt
 from apps.core.app.config import get_settings
 from apps.core.app.db import SessionLocal
@@ -157,6 +157,58 @@ STALE_CODE_REPLY = (
 
 USED_CODE = "(mã cũ, đã hết hiệu lực)"
 
+# Tools whose result is the draft a reply may say it made.
+DRAFT_TOOLS = frozenset(
+    {
+        "submit_leave_request",
+        "draft_document",
+        "report_attendance_exception",
+        "request_hr_handoff",
+        "cancel_my_request",
+    }
+)
+CLAIMED_DRAFT = re.compile(
+    r"(?:đã|sẽ)\s+(?:soạn|tạo|gửi)\b[^\n.]{0,40}\bđơn\b"
+    r"|muốn\s+em\s+(?:tiếp\s+tục\s+)?(?:soạn|tạo|gửi)\b",
+    re.IGNORECASE,
+)
+UNBACKED_DRAFT_NOTE = (
+    "\n\nKiểm tra tự động: câu trả lời trước của bạn nói đã/sẽ soạn đơn nghỉ hoặc hỏi người gửi "
+    "có muốn soạn không, nhưng chưa gọi submit_leave_request trong lượt này nên chưa có đơn "
+    "nào. Người gửi đã nêu ngày: gọi submit_leave_request ngay (không hỏi xin phép, bước xem "
+    "lại đã có sẵn); chỉ hỏi lại nếu ngày thật sự mơ hồ."
+)
+
+
+_MODEL_EMAIL_START = re.compile(
+    r"^\W*(?:kính gửi|mã nhân viên|tiêu đề|nội dung\s*:|gửi tới|to\s*:|subject\s*:|-{3,}|`{3})",
+    re.IGNORECASE,
+)
+
+
+def without_model_email(reply: str) -> str:
+    """Drop an email the model wrote itself; the system attaches the real one."""
+    lines = reply.splitlines()
+    for index, line in enumerate(lines):
+        if index and _MODEL_EMAIL_START.match(line.strip()):
+            return "\n".join(lines[:index]).rstrip()
+    return reply
+
+
+def is_degenerate_reply(reply: str) -> bool:
+    """A non-empty reply with no words, e.g. a run of backticks from a looping model."""
+    text = reply.strip()
+    return bool(text) and re.search(r"\w{2}", text) is None
+
+
+def claims_unbacked_leave_draft(
+    reply: str, request: str, called: list[str], today: date
+) -> bool:
+    """A dated leave request got a reply that drafts (or offers to) without any drafting tool."""
+    if "nghỉ" not in request.casefold() or DRAFT_TOOLS.intersection(called):
+        return False
+    return CLAIMED_DRAFT.search(reply) is not None and mentions_a_date(request, today)
+
 
 def stale_confirmation_codes(reply: str, issued: list[str]) -> list[str]:
     """Confirmation codes the reply shows that no tool created during this job."""
@@ -216,13 +268,45 @@ def drop_repeated_question(messages: list[Any], question: str) -> list[Any]:
     return kept
 
 
+_PRE_BLOCK = re.compile(r"```[^\n`]*\n(.*?)\n?```", re.DOTALL)
+
+
 def telegram_html(text: str) -> str:
     """Render the light Markdown the model writes (bold, code, headings) as Telegram HTML."""
-    escaped = html.escape(text, quote=False)
+    blocks: list[str] = []
+
+    def stash(match: re.Match[str]) -> str:
+        blocks.append(match.group(1))
+        return f"\x00{len(blocks) - 1}\x00"
+
+    escaped = html.escape(_PRE_BLOCK.sub(stash, text), quote=False)
     escaped = re.sub(r"^#{1,6}\s*(.+)$", r"<b>\1</b>", escaped, flags=re.MULTILINE)
     escaped = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", escaped, flags=re.DOTALL)
     escaped = re.sub(r"`([^`\n]+)`", r"<code>\1</code>", escaped)
-    return escaped
+    return re.sub(
+        r"\x00(\d+)\x00",
+        lambda match: f"<pre>{html.escape(blocks[int(match.group(1))], quote=False)}</pre>",
+        escaped,
+    )
+
+
+def leave_email_block(result: Any) -> str | None:
+    """The drafted leave email, attached verbatim so the model cannot garble it."""
+    if not isinstance(result, dict) or result.get("status") != "email_draft_ready":
+        return None
+    body = str(result.get("email_body") or "").replace("```", "")
+    if not body:
+        return None
+    subject = str(result.get("email_subject") or "").replace("`", "")
+    lines = [
+        "📧 **Email xin nghỉ soạn sẵn** (sao chép và gửi từ email đã đăng ký với công ty):",
+        f"**Gửi tới:** {result.get('email_to') or 'Phòng HCNS'}",
+        f"**Tiêu đề:** `{subject}`",
+        f"```\n{body}\n```",
+    ]
+    if result.get("extra_note"):
+        lines.append(f"Lưu ý: {result['extra_note']}")
+    return "\n".join(lines)
 
 
 def button_code_for(reply: str, codes: list[str]) -> str | None:
@@ -629,6 +713,8 @@ async def _process(job_id: Any, llm: LLMGateway) -> None:
     cancelled = False
     reset_done = False
     confirmation_codes: list[str] = []
+    leave_emails: list[str] = []
+    called_tools: list[str] = []
     force_local_attachments = False
     lease = asyncio.create_task(_renew_lease(job_uuid, claimed_at))
     try:
@@ -639,6 +725,7 @@ async def _process(job_id: Any, llm: LLMGateway) -> None:
                     raise RuntimeError("Job owner no longer exists")
                 authorized_tools = await available_tools(init_session, user)
                 sender = await load_sender_context(init_session, user)
+                sender_today = sender.today
                 withheld = withhold_leave_drafting(
                     {tool.name for tool in authorized_tools}, user_message, sender.today
                 )
@@ -691,9 +778,19 @@ async def _process(job_id: Any, llm: LLMGateway) -> None:
                         conversation=conversation,
                     )
                     await call_session.commit()
+                    called_tools.append(tool_name)
                     code = confirmation_code_from(tool_name, result)
                     if code:
                         confirmation_codes.append(code)
+                    email = leave_email_block(result)
+                    if email:
+                        leave_emails.append(email)
+                        # The model never sees the email itself, so it cannot copy or garble it.
+                        result = {
+                            key: value
+                            for key, value in result.items()
+                            if key not in {"email_body", "email_subject", "extra_note"}
+                        }
                     return result
 
             async def _is_cancelled() -> bool:
@@ -746,6 +843,20 @@ async def _process(job_id: Any, llm: LLMGateway) -> None:
                     agent_result = dataclasses.replace(
                         agent_result, text=STALE_CODE_REPLY, messages=[]
                     )
+            if agent_result.stopped_reason != "cancelled" and is_degenerate_reply(
+                agent_result.text or ""
+            ):
+                logger.warning("Job %s: reply had no words, retrying once", job_uuid)
+                agent_result = await _run()
+            if (
+                agent_result.stopped_reason != "cancelled"
+                and "submit_leave_request" in {tool.name for tool in authorized_tools}
+                and claims_unbacked_leave_draft(
+                    agent_result.text or "", user_message, called_tools, sender_today
+                )
+            ):
+                logger.warning("Job %s: reply claimed a leave draft no tool made", job_uuid)
+                agent_result = await _run(UNBACKED_DRAFT_NOTE)
             if agent_result.stopped_reason == "cancelled":
                 cancelled = True
                 response_text = "Yêu cầu đã được dừng."
@@ -764,6 +875,9 @@ async def _process(job_id: Any, llm: LLMGateway) -> None:
                     response_text = (
                         agent_result.text or "Xin lỗi, hệ thống chưa tạo được câu trả lời."
                     )
+                if leave_emails:
+                    intro = without_model_email(response_text)
+                    response_text = f"{intro}\n\n{leave_emails[-1]}"
     except _ResetDone:
         reset_done = True
         response_text = RESET_REPLY
